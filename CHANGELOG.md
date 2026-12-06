@@ -19,6 +19,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   IdP that leaves out `<Subject>` or `<Conditions>` no longer panics the login request, and binds
   `NameID` and the other assertion elements to the SAML namespace. GoatFlow reads the user from
   the email attribute, not `NameID`, so only the panic applied.
+- **Go 1.26.11 (from 1.26.10).** Fixes GO-2026-6859, a crash in `net/http` when a handler reads
+  a request body limited by `MaxBytesReader` while writing response headers. The toolchain is
+  pinned in `go.mod`, the Dockerfiles, the toolbox image and CI; rebuild images from this source.
 
 ## [0.11.1] - 2026-11-02
 
