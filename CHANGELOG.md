@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-06
+
 **Upgrading from 0.11.1**
 - **SAML sign-in is stricter.** Assertions now need a bearer `SubjectConfirmation` and an
   `AudienceRestriction` naming GoatFlow, which the SAML Web Browser SSO profile requires, and
