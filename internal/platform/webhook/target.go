@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
 // AllowPrivateTargetsEnv names the environment variable that lets webhooks
@@ -151,7 +153,7 @@ func newHTTPClient(resolver ipResolver) *http.Client {
 		dialer:   &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
 	}
 	return &http.Client{
-		Transport: &http.Transport{
+		Transport: tracing.WrapTransport(&http.Transport{
 			Proxy:                 nil,
 			DialContext:           d.DialContext,
 			ForceAttemptHTTP2:     true,
@@ -160,7 +162,7 @@ func newHTTPClient(resolver ipResolver) *http.Client {
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: time.Second,
-		},
+		}),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

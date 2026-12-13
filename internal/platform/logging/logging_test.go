@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestNormalizeFormat(t *testing.T) {
@@ -159,5 +161,52 @@ func TestOpenOutputCreatesOwnerOnlyFile(t *testing.T) {
 	}
 	if perm := dst.Mode().Perm(); perm&0o007 != 0 {
 		t.Fatalf("log dir mode = %v, want no other access", perm)
+	}
+}
+
+func TestTraceContextCorrelation(t *testing.T) {
+	var buf bytes.Buffer
+	logger := TestConfigure(FormatJSON, slog.LevelInfo, &buf)
+
+	// Without active span context: no trace_id or span_id added.
+	logger.InfoContext(t.Context(), "plain log")
+	var plain map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &plain); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if _, ok := plain["trace_id"]; ok {
+		t.Fatalf("unexpected trace_id without span: %v", plain)
+	}
+
+	// With valid SpanContext: trace_id and span_id are populated.
+	buf.Reset()
+	traceID, err := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spanID, err := trace.SpanIDFromHex("00f067aa0ba902b7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	})
+	ctx := trace.ContextWithSpanContext(t.Context(), sc)
+
+	logger.With("component", "runner").InfoContext(ctx, "traced log")
+	var traced map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &traced); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if traced["trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("trace_id = %v, want 4bf92f3577b34da6a3ce929d0e0e4736", traced["trace_id"])
+	}
+	if traced["span_id"] != "00f067aa0ba902b7" {
+		t.Fatalf("span_id = %v, want 00f067aa0ba902b7", traced["span_id"])
+	}
+	if traced["component"] != "runner" {
+		t.Fatalf("component = %v, want runner", traced["component"])
 	}
 }

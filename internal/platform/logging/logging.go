@@ -31,6 +31,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -69,6 +71,8 @@ func install(format string, level slog.Level, out io.Writer) *slog.Logger {
 	} else {
 		h = slog.NewTextHandler(out, opts)
 	}
+	baseHandler := h
+	h = &traceContextHandler{next: h}
 	logger := slog.New(h)
 	slog.SetDefault(logger)
 
@@ -77,13 +81,44 @@ func install(format string, level slog.Level, out io.Writer) *slog.Logger {
 	// (they have no level) and keep their classic text layout in text mode.
 	if format == FormatJSON {
 		// No stdlib prefix: the slog handler adds time/level itself.
-		log.SetOutput(&jsonStdlibWriter{h: h})
+		log.SetOutput(&jsonStdlibWriter{h: baseHandler})
 		log.SetFlags(0)
 	} else {
 		log.SetOutput(out)
 		log.SetFlags(log.LstdFlags)
 	}
 	return logger
+}
+
+// traceContextHandler enriches slog records with trace_id and span_id when
+// logged with a context carrying an active OpenTelemetry SpanContext.
+type traceContextHandler struct {
+	next slog.Handler
+}
+
+func (h *traceContextHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.next.Enabled(ctx, level)
+}
+
+func (h *traceContextHandler) Handle(ctx context.Context, r slog.Record) error {
+	if ctx != nil {
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			r = r.Clone()
+			r.AddAttrs(
+				slog.String("trace_id", sc.TraceID().String()),
+				slog.String("span_id", sc.SpanID().String()),
+			)
+		}
+	}
+	return h.next.Handle(ctx, r)
+}
+
+func (h *traceContextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &traceContextHandler{next: h.next.WithAttrs(attrs)}
+}
+
+func (h *traceContextHandler) WithGroup(name string) slog.Handler {
+	return &traceContextHandler{next: h.next.WithGroup(name)}
 }
 
 // jsonStdlibWriter turns plain stdlib log lines into INFO records of the

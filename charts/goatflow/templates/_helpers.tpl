@@ -359,6 +359,31 @@ through the GOATFLOW_ prefix, and plain os.Getenv names.
       key: {{ index $ref 1 }}
 {{- end }}
 {{- end }}
+{{- if .Values.tracing.enabled }}
+# Distributed tracing (OpenTelemetry)
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ required "tracing.endpoint is required when tracing.enabled is true" .Values.tracing.endpoint | quote }}
+{{- with .Values.tracing.protocol }}
+- name: OTEL_EXPORTER_OTLP_PROTOCOL
+  value: {{ . | quote }}
+{{- end }}
+{{- if .Values.tracing.insecure }}
+- name: OTEL_EXPORTER_OTLP_INSECURE
+  value: "true"
+{{- end }}
+{{- with .Values.tracing.serviceName }}
+- name: OTEL_SERVICE_NAME
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.tracing.sampler }}
+- name: OTEL_TRACES_SAMPLER
+  value: {{ . | quote }}
+{{- end }}
+{{- with .Values.tracing.samplerArg }}
+- name: OTEL_TRACES_SAMPLER_ARG
+  value: {{ . | toString | quote }}
+{{- end }}
+{{- end }}
 # Application
 - name: APP_ENV
   value: "production"

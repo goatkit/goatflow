@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
 // External backend flavors.
@@ -103,10 +105,13 @@ func NewExternalBackend(cfg ExternalConfig) *ExternalBackend {
 		api += "/es"
 	}
 	return &ExternalBackend{
-		cfg:    cfg,
-		api:    api,
-		client: &http.Client{Timeout: 30 * time.Second},
-		sync:   newSyncState(),
+		cfg: cfg,
+		api: api,
+		client: &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: tracing.WrapTransport(http.DefaultTransport),
+		},
+		sync: newSyncState(),
 	}
 }
 

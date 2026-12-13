@@ -47,7 +47,8 @@ GoatFlow supports production deployments via Docker Compose (single-node) and Ku
 | Multi-arch images | ✅ | amd64 + arm64 |
 | TLS/Ingress | ✅ | TLS ends at the ingress or proxy. GoatFlow itself serves plain HTTP |
 | Connection pooling | ✅ | `database/sql` pool |
-| Rate limiting | ✅ | Login, forgotten-password and sign-up forms, public plugin pages |
+| Distributed tracing (OpenTelemetry) | ✅ | Opt-in OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`); HTTP, SQL, Valkey, outbound HTTP, runner/scheduler spans, trace-correlated logs |
+| Rate limiting | ✅ | Login, forgotten-password and sign-up forms, public plugin pages, JWT/session APIs |
 
 ## What's NOT Implemented
 
@@ -56,7 +57,6 @@ Be honest with yourself about what you're deploying:
 - ❌ Multi-region / geo-replication
 - ❌ Database clustering or replication (use your cloud provider's managed service)
 - ❌ Message queues (no RabbitMQ, no event bus)
-- ❌ Distributed tracing (OpenTelemetry)
 - ❌ Active-active clustering
 - ❌ Automated disaster recovery
 - ❌ Built-in backup automation

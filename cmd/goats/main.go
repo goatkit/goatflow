@@ -69,6 +69,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/shared"
 	"github.com/goatkit/goatflow/internal/platform/sysconfig"
 	"github.com/goatkit/goatflow/internal/platform/template"
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 	"github.com/goatkit/goatflow/internal/platform/webhook"
 	"github.com/goatkit/goatflow/internal/platform/yamlmgmt"
 	"github.com/goatkit/goatflow/internal/repository"
@@ -98,6 +99,22 @@ func main() {
 	// Parse command line flags
 	var mode = flag.String("mode", "server", "Run mode: server (default) or runner")
 	flag.Parse()
+
+	// Initialize opt-in OpenTelemetry distributed tracing before DB/Valkey pools.
+	shutdownTracing, traceErr := tracing.Init(context.Background(), tracing.Options{
+		DefaultServiceName: defaultTraceServiceName(*mode),
+		Environment:        os.Getenv("APP_ENV"),
+	})
+	if traceErr != nil {
+		slog.Warn("OpenTelemetry tracing disabled due to initialization error", "error", traceErr)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTracing(ctx); err != nil {
+			slog.Warn("OpenTelemetry tracer shutdown error", "error", err)
+		}
+	}()
 
 	// Initialize service registry early
 	log.Println("Initializing service registry...")
@@ -352,6 +369,7 @@ func main() {
 	// Create router for YAML routes
 	r := gin.New()
 	middleware.ConfigureTrustedProxies(r)
+	r.Use(middleware.Tracing())
 
 	customerOnly := config.CustomerFEOnly()
 	if customerOnly {
@@ -1009,4 +1027,14 @@ func runRunner(db *sql.DB) {
 		}
 		log.Fatalf("Runner failed: %v", err)
 	}
+}
+
+func defaultTraceServiceName(mode string) string {
+	if mode == "runner" {
+		return "goatflow-runner"
+	}
+	if config.CustomerFEOnly() {
+		return "goatflow-customer-fe"
+	}
+	return "goatflow"
 }

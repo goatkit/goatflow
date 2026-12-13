@@ -16,6 +16,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/dbconfig"
 	"github.com/goatkit/goatflow/internal/platform/services/database"
 	"github.com/goatkit/goatflow/internal/platform/services/registry"
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
 var (
@@ -319,7 +320,7 @@ func GetDirectDB() *sql.DB {
 // openAndPing opens a connection pool and verifies it within a bounded time,
 // returning nil when the server is unreachable.
 func openAndPing(driver, dsn string) *sql.DB {
-	db, err := sql.Open(driver, dsn)
+	db, err := tracing.OpenSQL(driver, dsn)
 	if err != nil {
 		return nil
 	}

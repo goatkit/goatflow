@@ -9,12 +9,16 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/cache"
 	"github.com/goatkit/goatflow/internal/platform/email/inbound/connector"
 	"github.com/goatkit/goatflow/internal/platform/notifications"
 	"github.com/goatkit/goatflow/internal/platform/push"
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 	"github.com/goatkit/goatflow/internal/repository"
 )
 
@@ -284,6 +288,16 @@ func (s *Service) executeJob(slug string, entryID cron.EntryID) {
 		jobCtx, cancel = context.WithTimeout(ctx, time.Duration(job.TimeoutSeconds)*time.Second)
 	}
 
+	var span trace.Span
+	if tracing.Enabled() {
+		jobCtx, span = tracing.Tracer("goatflow/scheduler").Start(
+			jobCtx,
+			"scheduler.job."+slug,
+			trace.WithSpanKind(trace.SpanKindInternal),
+			trace.WithAttributes(attribute.String("goatflow.scheduler.job", slug)),
+		)
+	}
+
 	var runErr error
 	func() {
 		defer func() {
@@ -296,6 +310,14 @@ func (s *Service) executeJob(slug string, entryID cron.EntryID) {
 		}()
 		runErr = handler(jobCtx, job)
 	}()
+
+	if span != nil {
+		if runErr != nil {
+			span.RecordError(runErr)
+			span.SetStatus(codes.Error, runErr.Error())
+		}
+		span.End()
+	}
 
 	finish := s.now()
 	status := statusSuccess

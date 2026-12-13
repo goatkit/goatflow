@@ -20,6 +20,8 @@ import (
 	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer/html"
+
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
 // browserlessPdfRenderer renders markdown -> HTML -> PDF via a Browserless
@@ -44,7 +46,10 @@ func newDefaultPdfRenderer() *browserlessPdfRenderer {
 	return &browserlessPdfRenderer{
 		baseURL: baseURL,
 		token:   os.Getenv("BROWSERLESS_TOKEN"),
-		client:  &http.Client{Timeout: 90 * time.Second},
+		client: &http.Client{
+			Timeout:   90 * time.Second,
+			Transport: tracing.WrapTransport(http.DefaultTransport),
+		},
 		md: goldmark.New(
 			// GFM so action-item tables, strikethrough and autolinks render
 			// like the on-screen article view (pkg/markdown uses the same

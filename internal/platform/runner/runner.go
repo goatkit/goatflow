@@ -8,6 +8,11 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
 // DefaultStopTimeout bounds how long Start waits for running tasks after
@@ -79,16 +84,34 @@ func (r *Runner) executeTask(ctx context.Context, task Task) {
 	taskCtx, cancel := context.WithTimeout(ctx, task.Timeout())
 	defer cancel()
 
-	r.logger.Info("executing task", "task", task.Name())
+	if tracing.Enabled() {
+		var span trace.Span
+		taskCtx, span = tracing.Tracer("goatflow/runner").Start(
+			taskCtx,
+			"runner.task."+task.Name(),
+			trace.WithSpanKind(trace.SpanKindInternal),
+			trace.WithAttributes(attribute.String("goatflow.runner.task", task.Name())),
+		)
+		defer span.End()
+	}
+
+	r.logger.InfoContext(taskCtx, "executing task", "task", task.Name())
 
 	start := time.Now()
 	err := task.Run(taskCtx)
 	duration := time.Since(start)
 
+	if tracing.Enabled() {
+		if span := trace.SpanFromContext(taskCtx); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+	}
+
 	if err != nil {
-		r.logger.Error("task failed", "task", task.Name(), "duration", duration.String(), "error", err)
+		r.logger.ErrorContext(taskCtx, "task failed", "task", task.Name(), "duration", duration.String(), "error", err)
 	} else {
-		r.logger.Info("task completed", "task", task.Name(), "duration", duration.String())
+		r.logger.InfoContext(taskCtx, "task completed", "task", task.Name(), "duration", duration.String())
 	}
 }
 

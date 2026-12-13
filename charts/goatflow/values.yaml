@@ -141,6 +141,19 @@ metrics:
     #  prometheus.io/scrape: "true"
     #  prometheus.io/port: "9090"
 
+# =============================================================================
+# DISTRIBUTED TRACING (OpenTelemetry)
+# =============================================================================
+# Opt-in OTLP trace export for backend and runner (dormant when enabled=false).
+tracing:
+  enabled: false
+  endpoint: ""
+  protocol: "http/protobuf"
+  insecure: false
+  serviceName: ""
+  sampler: "parentbased_traceidratio"
+  samplerArg: "0.1"
+
 # Init container that waits until the bundled database accepts connections
 waitForDatabase:
   image:

@@ -12,6 +12,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 
 	"github.com/goatkit/goatflow/internal/platform/services/registry"
+	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
 // MySQLService implements DatabaseService for MySQL.
@@ -49,7 +50,7 @@ func (s *MySQLService) Connect(ctx context.Context) error {
 
 	connStr := buildMySQLConnectionString(cfg)
 
-	db, err := sql.Open("mysql", connStr)
+	db, err := tracing.OpenSQL("mysql", connStr)
 	if err != nil {
 		s.mu.Lock()
 		s.health.Status = registry.StatusUnhealthy

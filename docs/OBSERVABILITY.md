@@ -352,6 +352,40 @@ On `SIGTERM` or `SIGINT` the runner (`goats -mode runner`):
 
 Mail the email queue task had not sent yet stays in `mail_queue`: a row is deleted only after it was sent, so the next run picks it up.
 
+## Distributed tracing (OpenTelemetry)
+
+GoatFlow supports opt-in OpenTelemetry distributed tracing (`internal/platform/tracing`). When no OTLP endpoint is configured, tracing stays in zero-overhead noop mode.
+
+### Environment variables
+
+| Variable | Default | Notes |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | unset (disabled) | OTLP collector endpoint, e.g. `http://otel-collector:4318` (HTTP) or `http://otel-collector:4317` (gRPC). |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` / `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | `http/protobuf` | Transport protocol: `http/protobuf` or `grpc`. |
+| `OTEL_EXPORTER_OTLP_INSECURE` / `OTEL_EXPORTER_OTLP_TRACES_INSECURE` | `false` | `true` disables TLS on gRPC OTLP connections (`http://` endpoints also use plaintext). |
+| `OTEL_SERVICE_NAME` | `goatflow`, `goatflow-customer-fe`, or `goatflow-runner` | Service name attribute (`service.name`) attached to spans. |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Supported: `always_on`, `always_off`, `traceidratio`, `parentbased_always_on`, `parentbased_always_off`, `parentbased_traceidratio`. |
+| `OTEL_TRACES_SAMPLER_ARG` | unset | Sampling probability in `[0.0, 1.0]` for `traceidratio` / `parentbased_traceidratio` (for example `0.1`). |
+| `OTEL_SDK_DISABLED` | `false` | `true` (or `OTEL_TRACES_EXPORTER=none`) forces tracing off even if an endpoint is set. |
+
+Standard OTLP environment variables such as `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_CERTIFICATE`, and `OTEL_RESOURCE_ATTRIBUTES` are also honoured by the Go OpenTelemetry SDK.
+
+### Instrumented spans and log correlation
+
+- **Inbound HTTP (`middleware.Tracing`)**: extracts incoming W3C `traceparent` / `tracestate` headers, creates `SpanKindServer` spans named `<METHOD> <matched route>` (covering both static routes and dynamic YAML/plugin routes), and skips `/health`, `/healthz`, and `/metrics`.
+- **SQL (`tracing.OpenSQL`)**: wraps MySQL/MariaDB and PostgreSQL connections with `SpanKindClient` spans named `<OP> <table>` and sets `db.system`, `db.operation.name`, and `db.collection.name`. `sql.ErrNoRows`, `driver.ErrSkip`, and `io.EOF` are not marked as span errors.
+- **Valkey (`tracing.NewRedisHook`)**: emits `SpanKindClient` spans (`valkey.<cmd>`, `valkey.pipeline`), treating `redis.Nil` cache misses as normal non-error outcomes.
+- **Outbound HTTP (`tracing.WrapTransport`)**: wraps outbound clients for webhooks, OIDC/SAML fetches, GenericInterface REST/SOAP transports, Zinc/Elasticsearch search, and Browserless PDF rendering, injecting W3C trace headers on outgoing requests.
+- **Background jobs**: the runner (`runner.task.<name>`) and in-process scheduler (`scheduler.job.<slug>`) wrap each execution in a root span.
+- **Trace-correlated logs**: when an `slog` call passes a context containing a valid span (`*Context` logging methods), `trace_id` and `span_id` fields are added automatically to JSON and text log lines.
+- **Shutdown flushing**: server and runner processes flush pending spans on SIGTERM/SIGINT within a 5-second timeout.
+
+### Privacy and high-load guidance
+
+- GoatFlow never attaches raw SQL query text, query parameter values, URL query strings (such as `?token=...`), or request headers (`Authorization`, `Cookie`) to span attributes.
+- Under high throughput (1000+ concurrent users), keep tracing either unset/disabled for pure baseline runs or configure head sampling (for example `OTEL_TRACES_SAMPLER=parentbased_traceidratio` with `OTEL_TRACES_SAMPLER_ARG=0.05` or `0.1`).
+- On Helm, enable tracing via `tracing.enabled=true` and `tracing.endpoint=...` in [values.yaml](../charts/goatflow/values.yaml).
+
 ## Related docs
 
 - [Configuration](configuration.md)
