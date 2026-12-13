@@ -26,6 +26,8 @@ services:
       SESSION_SECRET: ${SESSION_SECRET}
       # E2E web-service/webhook tests call local test-stack targets (e.g. 127.0.0.1:8080/health)
       GOATFLOW_WEBHOOK_ALLOW_PRIVATE_TARGETS: "true"
+      # Keep rate limiting enabled by default; load tests sharing one test account set TEST_RATE_LIMIT_ENABLED=false
+      RATE_LIMIT_ENABLED: "${TEST_RATE_LIMIT_ENABLED:-true}"
     expose:
       - "8080"
     ports:
@@ -68,6 +70,8 @@ services:
       CUSTOMER_PORTAL_URL: http://customer-fe-test:8080
       # E2E web-service/webhook tests call local test-stack targets (e.g. 127.0.0.1:8080/health)
       GOATFLOW_WEBHOOK_ALLOW_PRIVATE_TARGETS: "true"
+      # Keep rate limiting enabled by default; load tests sharing one test account set TEST_RATE_LIMIT_ENABLED=false
+      RATE_LIMIT_ENABLED: "${TEST_RATE_LIMIT_ENABLED:-true}"
     depends_on:
       backend-test:
         condition: service_healthy

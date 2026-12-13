@@ -252,6 +252,13 @@ K6_P95_LIMIT ?= 750
 K6_P99_LIMIT ?= 1500
 K6_SLEEP_SECONDS ?= 1
 K6_REDIRECTS ?= 5
+LOAD_BASELINE_SCRIPT ?= tests/load/k6/goatflow_baseline.js
+LOAD_BASELINE_VUS ?= 1000
+LOAD_BASELINE_RAMP_UP ?= 20s
+LOAD_BASELINE_HOLD ?= 40s
+LOAD_BASELINE_RAMP_DOWN ?= 10s
+LOAD_BASELINE_SLEEP_SECONDS ?= 1
+LOAD_BASELINE_INCLUDE_WRITES ?= true
 
 #########################################
 # PLUGIN DEVELOPMENT
@@ -957,6 +964,46 @@ load-test-smoke:
 		-e GF_LOAD_REDIRECTS="$(K6_REDIRECTS)" \
 		$(K6_IMAGE) \
 		run --summary-export "$$summary" --summary-trend-stats "avg,min,med,p(90),p(95),p(99),max" "$(LOAD_TEST_SCRIPT)"
+
+.PHONY: load-test-baseline
+load-test-baseline:
+	@printf "\n📊 Running k6 baseline profile (%s peak VUs)...\n" "$(LOAD_BASELINE_VUS)"
+	@mkdir -p generated/load-tests
+	@if [ "$(LOAD_TEST_PREPARE_STACK)" != "0" ]; then \
+		TEST_RATE_LIMIT_ENABLED=false $(MAKE) test-stack-up; \
+	else \
+		printf "Skipping test stack startup; using LOAD_TEST_BASE_URL=%s\n" "$(LOAD_TEST_BASE_URL)"; \
+	fi
+	@summary="$(LOAD_TEST_SUMMARY)"; \
+	if [ -z "$$summary" ]; then summary="generated/load-tests/k6-baseline-$(LOAD_BASELINE_VUS)vu-$$(date -u +%Y%m%dT%H%M%SZ).json"; fi; \
+	printf "Base URL: %s\n" "$(LOAD_TEST_BASE_URL)"; \
+	printf "Summary:  %s\n" "$$summary"; \
+	$(CONTAINER_CMD) run --rm \
+		--security-opt label=disable \
+		$(CONTAINER_USER) \
+		-v "$$PWD:/workspace"$(VZ) \
+		-w /workspace \
+		--network host \
+		-e BASE_URL="$(LOAD_TEST_BASE_URL)" \
+		-e GF_LOAD_VUS="$(LOAD_BASELINE_VUS)" \
+		-e GF_LOAD_RAMP_UP="$(LOAD_BASELINE_RAMP_UP)" \
+		-e GF_LOAD_HOLD="$(LOAD_BASELINE_HOLD)" \
+		-e GF_LOAD_RAMP_DOWN="$(LOAD_BASELINE_RAMP_DOWN)" \
+		-e GF_LOAD_SLEEP_SECONDS="$(LOAD_BASELINE_SLEEP_SECONDS)" \
+		-e GF_LOAD_USERNAME="root@localhost" \
+		-e GF_LOAD_PASSWORD="$(TEST_PASSWORD)" \
+		-e GF_LOAD_INCLUDE_WRITES="$(LOAD_BASELINE_INCLUDE_WRITES)" \
+		-e GF_LOAD_MAX_ERROR_RATE="$(K6_MAX_ERROR_RATE)" \
+		-e GF_LOAD_P95_LIMIT="$(K6_P95_LIMIT)" \
+		-e GF_LOAD_REDIRECTS="$(K6_REDIRECTS)" \
+		$(K6_IMAGE) \
+		run --summary-export "$$summary" --summary-trend-stats "avg,min,med,p(90),p(95),p(99),max" "$(LOAD_BASELINE_SCRIPT)"; \
+	rc=$$?; \
+	if [ -f "$$summary" ]; then \
+		printf "\n"; \
+		python3 scripts/perf/summarize_k6_baseline.py "$$summary" || true; \
+	fi; \
+	exit $$rc
 
 
 .PHONY: test-e2e

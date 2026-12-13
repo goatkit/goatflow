@@ -79,3 +79,20 @@ Override them with:
 ```sh
 make load-test K6_MAX_ERROR_RATE=0.02 K6_P95_LIMIT=1000 K6_P99_LIMIT=2500
 ```
+
+### 1000+ VU Authenticated Baseline Profile
+
+Run the mixed public + authenticated v1 API profile (`tests/load/k6/goatflow_baseline.js`) and print a per-endpoint p95 table via `scripts/perf/summarize_k6_baseline.py`:
+
+```sh
+make load-test-baseline
+```
+
+Defaults: `LOAD_BASELINE_VUS=1000`, `LOAD_BASELINE_RAMP_UP=20s`, `LOAD_BASELINE_HOLD=40s`, `LOAD_BASELINE_RAMP_DOWN=10s`, and `TEST_RATE_LIMIT_ENABLED=false` on the test stack so the shared test account can drive 1000+ VUs without triggering per-user throttling. Useful overrides:
+
+```sh
+make load-test-baseline LOAD_BASELINE_VUS=1200 LOAD_BASELINE_HOLD=60s
+make load-test-baseline LOAD_TEST_PREPARE_STACK=0 LOAD_TEST_SUMMARY=generated/load-tests/run.json
+```
+
+The recorded 0.12.0 baseline report and JSON artifact are checked in at [BASELINE_0_12.md](BASELINE_0_12.md) and [baseline-1000vu.json](baseline-1000vu.json).
