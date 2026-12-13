@@ -149,6 +149,8 @@ services:
       ELASTICSEARCH_USERNAME: ${ELASTICSEARCH_USERNAME:-}
       ELASTICSEARCH_PASSWORD: ${ELASTICSEARCH_PASSWORD:-}
       STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_REQUESTS_PER_MINUTE: ${RATE_LIMIT_REQUESTS_PER_MINUTE:-300}
       # Outgoing email (TOTP / plugin mail is sent directly by the backend)
       <<: [*email-env, *plugin-signing-env]
       # Plugin system (defaults set in Dockerfile, override here if needed)
@@ -208,6 +210,8 @@ services:
       MIGRATE_PASSWORD_HASHES: ${MIGRATE_PASSWORD_HASHES:-false}
       GOATFLOW_SECURE_KEY: ${GOATFLOW_SECURE_KEY:?GOATFLOW_SECURE_KEY must be set to 64 hex characters (openssl rand -hex 32), shared by backend and runner}
       STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_REQUESTS_PER_MINUTE: ${RATE_LIMIT_REQUESTS_PER_MINUTE:-300}
       # Outgoing email (customer-side direct sends)
       <<: [*email-env, *plugin-signing-env]
     stop_grace_period: 45s

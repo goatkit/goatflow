@@ -126,6 +126,10 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 		c.Set("tenant_host", c.Request.Host)
 		c.Set("claims", claims)
 
+		if IsAPIPath(c.Request.URL.Path) && !AllowSessionAPIRequest(c) {
+			return
+		}
+
 		c.Next()
 	}
 }

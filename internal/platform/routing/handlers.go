@@ -251,6 +251,10 @@ func RegisterExistingHandlers(registry *HandlerRegistry) {
 				c.Set("is_customer", false)
 			}
 
+			if middleware.IsAPIPath(c.Request.URL.Path) && !middleware.AllowSessionAPIRequest(c) {
+				return
+			}
+
 			c.Next()
 		},
 

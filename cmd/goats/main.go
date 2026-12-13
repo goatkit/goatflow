@@ -152,6 +152,7 @@ func main() {
 	valkeyCache = initValkeyCache(cfg)
 	if valkeyCache != nil {
 		api.SetValkeyCache(valkeyCache)
+		middleware.SetRateLimitBackend(valkeyCache)
 	}
 
 	// Article attachment storage backend (storage.type / STORAGE_TYPE).
@@ -191,6 +192,8 @@ func main() {
 		runRunner(db)
 		return
 	}
+
+	middleware.ValidateAPIRateLimitConfig()
 
 	// First-boot admin bootstrap: on a fresh install the seeded admin
 	// (root@localhost) is factory-disabled with a random password. If the

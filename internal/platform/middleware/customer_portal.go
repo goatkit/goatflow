@@ -204,6 +204,9 @@ func CustomerPortalGate(jwtManager *auth.JWTManager) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		if isCustomer && IsAPIPath(c.Request.URL.Path) && !AllowSessionAPIRequest(c) {
+			return
+		}
 		c.Next()
 	}
 }

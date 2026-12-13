@@ -94,6 +94,19 @@ There is no SMS or email one-time code.
 
 - `POST /api/v1/auth/refresh` swaps a refresh token for a new access token and a
   new refresh token. The account is reloaded, so disabled accounts are refused.
+  It is rate-limited to 30 requests per minute per client IP.
+- **General JWT/session API rate limit.** Authenticated API calls using a
+  session cookie or JWT (agent, customer, admin, and authenticated plugin APIs)
+  are rate-limited per user (isolated by agent vs customer principal) at 300
+  requests per minute by default. Configure with `RATE_LIMIT_ENABLED` (default
+  `true`) and `RATE_LIMIT_REQUESTS_PER_MINUTE` (default `300`). HTML page
+  requests are not counted, and `gf_*` API tokens continue to use their own
+  per-token hourly budget (`user_api_tokens.rate_limit`). Responses carry
+  `X-RateLimit-Limit` and `X-RateLimit-Remaining`, and throttled requests
+  return HTTP `429` (`core:rate_limited`) with `Retry-After`. When Valkey is
+  configured, token buckets are stored atomically in Valkey so limits are
+  shared across backend replicas, with automatic in-memory fallback if Valkey
+  is unavailable.
 - An API token counts as admin only when it has the `admin:*` scope and its
   owner is currently in the admin group.
 - `gf_` API tokens on `auth` routes without an identity get 401.

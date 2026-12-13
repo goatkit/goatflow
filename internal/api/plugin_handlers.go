@@ -693,6 +693,9 @@ func SessionOrJWTAuth() gin.HandlerFunc {
 		// with "identity missing".
 		if _, exists := c.Get("user_id"); exists {
 			enrichContextFromToken(c)
+			if middleware.IsAPIRequestForRateLimit(c) && !middleware.AllowSessionAPIRequest(c) {
+				return
+			}
 			c.Next()
 			return
 		}
@@ -726,6 +729,9 @@ func SessionOrJWTAuth() gin.HandlerFunc {
 		}
 
 		setAuthContextFromClaims(c, claims)
+		if middleware.IsAPIRequestForRateLimit(c) && !middleware.AllowSessionAPIRequest(c) {
+			return
+		}
 		c.Next()
 	}
 }

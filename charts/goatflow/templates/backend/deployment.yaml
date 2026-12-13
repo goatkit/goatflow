@@ -88,6 +88,12 @@ spec:
             - name: METRICS_PORT
               value: {{ .Values.metrics.port | quote }}
             {{- end }}
+            {{- with .Values.config.rateLimit }}
+            - name: RATE_LIMIT_ENABLED
+              value: {{ .enabled | quote }}
+            - name: RATE_LIMIT_REQUESTS_PER_MINUTE
+              value: {{ .requestsPerMinute | quote }}
+            {{- end }}
 
             {{- with .Values.config.authProviders }}
             # Authentication provider order

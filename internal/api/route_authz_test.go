@@ -313,6 +313,9 @@ func (f *authzFixture) call(method, path string, p authzPrincipal) *httptest.Res
 // authzPublicRoutes, customer access needs authzSharedRoutes or a /customer
 // path.
 func TestRouteAuthorizationMatrix(t *testing.T) {
+	// This matrix sends 500+ requests per principal in <1s to verify 401/403
+	// authorization across every route, so disable API rate limiting for it.
+	t.Setenv("RATE_LIMIT_ENABLED", "false")
 	f := newAuthzFixture(t)
 	routes := allRoutes(f.router)
 	require.Greater(t, len(routes), 700, "production route table looks incomplete")

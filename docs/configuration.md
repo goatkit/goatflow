@@ -140,6 +140,13 @@ Use the `goatflow-storage` command to move attachments between `db` and `fs`.
 | `GOATFLOW_WEBHOOK_ALLOW_PRIVATE_TARGETS` | unset (deny) | `true` lets webhooks and identity-provider fetches (OIDC discovery, SAML metadata URLs set under Admin → Identity Providers) reach loopback, private, link-local and other internal addresses (for example on-premises services). Unset, such URLs are rejected when saved and every delivery or fetch refuses hosts that resolve to them. Set the same value on the backend and the runner. See [WEBHOOKS.md](WEBHOOKS.md#internal-and-private-addresses). |
 | `GOATFLOW_WEBHOOK_DELIVERY_RETENTION_DAYS` | `30` | The runner deletes delivered and failed webhook deliveries older than this many days. `0` keeps them forever. |
 
+### API rate limiting
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `RATE_LIMIT_ENABLED` | `true` | Enables or disables general per-user rate limiting for JWT/session API requests and per-IP rate limiting on `POST /api/v1/auth/refresh`. `false`, `0`, `no`, or `off` disable it. |
+| `RATE_LIMIT_REQUESTS_PER_MINUTE` | `300` | Maximum JWT/session API requests per minute per authenticated user (agent or customer). Uses Valkey when available for multi-replica sharing, falling back to in-memory buckets. |
+
 ### Logging
 
 | Setting | Default | What it does |

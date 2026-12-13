@@ -200,6 +200,10 @@ func authenticateJWT(c *gin.Context, token string, jwtManager interface {
 		c.Set("customer_login", claims.Login)
 	}
 
+	if !AllowSessionAPIRequest(c) {
+		return
+	}
+
 	c.Next()
 }
 

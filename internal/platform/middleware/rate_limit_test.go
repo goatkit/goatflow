@@ -1,13 +1,17 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	platformmodels "github.com/goatkit/goatflow/internal/platform/models"
 )
@@ -135,4 +139,271 @@ func TestAllowAPITokenRequest_UnsetLimitUsesDefault(t *testing.T) {
 	w := serveTokenLimit(tokenLimitRouter(&platformmodels.APIToken{ID: 201, RateLimit: 0}))
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, strconv.Itoa(platformmodels.DefaultRateLimit), w.Header().Get("X-RateLimit-Limit"))
+}
+
+// =============================================================================
+// DISTRIBUTED BACKEND & FALLBACK
+// =============================================================================
+
+type stubRateLimitBackend struct {
+	calls      int
+	lastKey    string
+	lastLimit  int
+	lastWindow time.Duration
+	allowed    bool
+	remaining  int
+	retryAfter time.Duration
+	err        error
+}
+
+func (s *stubRateLimitBackend) TakeRateLimitToken(_ context.Context, key string, limit int, window time.Duration) (bool, int, time.Duration, error) {
+	s.calls++
+	s.lastKey = key
+	s.lastLimit = limit
+	s.lastWindow = window
+	return s.allowed, s.remaining, s.retryAfter, s.err
+}
+
+func TestRateLimiter_TakeContextBackendAndFallback(t *testing.T) {
+	rl := NewRateLimiter()
+	backend := &stubRateLimitBackend{
+		allowed:    true,
+		remaining:  42,
+		retryAfter: 0,
+	}
+	rl.SetBackend(backend)
+
+	allowed, rem, retry := rl.TakeContext(context.Background(), "session:agent:1", 100, time.Minute)
+	assert.True(t, allowed)
+	assert.Equal(t, 42, rem)
+	assert.Equal(t, time.Duration(0), retry)
+	assert.Equal(t, 1, backend.calls)
+	assert.Equal(t, "session:agent:1", backend.lastKey)
+	assert.Equal(t, 100, backend.lastLimit)
+	assert.Equal(t, time.Minute, backend.lastWindow)
+
+	// When backend returns an error, TakeContext falls back to the local bucket.
+	backend.err = errors.New("valkey timeout")
+	for i := range 2 {
+		allowed, rem, retry = rl.TakeContext(context.Background(), "fallback:k", 2, time.Minute)
+		assert.True(t, allowed, "local fallback request %d", i+1)
+		assert.Equal(t, 1-i, rem)
+		assert.Equal(t, time.Duration(0), retry)
+	}
+	allowed, rem, retry = rl.TakeContext(context.Background(), "fallback:k", 2, time.Minute)
+	assert.False(t, allowed)
+	assert.Equal(t, 0, rem)
+	assert.GreaterOrEqual(t, retry, time.Second)
+}
+
+// =============================================================================
+// GENERAL JWT / SESSION API RATE LIMITING
+// =============================================================================
+
+func sessionLimitRouter(setupCtx func(*gin.Context)) *gin.Engine {
+	router := gin.New()
+	router.GET("/api/v1/tickets", func(c *gin.Context) {
+		if setupCtx != nil {
+			setupCtx(c)
+		}
+		if !AllowSessionAPIRequest(c) {
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true})
+	})
+	return router
+}
+
+func TestAllowSessionAPIRequest_EnforcesLimitAndHeaders(t *testing.T) {
+	ResetSessionAPIRateLimiter()
+	t.Cleanup(ResetSessionAPIRateLimiter)
+	t.Setenv("RATE_LIMIT_ENABLED", "true")
+	t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "3")
+
+	router := sessionLimitRouter(func(c *gin.Context) {
+		c.Set("user_id", uint(7))
+		c.Set("user_role", "Agent")
+		c.Set("is_customer", false)
+	})
+
+	for i := range 3 {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, "request %d", i+1)
+		assert.Equal(t, "3", w.Header().Get("X-RateLimit-Limit"))
+		assert.Equal(t, strconv.Itoa(2-i), w.Header().Get("X-RateLimit-Remaining"))
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusTooManyRequests, w.Code)
+	assert.Equal(t, "3", w.Header().Get("X-RateLimit-Limit"))
+	assert.Equal(t, "0", w.Header().Get("X-RateLimit-Remaining"))
+	assert.NotEmpty(t, w.Header().Get("Retry-After"))
+	assert.Contains(t, w.Body.String(), "core:rate_limited")
+}
+
+func TestAllowSessionAPIRequest_IsolatesAgentAndCustomerAndUsersOnSameIP(t *testing.T) {
+	ResetSessionAPIRateLimiter()
+	t.Cleanup(ResetSessionAPIRateLimiter)
+	t.Setenv("RATE_LIMIT_ENABLED", "true")
+	t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "1")
+
+	agent1 := sessionLimitRouter(func(c *gin.Context) {
+		c.Set("user_id", uint(42))
+		c.Set("user_role", "Agent")
+		c.Set("is_customer", false)
+	})
+	customer1 := sessionLimitRouter(func(c *gin.Context) {
+		c.Set("user_id", uint(42))
+		c.Set("user_role", "Customer")
+		c.Set("is_customer", true)
+	})
+	agent2 := sessionLimitRouter(func(c *gin.Context) {
+		c.Set("user_id", uint(43))
+		c.Set("user_role", "Agent")
+		c.Set("is_customer", false)
+	})
+
+	call := func(r *gin.Engine) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
+		req.RemoteAddr = "198.51.100.10:12345"
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	assert.Equal(t, http.StatusOK, call(agent1))
+	assert.Equal(t, http.StatusTooManyRequests, call(agent1))
+	assert.Equal(t, http.StatusOK, call(customer1), "customer id 42 must not collide with agent id 42")
+	assert.Equal(t, http.StatusOK, call(agent2), "agent id 43 on same IP has its own bucket")
+}
+
+func TestAllowSessionAPIRequest_RespectsDisableAndSkipsTokensAndDeduplicates(t *testing.T) {
+	ResetSessionAPIRateLimiter()
+	t.Cleanup(ResetSessionAPIRateLimiter)
+
+	t.Run("disabled via env", func(t *testing.T) {
+		t.Setenv("RATE_LIMIT_ENABLED", "false")
+		t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "1")
+		router := sessionLimitRouter(func(c *gin.Context) {
+			c.Set("user_id", uint(5))
+			c.Set("user_role", "Agent")
+		})
+		for range 4 {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil))
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Empty(t, w.Header().Get("X-RateLimit-Limit"))
+		}
+	})
+
+	t.Run("skips api_token callers", func(t *testing.T) {
+		ResetSessionAPIRateLimiter()
+		t.Setenv("RATE_LIMIT_ENABLED", "true")
+		t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "1")
+		router := sessionLimitRouter(func(c *gin.Context) {
+			c.Set("user_id", uint(5))
+			c.Set("api_token", &platformmodels.APIToken{ID: 99})
+		})
+		for range 3 {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil))
+			assert.Equal(t, http.StatusOK, w.Code)
+		}
+	})
+
+	t.Run("deduplicates within same gin context", func(t *testing.T) {
+		ResetSessionAPIRateLimiter()
+		t.Setenv("RATE_LIMIT_ENABLED", "true")
+		t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "2")
+		router := gin.New()
+		router.GET("/api/v1/stacked", func(c *gin.Context) {
+			c.Set("user_id", uint(88))
+			c.Set("user_role", "Agent")
+			require.True(t, AllowSessionAPIRequest(c))
+			require.True(t, AllowSessionAPIRequest(c))
+			c.JSON(http.StatusOK, gin.H{"ok": true})
+		})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/stacked", nil))
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, "1", w.Header().Get("X-RateLimit-Remaining"), "two calls in one request consume only 1 token")
+	})
+
+	t.Run("invalid env values fall back safely", func(t *testing.T) {
+		t.Setenv("RATE_LIMIT_ENABLED", "maybe")
+		t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "-5")
+		cfg := effectiveAPIRateLimitConfig()
+		assert.True(t, cfg.Enabled)
+		assert.Equal(t, DefaultAPIRateLimitPerMinute, cfg.RequestsPerMinute)
+
+		t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "not-a-number")
+		cfg = effectiveAPIRateLimitConfig()
+		assert.Equal(t, DefaultAPIRateLimitPerMinute, cfg.RequestsPerMinute)
+	})
+}
+
+func TestAllowRefreshTokenRequest_EnforcesPerIPLimit(t *testing.T) {
+	ResetSessionAPIRateLimiter()
+	t.Cleanup(ResetSessionAPIRateLimiter)
+	t.Setenv("RATE_LIMIT_ENABLED", "true")
+
+	router := gin.New()
+	router.POST("/api/v1/auth/refresh", func(c *gin.Context) {
+		if !AllowRefreshTokenRequest(c) {
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	for i := range DefaultRefreshRateLimitPerMinute {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+		req.RemoteAddr = "203.0.113.5:1000"
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, "refresh %d", i+1)
+		assert.Equal(t, strconv.Itoa(DefaultRefreshRateLimitPerMinute), w.Header().Get("X-RateLimit-Limit"))
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	req.RemoteAddr = "203.0.113.5:1000"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusTooManyRequests, w.Code)
+	assert.Equal(t, "0", w.Header().Get("X-RateLimit-Remaining"))
+	assert.NotEmpty(t, w.Header().Get("Retry-After"))
+	assert.Contains(t, w.Body.String(), "core:rate_limited")
+
+	// Different IP still succeeds.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	req2.RemoteAddr = "203.0.113.6:1000"
+	w2 := httptest.NewRecorder()
+	router.ServeHTTP(w2, req2)
+	assert.Equal(t, http.StatusOK, w2.Code)
+}
+
+func TestIsAPIPathAndRequestClassification(t *testing.T) {
+	assert.True(t, IsAPIPath("/api"))
+	assert.True(t, IsAPIPath("/api/v1/tickets"))
+	assert.True(t, IsAPIPath("/customer/api/v1/tokens"))
+	assert.True(t, IsAPIPath("/admin/api/audit-log"))
+	assert.False(t, IsAPIPath("/dashboard"))
+	assert.False(t, IsAPIPath("/customer/tickets"))
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+	c.Request.Header.Set("Accept", "text/html")
+	assert.False(t, IsAPIRequestForRateLimit(c))
+
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/plugins/kb/articles", nil)
+	c.Request.Header.Set("Accept", "text/html")
+	assert.True(t, IsAPIRequestForRateLimit(c))
+
+	c.Request = httptest.NewRequest(http.MethodGet, "/plugins/kb/data", nil)
+	c.Request.Header.Set("Accept", "application/json")
+	assert.True(t, IsAPIRequestForRateLimit(c))
 }

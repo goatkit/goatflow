@@ -222,6 +222,9 @@ func tokenPairResponse(user *platformmodels.User, accessToken, refreshToken stri
 //	@Failure		401		{object}	map[string]interface{}	"Invalid, expired or revoked-account refresh token"
 //	@Router			/auth/refresh [post]
 func HandleRefreshTokenAPI(c *gin.Context) {
+	if !middleware.AllowRefreshTokenRequest(c) {
+		return
+	}
 	var refreshRequest struct {
 		RefreshToken string `json:"refresh_token" binding:"required"`
 	}
@@ -311,6 +314,10 @@ func JWTAuthMiddleware() gin.HandlerFunc {
 		c.Set("user_role", claims.Role)
 		c.Set("claims", claims)
 		c.Set("isInAdminGroup", claims.IsAdmin)
+
+		if !middleware.AllowSessionAPIRequest(c) {
+			return
+		}
 
 		c.Next()
 	}
