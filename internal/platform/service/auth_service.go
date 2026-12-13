@@ -133,7 +133,11 @@ func (s *AuthService) IssueTokens(user *platformmodels.User, remoteAddr, userAge
 	if s.sessions == nil {
 		return "", "", "", errors.New("issue tokens: session store unavailable")
 	}
-	sessionID, err = s.sessions.CreateSession(int(user.ID), user.Login, user.Role, remoteAddr, userAgent) // #nosec G115 -- users/customer_user ids fit int
+	sessionUserType := "User"
+	if strings.EqualFold(user.Role, "customer") {
+		sessionUserType = "Customer"
+	}
+	sessionID, err = s.sessions.CreateSession(int(user.ID), user.Login, sessionUserType, remoteAddr, userAgent) // #nosec G115 -- users/customer_user ids fit int
 	if err != nil {
 		return "", "", "", fmt.Errorf("create session: %w", err)
 	}

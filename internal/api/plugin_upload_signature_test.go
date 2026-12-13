@@ -150,4 +150,27 @@ func TestPluginUploadChecksPackageBinary(t *testing.T) {
 			t.Errorf("installed module does not verify for the loader: %v", err)
 		}
 	})
+
+	t.Run("template zip requires archive signature", func(t *testing.T) {
+		src := t.TempDir()
+		_ = os.WriteFile(filepath.Join(src, "plugin.yaml"), []byte("name: tpl\nversion: 1.0.0\nruntime: template\n"), 0o600)
+		_ = os.WriteFile(filepath.Join(src, "assets.txt"), []byte("hello"), 0o600)
+		zipOut := filepath.Join(t.TempDir(), "tpl.zip")
+		if err := packaging.PackagePlugin(src, zipOut); err != nil {
+			t.Fatal(err)
+		}
+		zipBytes, _ := os.ReadFile(zipOut)
+
+		r, _ := uploadRouter(t, pub)
+		if rec := postUpload(t, r, map[string][2]string{"plugin": {"tpl.zip", string(zipBytes)}}); rec.Code != http.StatusBadRequest {
+			t.Fatalf("unsigned template zip status %d, want 400: %s", rec.Code, rec.Body.String())
+		}
+
+		if rec := postUpload(t, r, map[string][2]string{
+			"plugin":    {"tpl.zip", string(zipBytes)},
+			"signature": {"tpl.zip.sig", sigFor(t, string(zipBytes), priv)},
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("signed template zip status %d: %s", rec.Code, rec.Body.String())
+		}
+	})
 }

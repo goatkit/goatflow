@@ -136,10 +136,19 @@ var HandleAuthLogin = func(c *gin.Context) {
 
 	// Check if 2FA is enabled for this user. A failed lookup aborts the
 	// login: skipping the second factor on an error would bypass it.
+	isCustomer := strings.EqualFold(user.Role, "customer")
 	mfaDB, mfaErr := database.GetDB()
 	var mfa mfaStatus
 	if mfaErr == nil {
-		mfa, mfaErr = agentMFAStatus(mfaDB, int(user.ID))
+		if isCustomer {
+			custLogin := user.Login
+			if custLogin == "" {
+				custLogin = user.Email
+			}
+			mfa, mfaErr = customerMFAStatus(mfaDB, custLogin)
+		} else {
+			mfa, mfaErr = agentMFAStatus(mfaDB, int(user.ID))
+		}
 	}
 	if mfaErr != nil {
 		log.Printf("login: second-factor status for user %d unavailable: %v", user.ID, mfaErr)
@@ -153,7 +162,17 @@ var HandleAuthLogin = func(c *gin.Context) {
 	if mfa.Enabled() {
 		// 2FA is enabled - don't complete login yet
 		sessionMgr := auth.GetTOTPSessionManager()
-		token, err := sessionMgr.CreateAgentSession(int(user.ID), username, c.ClientIP(), c.Request.UserAgent())
+		var token string
+		var err error
+		if isCustomer {
+			custLogin := user.Login
+			if custLogin == "" {
+				custLogin = user.Email
+			}
+			token, err = sessionMgr.CreateCustomerSession(custLogin, c.ClientIP(), c.Request.UserAgent())
+		} else {
+			token, err = sessionMgr.CreateAgentSession(int(user.ID), username, c.ClientIP(), c.Request.UserAgent())
+		}
 		if err != nil {
 			if strings.Contains(contentType, "application/json") {
 				c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to create 2FA session"})
@@ -163,20 +182,25 @@ var HandleAuthLogin = func(c *gin.Context) {
 			return
 		}
 
-		// Store token in cookie - user data is server-side
-		httpcookie.SetAuth(c, "2fa_pending", token, 300) // 5 min expiry
+		pendingCookie := "2fa_pending"
+		twoFATarget := "/login/2fa"
+		if isCustomer {
+			pendingCookie = "customer_2fa_pending"
+			twoFATarget = "/customer/login/2fa"
+		}
+		httpcookie.SetAuth(c, pendingCookie, token, 300) // 5 min expiry
 
 		if c.GetHeader("HX-Request") == "true" {
 			// HTMX boosted form - use 302 redirect (hx-boost follows standard redirects)
-			c.Redirect(http.StatusFound, "/login/2fa")
+			c.Redirect(http.StatusFound, twoFATarget)
 		} else if strings.Contains(contentType, "application/json") {
 			c.JSON(http.StatusOK, gin.H{
 				"success":      true,
 				"requires_2fa": true,
-				"redirect":     "/login/2fa",
+				"redirect":     twoFATarget,
 			})
 		} else {
-			c.Redirect(http.StatusFound, "/login/2fa")
+			c.Redirect(http.StatusFound, twoFATarget)
 		}
 		return
 	}
@@ -215,12 +239,25 @@ var HandleAuthLogin = func(c *gin.Context) {
 		return
 	}
 
-	// Set cookies for tokens - set both names for compatibility across middlewares.
-	httpcookie.SetAuth(c, "auth_token", accessToken, sessionTimeout)
-	httpcookie.SetAuth(c, "access_token", accessToken, sessionTimeout)
-	httpcookie.SetAuth(c, "refresh_token", refreshToken, constants.RefreshTokenTimeout)
-	// Session ID cookie for logout cleanup
-	httpcookie.SetAuth(c, "session_id", sessionID, sessionTimeout)
+	// One browser, one identity: expire opposite-role cookies and issue role-appropriate cookies.
+	if isCustomer {
+		httpcookie.SetAuth(c, "access_token", "", -1)
+		httpcookie.SetAuth(c, "auth_token", "", -1)
+		httpcookie.SetAuth(c, "session_id", "", -1)
+		httpcookie.SetAuth(c, "customer_access_token", accessToken, sessionTimeout)
+		httpcookie.SetAuth(c, "customer_auth_token", accessToken, sessionTimeout)
+		httpcookie.SetAuth(c, "customer_session_id", sessionID, sessionTimeout)
+		httpcookie.SetAuthState(c, "goatflow_customer_logged_in", "1", sessionTimeout)
+	} else {
+		httpcookie.SetAuth(c, "customer_access_token", "", -1)
+		httpcookie.SetAuth(c, "customer_auth_token", "", -1)
+		httpcookie.SetAuth(c, "customer_session_id", "", -1)
+		httpcookie.SetAuth(c, "auth_token", accessToken, sessionTimeout)
+		httpcookie.SetAuth(c, "access_token", accessToken, sessionTimeout)
+		httpcookie.SetAuth(c, "refresh_token", refreshToken, constants.RefreshTokenTimeout)
+		httpcookie.SetAuth(c, "session_id", sessionID, sessionTimeout)
+		httpcookie.SetAuthState(c, "goatflow_logged_in", "1", sessionTimeout)
+	}
 	recordLogin(c, user, passwordLoginDetails(authProvider))
 
 	// Store user in session (use "user_id" to match middleware)
@@ -230,14 +267,10 @@ var HandleAuthLogin = func(c *gin.Context) {
 		c.Set("auth_provider", provider)
 	}
 
-	// Set a non-httpOnly indicator so JavaScript can detect authentication
-	// (auth tokens are httpOnly for security, but JS needs to know user is logged in)
-	httpcookie.SetAuthState(c, "goatflow_logged_in", "1", sessionTimeout)
-
 	// Customers' ids overlap agents' ids: never resolve an agent landing
 	// page for a customer login.
 	redirectTarget := "/customer"
-	if !strings.EqualFold(user.Role, "customer") {
+	if !isCustomer {
 		redirectTarget = agentLandingRedirect(user.ID)
 	}
 

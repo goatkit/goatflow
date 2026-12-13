@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -16,10 +17,43 @@ import (
 
 const (
 	// Security limits for ZIP extraction
-	MaxFileSize  = 100 << 20 // 100 MB per file
-	MaxTotalSize = 500 << 20 // 500 MB total extraction
-	MaxFileCount = 1000      // Maximum number of files in archive
+	MaxFileSize     = 100 << 20 // 100 MB per file
+	MaxTotalSize    = 500 << 20 // 500 MB total extraction
+	MaxFileCount    = 1000      // Maximum number of files in archive
+	maxManifestSize = 1 << 20   // 1 MB max plugin.yaml
 )
+
+var validPluginNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func validatePluginName(name string) error {
+	if name == "" {
+		return fmt.Errorf("manifest missing required 'name' field")
+	}
+	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) || filepath.Base(name) != name || !validPluginNameRe.MatchString(name) {
+		return fmt.Errorf("invalid plugin name %q", name)
+	}
+	return nil
+}
+
+func validateSubpath(baseDir, rel string) (string, error) {
+	if rel == "" || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("invalid plugin relative path %q", rel)
+	}
+	clean := filepath.Clean(rel)
+	if clean == "." || strings.HasPrefix(clean, "..") || strings.Contains(clean, "..") {
+		return "", fmt.Errorf("plugin path traversal %q", rel)
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(absBase, clean)
+	relOut, err := filepath.Rel(absBase, target)
+	if err != nil || relOut == "." || strings.HasPrefix(relOut, "..") || filepath.IsAbs(relOut) {
+		return "", fmt.Errorf("plugin path %q escapes plugin directory", rel)
+	}
+	return target, nil
+}
 
 // PluginPackage represents a packaged plugin (ZIP file).
 type PluginPackage struct {
@@ -129,23 +163,26 @@ func ExtractPlugin(packagePath, targetDir string) (*PluginPackage, error) {
 		return nil, fmt.Errorf("package missing plugin.yaml")
 	}
 
-	// Read manifest
+	// Read manifest with size limit
 	rc, err := manifestFile.Open()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read manifest: %w", err)
 	}
-	manifestData, err := io.ReadAll(rc)
+	manifestData, err := io.ReadAll(io.LimitReader(rc, maxManifestSize+1))
 	_ = rc.Close()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read manifest: %w", err)
+	}
+	if len(manifestData) > maxManifestSize {
+		return nil, fmt.Errorf("plugin.yaml exceeds maximum size (%d bytes)", maxManifestSize)
 	}
 
 	if err := yaml.Unmarshal(manifestData, &pkg.Manifest); err != nil {
 		return nil, fmt.Errorf("invalid plugin.yaml: %w", err)
 	}
 
-	if pkg.Manifest.Name == "" {
-		return nil, fmt.Errorf("manifest missing required 'name' field")
+	if err := validatePluginName(pkg.Manifest.Name); err != nil {
+		return nil, err
 	}
 
 	// Determine runtime type
@@ -161,8 +198,16 @@ func ExtractPlugin(packagePath, targetDir string) (*PluginPackage, error) {
 		return nil, fmt.Errorf("unsupported runtime type: %s", pkg.Manifest.Runtime)
 	}
 
-	// Create plugin directory
-	pluginDir := filepath.Join(targetDir, pkg.Manifest.Name)
+	// Create plugin directory after verifying containment inside targetDir
+	absTarget, err := filepath.Abs(targetDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve target directory: %w", err)
+	}
+	pluginDir := filepath.Join(absTarget, pkg.Manifest.Name)
+	relDir, err := filepath.Rel(absTarget, pluginDir)
+	if err != nil || relDir == "." || strings.HasPrefix(relDir, "..") || filepath.IsAbs(relDir) {
+		return nil, fmt.Errorf("plugin directory %q escapes target directory", pkg.Manifest.Name)
+	}
 	if err := os.MkdirAll(pluginDir, 0o750); err != nil {
 		return nil, fmt.Errorf("failed to create plugin directory: %w", err)
 	}
@@ -239,7 +284,10 @@ func ExtractPlugin(packagePath, targetDir string) (*PluginPackage, error) {
 			if wasmFile == "" {
 				wasmFile = pkg.Manifest.Name + ".wasm"
 			}
-			candidate := filepath.Join(pluginDir, wasmFile)
+			candidate, err := validateSubpath(pluginDir, wasmFile)
+			if err != nil {
+				return nil, err
+			}
 			if _, err := os.Stat(candidate); err == nil {
 				pkg.BinaryPath = candidate
 			}
@@ -249,7 +297,10 @@ func ExtractPlugin(packagePath, targetDir string) (*PluginPackage, error) {
 		if binaryName == "" {
 			binaryName = pkg.Manifest.Name
 		}
-		binaryPath := filepath.Join(pluginDir, binaryName)
+		binaryPath, err := validateSubpath(pluginDir, binaryName)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := os.Stat(binaryPath); err == nil {
 			// Make binary executable
 			if err := os.Chmod(binaryPath, 0o750); err != nil { // #nosec G302 -- plugin binary must be executable by the host process; no world access
@@ -287,10 +338,13 @@ func ValidatePackage(packagePath string) (*pkgplugin.PluginManifest, error) {
 			if err != nil {
 				return nil, fmt.Errorf("failed to read manifest: %w", err)
 			}
-			data, err := io.ReadAll(rc)
+			data, err := io.ReadAll(io.LimitReader(rc, maxManifestSize+1))
 			_ = rc.Close()
 			if err != nil {
 				return nil, fmt.Errorf("failed to read manifest: %w", err)
+			}
+			if len(data) > maxManifestSize {
+				return nil, fmt.Errorf("plugin.yaml exceeds maximum size (%d bytes)", maxManifestSize)
 			}
 			if err := yaml.Unmarshal(data, &manifest); err != nil {
 				return nil, fmt.Errorf("invalid plugin.yaml: %w", err)
@@ -306,8 +360,8 @@ func ValidatePackage(packagePath string) (*pkgplugin.PluginManifest, error) {
 		return nil, fmt.Errorf("package missing plugin.yaml")
 	}
 
-	if manifest.Name == "" {
-		return nil, fmt.Errorf("manifest missing required 'name' field")
+	if err := validatePluginName(manifest.Name); err != nil {
+		return nil, err
 	}
 
 	// Only require .wasm when runtime is wasm

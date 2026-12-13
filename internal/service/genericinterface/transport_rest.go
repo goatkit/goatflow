@@ -14,6 +14,12 @@ import (
 	"time"
 
 	"github.com/goatkit/goatflow/internal/models"
+	"github.com/goatkit/goatflow/internal/platform/webhook"
+)
+
+const (
+	maxGIResponseBodyBytes = 10 << 20 // 10 MiB
+	maxGIErrorPreviewBytes = 512
 )
 
 // RESTTransport implements the Transport interface for HTTP REST APIs.
@@ -21,12 +27,10 @@ type RESTTransport struct {
 	client *http.Client
 }
 
-// NewRESTTransport creates a new REST transport.
+// NewRESTTransport creates a new REST transport using the SSRF-guarded HTTP client.
 func NewRESTTransport() *RESTTransport {
 	return &RESTTransport{
-		client: &http.Client{
-			Timeout: 30 * time.Second,
-		},
+		client: webhook.NewHTTPClient(30 * time.Second),
 	}
 }
 
@@ -89,11 +93,13 @@ func (t *RESTTransport) Execute(ctx context.Context, config models.TransportHTTP
 		return nil, fmt.Errorf("failed to apply authentication: %w", err)
 	}
 
-	// Set timeout from config if specified
+	// Apply per-request timeout via context without mutating shared t.client.
 	if config.Timeout != "" {
-		timeout, err := time.ParseDuration(config.Timeout + "s")
-		if err == nil {
-			t.client.Timeout = timeout
+		if timeout, err := time.ParseDuration(config.Timeout + "s"); err == nil && timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+			req = req.WithContext(ctx)
 		}
 	}
 
@@ -104,8 +110,8 @@ func (t *RESTTransport) Execute(ctx context.Context, config models.TransportHTTP
 	}
 	defer resp.Body.Close()
 
-	// Read response body
-	respBody, err := io.ReadAll(resp.Body)
+	// Read bounded response body
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGIResponseBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -141,7 +147,11 @@ func (t *RESTTransport) Execute(ctx context.Context, config models.TransportHTTP
 	}
 
 	if !response.Success {
-		response.Error = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(respBody))
+		preview := string(respBody)
+		if len(preview) > maxGIErrorPreviewBytes {
+			preview = preview[:maxGIErrorPreviewBytes] + "...(truncated)"
+		}
+		response.Error = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, preview)
 	}
 
 	return response, nil
@@ -172,7 +182,7 @@ func (t *RESTTransport) substitutePlaceholders(path string, data map[string]inte
 	result := re.ReplaceAllStringFunc(path, func(match string) string {
 		paramName := strings.TrimPrefix(match, ":")
 		if val, ok := data[paramName]; ok {
-			return fmt.Sprintf("%v", val)
+			return url.PathEscape(fmt.Sprintf("%v", val))
 		}
 		return match
 	})
@@ -269,7 +279,7 @@ func (t *RESTTransport) ExecuteRaw(ctx context.Context, method, url string, head
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGIResponseBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -309,8 +319,8 @@ func (t *RESTTransport) TestConnection(ctx context.Context, config models.Transp
 		return fmt.Errorf("failed to apply authentication: %w", err)
 	}
 
-	// Use a short timeout for connection test
-	client := &http.Client{Timeout: 10 * time.Second}
+	// Use SSRF-guarded HTTP client with short timeout for connection test
+	client := webhook.NewHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("connection failed: %w", err)

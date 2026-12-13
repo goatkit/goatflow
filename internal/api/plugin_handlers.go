@@ -24,6 +24,7 @@ import (
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/audit"
 	"github.com/goatkit/goatflow/internal/platform/auth"
+	"github.com/goatkit/goatflow/internal/platform/config"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/marketplace"
 	"github.com/goatkit/goatflow/internal/platform/middleware"
@@ -1288,18 +1289,19 @@ func WebhookAuth(pluginName string) gin.HandlerFunc {
 		log.Printf("🔔 Webhook: %s %s from %s (plugin: %s)",
 			c.Request.Method, c.Request.URL.Path, c.ClientIP(), pluginName)
 
-		// Read the webhook secret from secure config.
+		// Read the webhook secret from secure config with explicit plugin context.
 		secretKey := pluginName + "_webhook_secret"
 		secret := ""
 		if pluginManager != nil {
 			if host := pluginManager.Host(); host != nil {
-				secret, _ = host.SecureConfigGet(c.Request.Context(), secretKey)
+				pluginCtx := context.WithValue(c.Request.Context(), plugin.PluginCallerKey, pluginName)
+				secret, _ = host.SecureConfigGet(pluginCtx, secretKey)
 			}
 		}
 
 		if secret == "" {
-			// No secret configured — reject unless explicitly allowed.
-			if os.Getenv("GOATFLOW_WEBHOOK_ALLOW_UNSIGNED") == "true" {
+			// No secret configured — reject unless explicitly allowed outside production.
+			if !config.IsProductionEnv(config.Get()) && os.Getenv("GOATFLOW_WEBHOOK_ALLOW_UNSIGNED") == "true" {
 				log.Printf("⚠️  Webhook %s: no signing secret — allowing (GOATFLOW_WEBHOOK_ALLOW_UNSIGNED=true)",
 					pluginName)
 				c.Next()
@@ -1383,9 +1385,10 @@ func verifyHMACSignature(body []byte, signature, secret string) bool {
 // Signed payload: "<timestamp>.<body>"
 // Rejects signatures older than 5 minutes to prevent replay attacks.
 func verifyStripeSignature(body []byte, header, secret string) bool {
-	var timestamp, sig string
+	var timestamp string
+	var sigs []string
 	for _, part := range strings.Split(header, ",") {
-		kv := strings.SplitN(part, "=", 2)
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
 		if len(kv) != 2 {
 			continue
 		}
@@ -1393,21 +1396,22 @@ func verifyStripeSignature(body []byte, header, secret string) bool {
 		case "t":
 			timestamp = kv[1]
 		case "v1":
-			sig = kv[1]
+			sigs = append(sigs, kv[1])
 		}
 	}
 
-	if timestamp == "" || sig == "" {
+	if timestamp == "" || len(sigs) == 0 {
 		return false
 	}
 
-	// Replay protection: reject signatures older than 5 minutes.
+	// Replay protection: reject timestamps outside +/- 5 minutes.
 	ts, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
 		return false
 	}
-	if time.Now().Unix()-ts > 300 {
-		log.Printf("⚠️  Stripe webhook: signature too old (%ds)", time.Now().Unix()-ts)
+	diff := time.Now().Unix() - ts
+	if diff > 300 || diff < -300 {
+		log.Printf("⚠️  Stripe webhook: timestamp outside tolerance (%ds)", diff)
 		return false
 	}
 
@@ -1417,7 +1421,12 @@ func verifyStripeSignature(body []byte, header, secret string) bool {
 	mac.Write([]byte(signedPayload))
 	expected := hex.EncodeToString(mac.Sum(nil))
 
-	return hmac.Equal([]byte(expected), []byte(strings.ToLower(sig)))
+	for _, sig := range sigs {
+		if hmac.Equal([]byte(expected), []byte(strings.ToLower(sig))) {
+			return true
+		}
+	}
+	return false
 }
 
 // EnsurePluginGroups auto-creates groups declared by plugins in their GKRegistration.
@@ -1496,7 +1505,8 @@ func checkPackageSignature(zipPath string) error {
 		return err
 	}
 	if pkg.BinaryPath == "" {
-		return nil // template plugin: no code to run
+		// Template/asset-only plugins still require a signed ZIP archive when signatures are required.
+		return pluginVerifier.Check(zipPath)
 	}
 	return pluginVerifier.Check(pkg.BinaryPath)
 }
@@ -1601,6 +1611,14 @@ func HandlePluginUpload(c *gin.Context) {
 	var destPath string
 
 	if isZip {
+		zipSigPath := signing.DefaultSignaturePath(tempPath)
+		if err := saveUploadedSignature(c, zipSigPath); err != nil {
+			_ = os.Remove(tempPath)
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		defer os.Remove(zipSigPath)
+
 		// Validate the package first without extracting to the live directory.
 		manifest, err := packaging.ValidatePackage(tempPath)
 		if err != nil {

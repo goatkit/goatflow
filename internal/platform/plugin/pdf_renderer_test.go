@@ -186,3 +186,16 @@ func TestPdfPageOptionsBrandingHeader(t *testing.T) {
 		t.Error("zero-value options must not emit a header")
 	}
 }
+
+func TestRenderMarkdownToPdf_RedactsBrowserlessTokenOnError(t *testing.T) {
+	r := newDefaultPdfRenderer()
+	r.baseURL = "http://127.0.0.1:1"
+	r.token = "super-secret-browserless-token"
+	_, err := r.RenderMarkdownToPdf(context.Background(), "# Hello", PdfRenderOptions{})
+	if err == nil {
+		t.Fatal("expected connection error")
+	}
+	if strings.Contains(err.Error(), r.token) {
+		t.Fatalf("error leaked browserless token: %v", err)
+	}
+}

@@ -38,46 +38,87 @@ func IsSQLQuery(s string) bool {
 // statement separated by ';' outside of a string literal — the most common
 // SQL injection pattern (e.g. "SELECT ... ; DROP TABLE users").
 //
-// The scan tracks single-quote state so ';' inside string literals (such as
-// 'O”Brien' or a quoted semicolon in a value) does not trigger a false
-// positive. A query that ends with a single trailing ';' (a common style)
-// is accepted; only an interior ';' that would start a second statement is
-// flagged.
+// CheckStackedQuery rejects SQL containing multiple statements separated by ';'.
+//
+// The scan tracks single-quoted string literals (with both '' and \' escapes),
+// -- line comments, and /* ... */ block comments. A single trailing ';' followed
+// only by whitespace or comments is accepted; any non-whitespace token after an
+// unquoted ';' is flagged as a stacked query.
 func CheckStackedQuery(query string) error {
 	inString := false
-	statementSeen := false // true once we've passed a complete statement
 
 	for i := 0; i < len(query); i++ {
 		c := query[i]
 
-		switch c {
-		case '\'':
-			// Doubled single quote ('') is an escaped quote inside a string
-			// literal — consume both characters and stay in string state.
-			if inString && i+1 < len(query) && query[i+1] == '\'' {
+		if inString {
+			if c == '\\' && i+1 < len(query) {
 				i++
 				continue
 			}
-			inString = !inString
+			if c == '\'' {
+				if i+1 < len(query) && query[i+1] == '\'' {
+					i++
+					continue
+				}
+				inString = false
+			}
+			continue
+		}
 
+		// Skip -- line comments
+		if c == '-' && i+1 < len(query) && query[i+1] == '-' {
+			i += 2
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+			continue
+		}
+
+		// Skip /* ... */ block comments
+		if c == '/' && i+1 < len(query) && query[i+1] == '*' {
+			i += 2
+			for i+1 < len(query) && !(query[i] == '*' && query[i+1] == '/') {
+				i++
+			}
+			i++
+			continue
+		}
+
+		switch c {
+		case '\'':
+			inString = true
 		case ';':
-			if inString {
-				continue
-			}
-			// First ';' marks the end of the first statement. A second
-			// non-trailing ';' (i.e. one followed by more SQL tokens) is a
-			// stacked query — flag it.
-			if !statementSeen {
-				statementSeen = true
-				continue
-			}
-			// We already saw one statement terminator. Anything after this
-			// that isn't whitespace is a second statement.
-			tail := strings.TrimSpace(query[i+1:])
-			if tail != "" {
+			if hasTrailingSQLTokens(query[i+1:]) {
 				return fmt.Errorf("stacked query detected: multiple statements separated by ';'")
 			}
+			return nil
 		}
 	}
 	return nil
+}
+
+func hasTrailingSQLTokens(tail string) bool {
+	for i := 0; i < len(tail); i++ {
+		c := tail[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v' {
+			continue
+		}
+		if c == '-' && i+1 < len(tail) && tail[i+1] == '-' {
+			i += 2
+			for i < len(tail) && tail[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(tail) && tail[i+1] == '*' {
+			i += 2
+			for i+1 < len(tail) && !(tail[i] == '*' && tail[i+1] == '/') {
+				i++
+			}
+			i++
+			continue
+		}
+		return true
+	}
+	return false
 }

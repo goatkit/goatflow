@@ -430,9 +430,18 @@ func handleAdminAttachmentPreview(c *gin.Context) {
 		return
 	}
 
-	// Set headers for inline display (preview)
+	// Set safe headers for preview: only allowlisted non-script types (PDF,
+	// raster images) render inline; HTML/SVG/active types are forced to download.
+	disposition := "attachment"
+	if inlineSafe(contentType) {
+		disposition = "inline"
+	} else {
+		contentType = "application/octet-stream"
+	}
 	c.Header("Content-Type", contentType)
-	c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", filename))
+	c.Header("Content-Disposition", contentDisposition(disposition, filename))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'; script-src 'none'; sandbox")
 	c.Header("Content-Length", strconv.Itoa(len(content)))
 	c.Header("Cache-Control", "private, max-age=3600")
 

@@ -83,7 +83,6 @@ var authzSharedRoutes = map[string]bool{
 	"GET /api/v1/tickets/:id/articles":             true,
 	"GET /api/v1/tickets/:id/articles/:article_id": true,
 	"POST /api/auth/logout":                        true,
-	"GET /api/v1/sse":                              true,
 }
 
 // authzAdminResources are /api resources whose writes are system

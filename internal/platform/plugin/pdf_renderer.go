@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,11 +98,11 @@ func (r *browserlessPdfRenderer) RenderMarkdownToPdf(ctx context.Context, markdo
 		return nil, err
 	}
 
-	url := r.baseURL + "/pdf"
+	endpoint := r.baseURL + "/pdf"
 	if r.token != "" {
-		url += "?token=" + r.token
+		endpoint += "?token=" + r.token
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +110,10 @@ func (r *browserlessPdfRenderer) RenderMarkdownToPdf(ctx context.Context, markdo
 
 	resp, err := r.client.Do(req)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, fmt.Errorf("browserless pdf request: %w", ue.Err)
+		}
 		return nil, fmt.Errorf("browserless pdf request: %w", err)
 	}
 	defer resp.Body.Close()

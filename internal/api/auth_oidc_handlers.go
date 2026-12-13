@@ -3,9 +3,11 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -178,23 +180,14 @@ func handleOIDCCallback(c *gin.Context) {
 		return
 	}
 
-	mfaRequired, err := needs2FA(user.ID)
+	mfaRequired, err := needs2FAForUser(user)
 	if err != nil {
 		log.Printf("OIDC login: second-factor status for user %d unavailable: %v", user.ID, err)
 		c.Redirect(http.StatusFound, "/login?error=server_error")
 		return
 	}
 	if mfaRequired {
-		sessionMgr := auth.GetTOTPSessionManager()
-		if sessionMgr != nil {
-			token, err := sessionMgr.CreateAgentSession(int(user.ID), user.Login, c.ClientIP(), c.Request.UserAgent())
-			if err != nil {
-				c.Redirect(http.StatusFound, "/login?error=session_error")
-				return
-			}
-			httpcookie.SetAuth(c, "2fa_pending", token, 300)
-		}
-		c.Redirect(http.StatusFound, "/login/2fa")
+		redirect2FAStep(c, user)
 		return
 	}
 
@@ -217,15 +210,69 @@ func generateCodeVerifier() string {
 // second factor, using the same TOTP/passkey status as the password login.
 // Lookup failures are returned so callers refuse the login (fail closed).
 func needs2FA(userID uint) (bool, error) {
+	return needs2FAForUser(&models.User{ID: userID, Role: "Agent"})
+}
+
+func needs2FAForUser(user *models.User) (bool, error) {
+	if user == nil {
+		return false, fmt.Errorf("missing user")
+	}
 	db, err := database.GetDB()
 	if err != nil {
 		return false, err
 	}
-	status, err := agentMFAStatus(db, int(userID))
+	if strings.EqualFold(user.Role, "customer") {
+		login := user.Login
+		if login == "" {
+			login = user.Email
+		}
+		status, err := customerMFAStatus(db, login)
+		if err != nil {
+			return false, err
+		}
+		return status.Enabled(), nil
+	}
+	status, err := agentMFAStatus(db, int(user.ID))
 	if err != nil {
 		return false, err
 	}
 	return status.Enabled(), nil
+}
+
+func redirect2FAStep(c *gin.Context, user *models.User) {
+	sessionMgr := auth.GetTOTPSessionManager()
+	isCustomer := strings.EqualFold(user.Role, "customer")
+	if sessionMgr != nil {
+		var token string
+		var err error
+		if isCustomer {
+			login := user.Login
+			if login == "" {
+				login = user.Email
+			}
+			token, err = sessionMgr.CreateCustomerSession(login, c.ClientIP(), c.Request.UserAgent())
+		} else {
+			token, err = sessionMgr.CreateAgentSession(int(user.ID), user.Login, c.ClientIP(), c.Request.UserAgent())
+		}
+		if err != nil {
+			if isCustomer {
+				c.Redirect(http.StatusFound, "/customer/login?error=session_error")
+			} else {
+				c.Redirect(http.StatusFound, "/login?error=session_error")
+			}
+			return
+		}
+		if isCustomer {
+			httpcookie.SetAuth(c, "customer_2fa_pending", token, 300)
+		} else {
+			httpcookie.SetAuth(c, "2fa_pending", token, 300)
+		}
+	}
+	if isCustomer {
+		c.Redirect(http.StatusFound, "/customer/login/2fa")
+		return
+	}
+	c.Redirect(http.StatusFound, "/login/2fa")
 }
 
 // createSession completes an SSO (OIDC, SAML) login: it creates the sessions
@@ -233,26 +280,54 @@ func needs2FA(userID uint) (bool, error) {
 // password login, issues the token bound to it and records the sign-in.
 func createSession(c *gin.Context, user *models.User, details map[string]any) {
 	jwtMgr := shared.GetJWTManager()
+	isCustomer := strings.EqualFold(user.Role, "customer")
+	errLoginTarget := "/login?error=server_error"
+	if isCustomer {
+		errLoginTarget = "/customer/login?error=server_error"
+	}
 	if jwtMgr == nil {
-		c.Redirect(http.StatusFound, "/login?error=server_error")
+		c.Redirect(http.StatusFound, errLoginTarget)
 		return
 	}
 
-	sessionID, err := newLoginSession(c, int(user.ID), user.Login, user.Role) // #nosec G115 -- users.id fits int
-	if err != nil {
-		log.Printf("sso login: create session for %s: %v", user.Login, err)
-		c.Redirect(http.StatusFound, "/login?error=server_error")
-		return
-	}
+	sessionUserType := "User"
 	role := user.Role
 	isAdmin := user.Role == "Admin"
+	if isCustomer {
+		sessionUserType = "Customer"
+		role = "Customer"
+		isAdmin = false
+	}
+
+	sessionID, err := newLoginSession(c, int(user.ID), user.Login, sessionUserType) // #nosec G115 -- users.id fits int
+	if err != nil {
+		log.Printf("sso login: create session for %s: %v", user.Login, err)
+		c.Redirect(http.StatusFound, errLoginTarget)
+		return
+	}
 	token, err := jwtMgr.GenerateTokenWithLogin(sessionID, user.ID, user.Login, user.Email, role, isAdmin, 0)
 	if err != nil {
-		c.Redirect(http.StatusFound, "/login?error=server_error")
+		c.Redirect(http.StatusFound, errLoginTarget)
 		return
 	}
 
 	sessionTimeout := 86400
+	if isCustomer {
+		httpcookie.SetAuth(c, "access_token", "", -1)
+		httpcookie.SetAuth(c, "auth_token", "", -1)
+		httpcookie.SetAuth(c, "session_id", "", -1)
+		httpcookie.SetAuth(c, "customer_access_token", token, sessionTimeout)
+		httpcookie.SetAuth(c, "customer_auth_token", token, sessionTimeout)
+		httpcookie.SetAuth(c, "customer_session_id", sessionID, sessionTimeout)
+		httpcookie.SetAuthState(c, "goatflow_customer_logged_in", "1", sessionTimeout)
+		recordLogin(c, user, details)
+		c.Redirect(http.StatusFound, "/customer")
+		return
+	}
+
+	httpcookie.SetAuth(c, "customer_access_token", "", -1)
+	httpcookie.SetAuth(c, "customer_auth_token", "", -1)
+	httpcookie.SetAuth(c, "customer_session_id", "", -1)
 	httpcookie.SetAuth(c, "access_token", token, sessionTimeout)
 	httpcookie.SetAuth(c, "auth_token", token, sessionTimeout)
 	httpcookie.SetAuth(c, "session_id", sessionID, sessionTimeout)

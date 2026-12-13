@@ -1,13 +1,17 @@
 package api
 
 import (
+	"database/sql"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/goatkit/goatflow/internal/platform/database"
 )
+
+var explainAnalyzeRe = regexp.MustCompile(`(?i)\bEXPLAIN\s+ANALYZE\b`)
 
 // adminSQLRequest is the request body for the admin SQL endpoint.
 type adminSQLRequest struct {
@@ -16,9 +20,15 @@ type adminSQLRequest struct {
 }
 
 // isAllowedStatement checks if the SQL statement type is in the allowlist.
-// Allowed: SELECT, DESCRIBE/DESC, EXPLAIN, SHOW TABLES, SHOW COLUMNS.
+// Allowed: SELECT, DESCRIBE/DESC, EXPLAIN (excluding EXPLAIN ANALYZE), SHOW TABLES, SHOW COLUMNS.
 func isAllowedStatement(query string) bool {
 	trimmed := strings.TrimSpace(query)
+	if trimmed == "" || database.CheckStackedQuery(trimmed) != nil {
+		return false
+	}
+	if explainAnalyzeRe.MatchString(trimmed) {
+		return false
+	}
 	upper := strings.ToUpper(trimmed)
 
 	switch {
@@ -67,7 +77,7 @@ func HandleAdminExecuteSQL(c *gin.Context) {
 	if !isAllowedStatement(req.Query) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   "Only SELECT, DESCRIBE, EXPLAIN, SHOW TABLES, and SHOW COLUMNS statements are allowed",
+			"error":   "Only single read-only SELECT, DESCRIBE, EXPLAIN, SHOW TABLES, and SHOW COLUMNS statements are allowed",
 		})
 		return
 	}
@@ -81,8 +91,18 @@ func HandleAdminExecuteSQL(c *gin.Context) {
 		return
 	}
 
+	tx, err := db.BeginTx(c.Request.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   "Database transaction failed",
+		})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	query := database.ConvertPlaceholders(req.Query)
-	rows, err := db.QueryContext(c.Request.Context(), query, req.Args...)
+	rows, err := tx.QueryContext(c.Request.Context(), query, req.Args...)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,

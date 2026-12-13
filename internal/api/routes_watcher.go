@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 	"github.com/goatkit/goatflow/internal/platform/routing"
 )
 
@@ -73,6 +74,7 @@ func startRoutesWatcher() {
 					log.Println("[routes-watcher] hot reload rebuilding engine")
 					// Build new engine, re-run core setup minimal, then YAML registration.
 					newEngine := gin.New()
+					middleware.ConfigureTrustedProxies(newEngine)
 					newEngine.Use(gin.Recovery())
 					// Basic 404 placeholder; full middleware stack not replicated (dev only)
 					newEngine.NoRoute(func(c *gin.Context) { c.JSON(http.StatusNotFound, gin.H{"error": "not found"}) })

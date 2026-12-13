@@ -57,6 +57,7 @@ func MountDynamicEngine(r *gin.Engine, routesDir string) {
 // Safe to call from any goroutine.
 func RebuildDynamicEngine() {
 	eng := gin.New()
+	middleware.ConfigureTrustedProxies(eng)
 	eng.Use(gin.Recovery())
 	// HandleContext (NoRoute -> this engine) resets the gin.Context keys the
 	// main engine's middleware set, so language detection runs again here;

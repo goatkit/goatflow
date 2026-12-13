@@ -258,32 +258,29 @@ func (p *samlProvider) CompleteAuthFlow(ctx context.Context, req *http.Request, 
 
 // lookupOrProvisionUser finds an existing user by login or creates one if auto-provision is enabled.
 func (p *samlProvider) lookupOrProvisionUser(_ context.Context, email, givenName, familyName string, groups []string) (*models.User, error) {
+	if p.userTable == "customer" {
+		user, err := p.lookupOrProvisionCustomer(email, givenName, familyName)
+		if err != nil {
+			return nil, err
+		}
+		return user, nil
+	}
+
 	if p.userRepo == nil {
 		return nil, fmt.Errorf("user repository not available")
 	}
 
 	var user *models.User
 	var err error
-
-	if p.userTable == "customer" {
-		if !p.autoProvision {
-			return nil, fmt.Errorf("user not found and auto-provision is disabled")
-		}
+	existing, repoErr := p.userRepo.GetByLogin(email)
+	if repoErr == nil && existing != nil {
+		user = existing
+	} else if !p.autoProvision {
+		return nil, fmt.Errorf("user not found and auto-provision is disabled")
+	} else {
 		user, err = p.createOAuthUser(email, givenName, familyName)
 		if err != nil {
-			return nil, fmt.Errorf("provision customer: %w", err)
-		}
-	} else {
-		existing, repoErr := p.userRepo.GetByLogin(email)
-		if repoErr == nil && existing != nil {
-			user = existing
-		} else if !p.autoProvision {
-			return nil, fmt.Errorf("user not found and auto-provision is disabled")
-		} else {
-			user, err = p.createOAuthUser(email, givenName, familyName)
-			if err != nil {
-				return nil, fmt.Errorf("provision agent: %w", err)
-			}
+			return nil, fmt.Errorf("provision agent: %w", err)
 		}
 	}
 
@@ -298,6 +295,63 @@ func (p *samlProvider) lookupOrProvisionUser(_ context.Context, email, givenName
 	}
 
 	return user, nil
+}
+
+func (p *samlProvider) lookupOrProvisionCustomer(email, givenName, familyName string) (*models.User, error) {
+	if p.db == nil {
+		return nil, fmt.Errorf("database unavailable for customer provisioning")
+	}
+
+	var id int64
+	var login, dbEmail, first, last string
+	var validID int
+	err := p.db.QueryRow(database.ConvertPlaceholders(`
+		SELECT id, login, email, first_name, last_name, valid_id
+		FROM customer_user
+		WHERE LOWER(login) = LOWER(?) OR LOWER(email) = LOWER(?)
+		LIMIT 1`), email, email).Scan(&id, &login, &dbEmail, &first, &last, &validID)
+	if err == nil {
+		if validID != 1 {
+			return nil, fmt.Errorf("customer account is disabled")
+		}
+		return &models.User{
+			ID:        uint(id), // #nosec G115 -- customer_user.id is a positive primary key
+			Login:     login,
+			Email:     dbEmail,
+			FirstName: first,
+			LastName:  last,
+			Role:      "Customer",
+			ValidID:   validID,
+		}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("lookup customer: %w", err)
+	}
+	if !p.autoProvision {
+		return nil, fmt.Errorf("user not found and auto-provision is disabled")
+	}
+
+	now := time.Now()
+	newID, err := database.GetAdapter().InsertWithReturning(p.db, database.ConvertPlaceholders(`
+		INSERT INTO customer_user (login, email, customer_id, pw, first_name, last_name, valid_id, create_time, create_by, change_time, change_by)
+		VALUES (?, ?, ?, '', ?, ?, 1, ?, 1, ?, 1) RETURNING id`),
+		email, email, email, givenName, familyName, now, now)
+	if err != nil {
+		return nil, fmt.Errorf("provision customer: %w", err)
+	}
+	return &models.User{
+		ID:         uint(newID), // #nosec G115 -- customer_user.id is a positive primary key
+		Login:      email,
+		Email:      email,
+		FirstName:  givenName,
+		LastName:   familyName,
+		Role:       "Customer",
+		ValidID:    1,
+		CreateTime: now,
+		CreateBy:   1,
+		ChangeTime: now,
+		ChangeBy:   1,
+	}, nil
 }
 
 // createOAuthUser persists a new SAML2 user.

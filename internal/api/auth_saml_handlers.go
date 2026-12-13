@@ -11,7 +11,6 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/audit"
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
-	"github.com/goatkit/goatflow/internal/platform/httpcookie"
 	"github.com/goatkit/goatflow/internal/platform/models"
 	"github.com/goatkit/goatflow/internal/platform/shared"
 	"github.com/goatkit/goatflow/internal/repository"
@@ -182,23 +181,14 @@ func handleSAMLCallback(c *gin.Context) {
 		return
 	}
 
-	mfaRequired, err := needs2FA(user.ID)
+	mfaRequired, err := needs2FAForUser(user)
 	if err != nil {
 		log.Printf("SAML login: second-factor status for user %d unavailable: %v", user.ID, err)
 		c.Redirect(http.StatusFound, "/login?error=server_error")
 		return
 	}
 	if mfaRequired {
-		sessionMgr := auth.GetTOTPSessionManager()
-		if sessionMgr != nil {
-			token, err := sessionMgr.CreateAgentSession(int(user.ID), user.Login, c.ClientIP(), c.Request.UserAgent())
-			if err != nil {
-				c.Redirect(http.StatusFound, "/login?error=session_error")
-				return
-			}
-			httpcookie.SetAuth(c, "2fa_pending", token, 300)
-		}
-		c.Redirect(http.StatusFound, "/login/2fa")
+		redirect2FAStep(c, user)
 		return
 	}
 

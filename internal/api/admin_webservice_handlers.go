@@ -2,7 +2,9 @@ package api
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -11,8 +13,33 @@ import (
 
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/webhook"
 	"github.com/goatkit/goatflow/internal/service/genericinterface"
 )
+
+func validateWebserviceTransportHost(cfg *models.WebserviceConfigData) error {
+	if cfg == nil {
+		return nil
+	}
+	host := strings.TrimSpace(cfg.Requester.Transport.Config.Host)
+	if host == "" {
+		return nil
+	}
+	u, err := url.Parse(host)
+	if err != nil {
+		return fmt.Errorf("invalid transport host URL: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("transport host must use http or https")
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("transport host missing hostname")
+	}
+	if err := webhook.CheckTargetHost(u.Hostname()); err != nil {
+		return err
+	}
+	return nil
+}
 
 var giService *genericinterface.Service
 
@@ -263,6 +290,14 @@ func handleCreateWebservice(c *gin.Context) {
 		}
 	}
 
+	if err := validateWebserviceTransportHost(config); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   err.Error(),
+		})
+		return
+	}
+
 	ws := &models.WebserviceConfig{
 		Name:    input.Name,
 		ValidID: input.ValidID,
@@ -377,6 +412,13 @@ func handleUpdateWebservice(c *gin.Context) {
 	ws.Name = input.Name
 	ws.ValidID = input.ValidID
 	if input.Config != nil {
+		if err := validateWebserviceTransportHost(input.Config); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"error":   err.Error(),
+			})
+			return
+		}
 		ws.Config = input.Config
 	} else {
 		// Update description/remote_system in existing config

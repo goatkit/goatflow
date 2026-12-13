@@ -828,23 +828,27 @@ func handleCustomerTicketView(db *sql.DB) gin.HandlerFunc {
 				}
 
 				// Sanitise article body to prevent stored XSS: the template
-				// renders it with |safe, so anything carrying a tag goes
-				// through the sanitiser, not only the tags IsHTML knows.
+				// renders it with |safe only when is_html is true, so anything
+				// containing '<' goes through the HTML sanitiser first.
 				articleBody := article.Body.String
-				if utils.IsHTML(articleBody) || (strings.Contains(articleBody, "<") && strings.Contains(articleBody, ">")) {
+				isHTML := false
+				if utils.IsHTML(articleBody) || strings.Contains(articleBody, "<") {
 					articleSanitizer := utils.NewHTMLSanitizer()
 					articleBody = articleSanitizer.Sanitize(articleBody)
+					isHTML = true
 				} else if strings.Contains(article.ContentType.String, "text/markdown") || isMarkdownContent(articleBody) {
 					// Parity with the agent ticket view: markdown bodies
 					// (e.g. coaching deliverables) render as HTML instead of
 					// showing raw markdown as monospace ASCII.
 					articleBody = RenderMarkdown(articleBody)
+					isHTML = true
 				}
 
 				articles = append(articles, map[string]interface{}{
 					"id":          article.ID,
 					"subject":     article.Subject.String,
 					"body":        articleBody,
+					"is_html":     isHTML,
 					"author":      author,
 					"is_customer": isCustomer,
 					"created":     formatAge(article.CreateTime),

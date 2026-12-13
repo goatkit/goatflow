@@ -278,12 +278,26 @@ func (s store) resetPassword(ctx context.Context, tok *tokenRow, acct *Account, 
 // killSessions deletes every session of the account so a stolen session does
 // not outlive the password it was opened with.
 func (s store) killSessions(ctx context.Context, acct *Account) (int, error) {
-	rows, err := s.db.QueryContext(ctx, database.ConvertPlaceholders(`
-		SELECT DISTINCT l.session_id
-		FROM sessions l
-		JOIN sessions t ON t.session_id = l.session_id
-		WHERE l.data_key = 'UserLogin' AND l.data_value = ?
-		  AND t.data_key = 'UserType' AND t.data_value = ?`), acct.Login, acct.sessionUserType())
+	var query string
+	var args []any
+	if acct.Type == UserAgent {
+		query = `
+			SELECT DISTINCT l.session_id
+			FROM sessions l
+			JOIN sessions t ON t.session_id = l.session_id
+			WHERE l.data_key = 'UserLogin' AND l.data_value = ?
+			  AND t.data_key = 'UserType' AND t.data_value IN ('User', 'Agent', 'Admin')`
+		args = []any{acct.Login}
+	} else {
+		query = `
+			SELECT DISTINCT l.session_id
+			FROM sessions l
+			JOIN sessions t ON t.session_id = l.session_id
+			WHERE l.data_key = 'UserLogin' AND l.data_value = ?
+			  AND t.data_key = 'UserType' AND t.data_value = ?`
+		args = []any{acct.Login, acct.sessionUserType()}
+	}
+	rows, err := s.db.QueryContext(ctx, database.ConvertPlaceholders(query), args...)
 	if err != nil {
 		return 0, fmt.Errorf("find sessions: %w", err)
 	}

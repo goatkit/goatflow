@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goatkit/goatflow/internal/models"
+	"github.com/goatkit/goatflow/internal/platform/webhook"
 )
 
 // SOAPTransport implements the Transport interface for SOAP web services.
@@ -18,12 +19,10 @@ type SOAPTransport struct {
 	client *http.Client
 }
 
-// NewSOAPTransport creates a new SOAP transport.
+// NewSOAPTransport creates a new SOAP transport using the SSRF-guarded HTTP client.
 func NewSOAPTransport() *SOAPTransport {
 	return &SOAPTransport{
-		client: &http.Client{
-			Timeout: 30 * time.Second,
-		},
+		client: webhook.NewHTTPClient(30 * time.Second),
 	}
 }
 
@@ -121,11 +120,13 @@ func (t *SOAPTransport) Execute(ctx context.Context, config models.TransportHTTP
 		return nil, fmt.Errorf("failed to apply authentication: %w", err)
 	}
 
-	// Set timeout from config
+	// Apply per-request timeout via context without mutating shared t.client.
 	if config.Timeout != "" {
-		timeout, err := time.ParseDuration(config.Timeout + "s")
-		if err == nil {
-			t.client.Timeout = timeout
+		if timeout, err := time.ParseDuration(config.Timeout + "s"); err == nil && timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+			req = req.WithContext(ctx)
 		}
 	}
 
@@ -136,8 +137,8 @@ func (t *SOAPTransport) Execute(ctx context.Context, config models.TransportHTTP
 	}
 	defer resp.Body.Close()
 
-	// Read response body
-	respBody, err := io.ReadAll(resp.Body)
+	// Read bounded response body
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGIResponseBodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -170,7 +171,11 @@ func (t *SOAPTransport) Execute(ctx context.Context, config models.TransportHTTP
 	}
 
 	if !response.Success && response.Error == "" {
-		response.Error = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(respBody))
+		preview := string(respBody)
+		if len(preview) > maxGIErrorPreviewBytes {
+			preview = preview[:maxGIErrorPreviewBytes] + "...(truncated)"
+		}
+		response.Error = fmt.Sprintf("HTTP %d: %s", resp.StatusCode, preview)
 	}
 
 	return response, nil
@@ -352,7 +357,7 @@ func (t *SOAPTransport) TestConnection(ctx context.Context, config models.Transp
 		return fmt.Errorf("failed to apply authentication: %w", err)
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := webhook.NewHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("connection failed: %w", err)

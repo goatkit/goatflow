@@ -12,6 +12,9 @@ import (
 
 // SaveSubscription stores or updates a push subscription.
 func SaveSubscription(ctx context.Context, db *sql.DB, userID int, userType, endpoint, p256dh, auth string) error {
+	if err := ValidateEndpoint(endpoint); err != nil {
+		return err
+	}
 	query := database.ConvertUpsert(`INSERT INTO gk_push_subscription (user_id, user_type, endpoint, p256dh, auth, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), user_type = VALUES(user_type),

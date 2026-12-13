@@ -16,6 +16,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
+
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 )
 
 // routeYAML structures reflect our route group schema.
@@ -382,6 +384,7 @@ func routeAlreadyRegistered(r *gin.Engine, method, fullPath string) bool {
 // the manifest file exists. Used by tooling (make routes-generate) without starting full server.
 func GenerateRoutesManifest() error {
 	r := gin.New()
+	middleware.ConfigureTrustedProxies(r)
 	// minimal middleware similar to gin.Default without logger/recovery spam for tooling
 	r.Use(gin.Recovery())
 	if err := os.MkdirAll("generated", 0o750); err != nil {

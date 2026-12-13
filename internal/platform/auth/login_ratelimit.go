@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -40,9 +41,9 @@ func NewLoginRateLimiter(maxAttempts, windowSeconds int, baseBackoff, maxBackoff
 	return rl
 }
 
-// key generates a composite key from IP and username.
+// key generates a composite key from IP and normalized username.
 func (rl *LoginRateLimiter) key(ip, username string) string {
-	return ip + ":" + username
+	return ip + ":" + strings.ToLower(strings.TrimSpace(username))
 }
 
 // IsBlocked checks if an IP+username combination is currently blocked.
@@ -108,16 +109,20 @@ func (rl *LoginRateLimiter) RecordSuccess(ip, username string) {
 	delete(rl.attempts, k)
 }
 
-// calculateBackoff returns exponential backoff duration.
+// calculateBackoff returns exponential backoff duration capped at maxBackoff
+// without signed integer overflow.
 func (rl *LoginRateLimiter) calculateBackoff(failures int) time.Duration {
 	if failures <= rl.maxAttempts {
 		return rl.baseBackoff
 	}
-
-	// Exponential backoff: base * 2^(failures - maxAttempts)
-	multiplier := 1 << (failures - rl.maxAttempts)
-	backoff := rl.baseBackoff * time.Duration(multiplier)
-
+	backoff := rl.baseBackoff
+	steps := failures - rl.maxAttempts
+	for i := 0; i < steps && backoff < rl.maxBackoff; i++ {
+		if backoff > rl.maxBackoff/2 {
+			return rl.maxBackoff
+		}
+		backoff *= 2
+	}
 	if backoff > rl.maxBackoff {
 		return rl.maxBackoff
 	}

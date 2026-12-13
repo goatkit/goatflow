@@ -3,6 +3,8 @@
 This page lists the security controls that exist in GoatFlow today.
 To report a vulnerability, see the root [SECURITY.md](../SECURITY.md).
 Security fixes for each release are listed in [CHANGELOG.md](../CHANGELOG.md).
+The 0.12.0 OWASP Top 10 audit findings and remediation record are in
+[security/OWASP_TOP_10_REVIEW.md](security/OWASP_TOP_10_REVIEW.md).
 
 ## Transport (TLS)
 

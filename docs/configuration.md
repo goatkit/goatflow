@@ -146,6 +146,7 @@ Use the `goatflow-storage` command to move attachments between `db` and `fs`.
 |---------|---------|--------------|
 | `RATE_LIMIT_ENABLED` | `true` | Enables or disables general per-user rate limiting for JWT/session API requests and per-IP rate limiting on `POST /api/v1/auth/refresh`. `false`, `0`, `no`, or `off` disable it. |
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | `300` | Maximum JWT/session API requests per minute per authenticated user (agent or customer). Uses Valkey when available for multi-replica sharing, falling back to in-memory buckets. |
+| `GOATFLOW_TRUSTED_PROXIES` | unset (none) | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` / `X-Real-IP` headers Gin trusts for `c.ClientIP()`. Unset ignores forwarded headers so clients cannot spoof their IP. |
 
 ### Logging
 

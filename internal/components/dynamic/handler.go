@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1636,35 +1637,71 @@ func (h *DynamicModuleHandler) handleSchemaDiscovery(c *gin.Context) {
 		})
 
 	case "save":
+		if c.Request.Method != http.MethodPost {
+			c.Header("Allow", http.MethodPost)
+			c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "POST required to save module config"})
+			return
+		}
 		// Save generated config to file
 		if tableName == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "table parameter required"})
 			return
 		}
-
-		config, err := discovery.GenerateModuleConfig(tableName)
+		if !validSchemaTableNameRe.MatchString(tableName) || blockedSchemaTables[strings.ToLower(tableName)] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid or restricted table name"})
+			return
+		}
+		knownTables, err := discovery.GetTables()
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list tables"})
+			return
+		}
+		tableExists := false
+		for _, tbl := range knownTables {
+			if strings.EqualFold(tbl.Name, tableName) {
+				tableName = tbl.Name
+				tableExists = true
+				break
+			}
+		}
+		if !tableExists {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "unknown table"})
 			return
 		}
 
-		// Save to modules directory
-		filename := filepath.Join(h.modulesPath, fmt.Sprintf("%s.yaml", tableName))
+		config, err := discovery.GenerateModuleConfig(tableName)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate module config"})
+			return
+		}
+
+		// Save to modules directory with path containment check
+		absModules, err := filepath.Abs(h.modulesPath)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resolve modules directory"})
+			return
+		}
+		filename := filepath.Join(absModules, fmt.Sprintf("%s.yaml", tableName))
+		rel, err := filepath.Rel(absModules, filename)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid module path"})
+			return
+		}
 		yamlData, err := yaml.Marshal(config)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to marshal module config"})
 			return
 		}
 
 		if err := os.WriteFile(filename, yamlData, 0o600); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to write module config"})
 			return
 		}
 
 		c.JSON(http.StatusOK, gin.H{
 			"success":  true,
-			"message":  fmt.Sprintf("Module config saved to %s", filename),
-			"filename": filename,
+			"message":  fmt.Sprintf("Module config saved to %s", filepath.Base(filename)),
+			"filename": filepath.Base(filename),
 		})
 
 	default:
@@ -1888,6 +1925,47 @@ type simpleDatabaseWrapper struct {
 	db *sql.DB
 }
 
+var validSchemaTableNameRe = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
+
+var blockedSchemaTables = map[string]bool{
+	"users":                    true,
+	"customer_user":            true,
+	"sessions":                 true,
+	"user_api_tokens":          true,
+	"group_user":               true,
+	"role_user":                true,
+	"group_role":               true,
+	"gk_secure_config":         true,
+	"gk_identity_provider":     true,
+	"gk_audit_event":           true,
+	"gk_totp_pending":          true,
+	"gk_webauthn_credential":   true,
+}
+
+type simpleTxWrapper struct {
+	tx *sql.Tx
+}
+
+func (t *simpleTxWrapper) Query(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
+	return t.tx.QueryContext(ctx, database.ConvertPlaceholders(query), args...)
+}
+
+func (t *simpleTxWrapper) QueryRow(ctx context.Context, query string, args ...interface{}) *sql.Row {
+	return t.tx.QueryRowContext(ctx, database.ConvertPlaceholders(query), args...)
+}
+
+func (t *simpleTxWrapper) Exec(_ context.Context, _ string, _ ...interface{}) (sql.Result, error) {
+	return nil, fmt.Errorf("write queries not supported in lambda")
+}
+
+func (t *simpleTxWrapper) Commit() error {
+	return t.tx.Commit()
+}
+
+func (t *simpleTxWrapper) Rollback() error {
+	return t.tx.Rollback()
+}
+
 func (w *simpleDatabaseWrapper) QueryRow(ctx context.Context, query string, args ...interface{}) *sql.Row {
 	return w.db.QueryRowContext(ctx, database.ConvertPlaceholders(query), args...)
 }
@@ -1896,8 +1974,8 @@ func (w *simpleDatabaseWrapper) Query(ctx context.Context, query string, args ..
 	return w.db.QueryContext(ctx, database.ConvertPlaceholders(query), args...)
 }
 
-func (w *simpleDatabaseWrapper) Exec(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
-	return w.db.ExecContext(ctx, database.ConvertPlaceholders(query), args...)
+func (w *simpleDatabaseWrapper) Exec(_ context.Context, _ string, _ ...interface{}) (sql.Result, error) {
+	return nil, fmt.Errorf("write queries not supported in lambda")
 }
 
 // Implement the required interface methods (minimal implementation for lambda use).
@@ -1907,10 +1985,14 @@ func (w *simpleDatabaseWrapper) Ping() error                        { return w.d
 func (w *simpleDatabaseWrapper) GetType() database.DatabaseType     { return database.PostgreSQL }
 func (w *simpleDatabaseWrapper) GetConfig() database.DatabaseConfig { return database.DatabaseConfig{} }
 func (w *simpleDatabaseWrapper) Begin(ctx context.Context) (database.ITransaction, error) {
-	return nil, fmt.Errorf("transactions not supported in lambda")
+	return w.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 }
 func (w *simpleDatabaseWrapper) BeginTx(ctx context.Context, opts *sql.TxOptions) (database.ITransaction, error) {
-	return nil, fmt.Errorf("transactions not supported in lambda")
+	tx, err := w.db.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &simpleTxWrapper{tx: tx}, nil
 }
 func (w *simpleDatabaseWrapper) TableExists(ctx context.Context, tableName string) (bool, error) {
 	return false, fmt.Errorf("not implemented")

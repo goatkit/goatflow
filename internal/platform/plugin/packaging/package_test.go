@@ -544,4 +544,41 @@ func TestExtractPluginErrors(t *testing.T) {
 			t.Error("expected error for invalid zip")
 		}
 	})
+
+	t.Run("rejects traversal plugin name and subpath", func(t *testing.T) {
+		for _, badName := range []string{"../escape", "sub/dir", `sub\dir`, "."} {
+			zipPath := filepath.Join(tmpDir, "bad-name.zip")
+			zf, _ := os.Create(zipPath)
+			zw := zip.NewWriter(zf)
+			mw, _ := zw.Create("plugin.yaml")
+			_, _ = mw.Write([]byte("name: " + badName + "\nversion: 1.0.0\nruntime: template\n"))
+			zw.Close()
+			zf.Close()
+
+			if _, err := ValidatePackage(zipPath); err == nil {
+				t.Errorf("ValidatePackage(%q) should fail", badName)
+			}
+			if _, err := ExtractPlugin(zipPath, filepath.Join(tmpDir, "out")); err == nil {
+				t.Errorf("ExtractPlugin(%q) should fail", badName)
+			}
+		}
+
+		for _, badField := range []string{"binary: ../../evil", "wasm: ../evil.wasm"} {
+			rt := "grpc"
+			if strings.HasPrefix(badField, "wasm:") {
+				rt = "wasm"
+			}
+			zipPath := filepath.Join(tmpDir, "bad-"+rt+".zip")
+			zf, _ := os.Create(zipPath)
+			zw := zip.NewWriter(zf)
+			mw, _ := zw.Create("plugin.yaml")
+			_, _ = mw.Write([]byte("name: good\nversion: 1.0.0\nruntime: " + rt + "\n" + badField + "\n"))
+			zw.Close()
+			zf.Close()
+
+			if _, err := ExtractPlugin(zipPath, filepath.Join(tmpDir, "out2")); err == nil {
+				t.Errorf("ExtractPlugin(%q) should fail", badField)
+			}
+		}
+	})
 }

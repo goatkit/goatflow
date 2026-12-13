@@ -100,7 +100,7 @@ email:
         password: ""
         auth_type: none # none, plain, login, cram-md5
         tls: false
-        skip_verify: true
+        skip_verify: false
     templates:
         path: /app/templates/email
     queue:

@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	platformapi "github.com/goatkit/goatflow/internal/platform/api"
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 )
 
 // RegisterCoreRoutes registers the routes that live on the main engine
@@ -17,6 +18,6 @@ func RegisterCoreRoutes(r *gin.Engine, sse http.Handler) {
 	platformapi.NewI18nHandlers().RegisterRoutes(v1)
 	RegisterPluginAPIRoutes(v1)
 
-	// Plugin events can carry ticket data: authenticated callers only.
-	v1.GET("/sse", SessionOrJWTAuth(), gin.WrapH(sse))
+	// Plugin events can carry ticket data: authenticated agent callers only.
+	v1.GET("/sse", SessionOrJWTAuth(), middleware.RequireAgent(), gin.WrapH(sse))
 }

@@ -138,6 +138,7 @@ func (e *Engine) ExecuteLambda(code string, execCtx ExecutionContext, config Lam
 
 	select {
 	case <-timeoutCtx.Done():
+		runtime.Interrupt("execution timeout")
 		return "", fmt.Errorf("lambda execution timeout after %dms", config.TimeoutMs)
 	case res := <-resultCh:
 		if res.error != nil {
@@ -277,7 +278,7 @@ func (e *Engine) handleQuery(runtime *goja.Runtime, call goja.FunctionCall, db *
 	return runtime.ToValue(result.rows)
 }
 
-// QueryRow executes a query that returns a single row.
+// QueryRow executes a query that returns a single row inside a read-only transaction.
 func (db *SafeDBInterface) QueryRow(query string, args ...interface{}) (*SafeRow, error) {
 	if !isReadOnlyQuery(query) {
 		return nil, fmt.Errorf("only SELECT queries are allowed")
@@ -286,17 +287,21 @@ func (db *SafeDBInterface) QueryRow(query string, args ...interface{}) (*SafeRow
 		return nil, err
 	}
 
-	ctx := context.Background()
-	row := db.db.QueryRow(ctx, query, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	// We need to know the column names to build the result map
-	// This is a simplified implementation - in practice you'd want to
-	// use sql.Rows to get column information
+	tx, err := db.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row := tx.QueryRow(ctx, query, args...)
+
 	result := &SafeRow{
 		data: make(map[string]interface{}),
 	}
 
-	// For now, assume simple single-value queries
 	var value interface{}
 	if err := row.Scan(&value); err != nil {
 		if err == sql.ErrNoRows {
@@ -309,7 +314,7 @@ func (db *SafeDBInterface) QueryRow(query string, args ...interface{}) (*SafeRow
 	return result, nil
 }
 
-// Query executes a query that returns multiple rows.
+// Query executes a query that returns multiple rows inside a read-only transaction.
 func (db *SafeDBInterface) Query(query string, args ...interface{}) (*SafeRows, error) {
 	if !isReadOnlyQuery(query) {
 		return nil, fmt.Errorf("only SELECT queries are allowed")
@@ -318,8 +323,16 @@ func (db *SafeDBInterface) Query(query string, args ...interface{}) (*SafeRows, 
 		return nil, err
 	}
 
-	ctx := context.Background()
-	rows, err := db.db.Query(ctx, query, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tx, err := db.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

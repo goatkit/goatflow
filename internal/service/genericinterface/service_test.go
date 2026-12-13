@@ -18,6 +18,12 @@ import (
 	_ "github.com/lib/pq"
 )
 
+func TestMain(m *testing.M) {
+	// Integration tests spin up httptest.NewServer on 127.0.0.1.
+	_ = os.Setenv("GOATFLOW_WEBHOOK_ALLOW_PRIVATE_TARGETS", "true")
+	os.Exit(m.Run())
+}
+
 // testDB wraps a database connection for tests.
 type testDB struct {
 	DB *sql.DB

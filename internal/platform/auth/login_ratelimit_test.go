@@ -128,12 +128,25 @@ func TestLoginRateLimiter_MaxBackoff(t *testing.T) {
 	t.Parallel()
 	rl := NewLoginRateLimiter(2, 60, 1*time.Second, 5*time.Second)
 
-	// Even with many failures, backoff should not exceed max
-	backoff := rl.calculateBackoff(100)
-	if backoff > 5*time.Second {
-		t.Errorf("backoff should not exceed max, got %v", backoff)
+	// High failure counts must cap at maxBackoff without signed 64-bit overflow.
+	for _, failures := range []int{38, 50, 69, 100, 1000} {
+		backoff := rl.calculateBackoff(failures)
+		if backoff != 5*time.Second {
+			t.Errorf("calculateBackoff(%d) = %v, want %v", failures, backoff, 5*time.Second)
+		}
 	}
- }
+}
+
+func TestLoginRateLimiter_CaseInsensitiveUsername(t *testing.T) {
+	t.Parallel()
+	rl := NewLoginRateLimiter(2, 60, 2*time.Second, 10*time.Second)
+	rl.RecordFailure("1.2.3.4", "Alice@Example.com")
+	rl.RecordFailure("1.2.3.4", "alice@example.com")
+	blocked, _ := rl.IsBlocked("1.2.3.4", "ALICE@EXAMPLE.COM")
+	if !blocked {
+		t.Error("expected mixed-case username attempts to share one rate-limit bucket")
+	}
+}
 
 func TestLoginRateLimiter_Stats(t *testing.T) {
 	t.Parallel()

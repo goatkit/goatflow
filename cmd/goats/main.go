@@ -351,6 +351,7 @@ func main() {
 
 	// Create router for YAML routes
 	r := gin.New()
+	middleware.ConfigureTrustedProxies(r)
 
 	customerOnly := config.CustomerFEOnly()
 	if customerOnly {

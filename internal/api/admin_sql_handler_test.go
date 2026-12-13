@@ -35,6 +35,9 @@ func TestIsAllowedStatement(t *testing.T) {
 		{"SHOW PROCESSLIST", false},
 		{"SHOW VARIABLES", false},
 		{"SET @x = 1", false},
+		{"SELECT 1; DROP TABLE users", false},
+		{"EXPLAIN ANALYZE DELETE FROM ticket", false},
+		{"explain  analyze select 1", false},
 		{"", false},
 		{"  ", false},
 	}
