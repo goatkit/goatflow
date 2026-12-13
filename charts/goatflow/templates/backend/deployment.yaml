@@ -94,6 +94,10 @@ spec:
             - name: RATE_LIMIT_REQUESTS_PER_MINUTE
               value: {{ .requestsPerMinute | quote }}
             {{- end }}
+            {{- with .Values.config.trustedProxies }}
+            - name: GOATFLOW_TRUSTED_PROXIES
+              value: {{ join "," . | quote }}
+            {{- end }}
 
             {{- with .Values.config.authProviders }}
             # Authentication provider order

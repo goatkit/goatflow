@@ -371,6 +371,10 @@ config:
     enabled: true
     requestsPerMinute: 300
 
+  # Reverse proxy IPs/CIDRs trusted for X-Forwarded-For / X-Real-IP
+  # (GOATFLOW_TRUSTED_PROXIES). Empty ignores forwarded headers.
+  trustedProxies: []
+
   # Plugin signatures. Every plugin binary must be signed by a trusted
   # publisher; the GoatKit key is built in. trustedKeys adds publisher keys
   # (hex ed25519 public keys) as GOATFLOW_TRUSTED_KEYS. Set requireSignatures

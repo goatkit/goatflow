@@ -29,6 +29,9 @@ x-goatflow-env: &goatflow-env
   # GOATFLOW_TRUSTED_KEYS adds publisher keys, comma-separated hex.
   GOATFLOW_TRUSTED_KEYS: ${GOATFLOW_TRUSTED_KEYS:-}
   BASE_URL: ${BASE_URL:-https://${DOMAIN}}
+  # Reverse proxy IPs/CIDRs whose X-Forwarded-For headers are trusted for ClientIP().
+  # Leave empty if not behind a proxy; set to your proxy/bridge CIDR when behind Caddy.
+  GOATFLOW_TRUSTED_PROXIES: ${GOATFLOW_TRUSTED_PROXIES:-}
   # Public demo sites: non-admin users cannot change passwords or MFA
   GOATFLOW_APP_DEMO_MODE: ${GOATFLOW_APP_DEMO_MODE:-false}
   # Outgoing email: the runner sends the mail queue, the app sends some mail directly

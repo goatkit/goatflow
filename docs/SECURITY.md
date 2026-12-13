@@ -1,6 +1,8 @@
 # GoatFlow Security
 
 This page lists the security controls that exist in GoatFlow today.
+For production deployment, TLS, secret handling, headers, and backup guidance,
+see the [Security Hardening Guide](SECURITY_HARDENING.md).
 To report a vulnerability, see the root [SECURITY.md](../SECURITY.md).
 Security fixes for each release are listed in [CHANGELOG.md](../CHANGELOG.md).
 The 0.12.0 OWASP Top 10 audit findings and remediation record are in

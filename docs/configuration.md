@@ -233,3 +233,4 @@ Both endpoints need an admin login.
 - Do not edit `default.yaml`. It is replaced on upgrade and must stay free of secrets.
 - Put local changes in `config/config.yaml` or in `GOATFLOW_*` variables.
 - Put secrets (`JWT_SECRET`, `GOATFLOW_SECURE_KEY`, database passwords) in environment variables, not in YAML files under version control.
+- Review the [Security Hardening Guide](SECURITY_HARDENING.md) before exposing GoatFlow to production traffic.

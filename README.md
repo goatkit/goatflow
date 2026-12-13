@@ -422,8 +422,10 @@ Please report vulnerabilities privately through
 [GitHub private vulnerability reporting](https://github.com/goatkit/goatflow/security/advisories/new)
 or to security@goatflow.io, not in public issues.
 
-See [SECURITY.md](SECURITY.md) for the reporting and disclosure policy, and
-[docs/SECURITY.md](docs/SECURITY.md) for the security controls GoatFlow has today.
+See [SECURITY.md](SECURITY.md) for the reporting and disclosure policy,
+[docs/SECURITY.md](docs/SECURITY.md) for the security controls GoatFlow has today,
+and [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md) for production
+deployment hardening.
 
 
 ## Legal and Compatibility Notice
