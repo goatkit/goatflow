@@ -24,6 +24,8 @@ services:
       REDIS_PASSWORD: ${TEST_REDIS_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
       SESSION_SECRET: ${SESSION_SECRET}
+      # E2E web-service/webhook tests call local test-stack targets (e.g. 127.0.0.1:8080/health)
+      GOATFLOW_WEBHOOK_ALLOW_PRIVATE_TARGETS: "true"
     expose:
       - "8080"
     ports:
@@ -64,6 +66,8 @@ services:
       TEST_USERNAME: ${TEST_USERNAME:-root@localhost}
       TEST_PASSWORD: ${TEST_PASSWORD}
       CUSTOMER_PORTAL_URL: http://customer-fe-test:8080
+      # E2E web-service/webhook tests call local test-stack targets (e.g. 127.0.0.1:8080/health)
+      GOATFLOW_WEBHOOK_ALLOW_PRIVATE_TARGETS: "true"
     depends_on:
       backend-test:
         condition: service_healthy
