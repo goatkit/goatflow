@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/knadh/go-pop3"
 	"github.com/stretchr/testify/require"
+
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 )
 
 func TestPOP3FetcherFetchesMessages(t *testing.T) {
@@ -332,3 +335,46 @@ func (f *fakePOP3Conn) Dele(ids ...int) error {
 	f.deleted = append(f.deleted, ids...)
 	return nil
 }
+
+func TestPOP3FetcherCircuitBreaker(t *testing.T) {
+	t.Setenv("CIRCUIT_BREAKER_ENABLED", "true")
+	t.Setenv("CIRCUIT_BREAKER_FAILURE_THRESHOLD", "2")
+	t.Setenv("CIRCUIT_BREAKER_COOLDOWN", "30s")
+
+	var dials atomic.Int32
+	f := NewPOP3Fetcher(withPOP3ConnFactory(func(Account) (pop3Connection, error) {
+		dials.Add(1)
+		return nil, errors.New("dial timeout")
+	}))
+	acc := Account{ID: 1, Type: "pop3", Host: "pop.example", Port: 995, Username: "u", Password: []byte("p")}
+
+	for i := 0; i < 2; i++ {
+		err := f.Fetch(context.Background(), acc, &recordingHandler{})
+		require.Error(t, err)
+	}
+	require.Equal(t, int32(2), dials.Load())
+
+	err := f.Fetch(context.Background(), acc, &recordingHandler{})
+	require.ErrorIs(t, err, circuitbreaker.ErrOpen)
+	require.Equal(t, int32(2), dials.Load())
+
+	// Handler failures do not trip the POP3 breaker.
+	healthyFetcher := NewPOP3Fetcher(
+		WithPOP3DeleteAfterFetch(false),
+		withPOP3ConnFactory(func(Account) (pop3Connection, error) {
+			return &fakePOP3Conn{
+				uidl: []pop3.MessageID{{ID: 1, UID: "u1"}},
+				raw:  map[int][]byte{1: []byte("hello")},
+			}, nil
+		}),
+	)
+	for i := 0; i < 3; i++ {
+		err := healthyFetcher.Fetch(context.Background(), acc, failingHandler{err: errors.New("handler boom")})
+		require.ErrorContains(t, err, "postmaster handler failed")
+		require.NotErrorIs(t, err, circuitbreaker.ErrOpen)
+	}
+}
+
+type failingHandler struct{ err error }
+
+func (h failingHandler) Handle(context.Context, *FetchedMessage) error { return h.err }

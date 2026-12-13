@@ -12,6 +12,7 @@ import (
 	"github.com/google/go-github/v53/github"
 	"golang.org/x/oauth2"
 
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 	"github.com/goatkit/goatflow/internal/platform/models"
 )
 
@@ -140,10 +141,20 @@ func (p *githubProvider) CompleteAuthFlow(ctx context.Context, _ string, data ma
 		return nil, fmt.Errorf("missing or invalid authorization code")
 	}
 
+	done, cbErr := circuitbreaker.DefaultRegistry().Get("github", "github.com").Allow()
+	if cbErr != nil {
+		return nil, fmt.Errorf("github auth: %w", cbErr)
+	}
+	var idpErr error
+	defer func() {
+		done(idpErr)
+	}()
+
 	// Exchange code for token
 	token, err := p.oauthCfg.Exchange(ctx, code)
 	if err != nil {
-		return nil, fmt.Errorf("exchange code for token: %w", err)
+		idpErr = fmt.Errorf("exchange code for token: %w", err)
+		return nil, idpErr
 	}
 
 	// Create GitHub client
@@ -156,8 +167,10 @@ func (p *githubProvider) CompleteAuthFlow(ctx context.Context, _ string, data ma
 	// Fetch user profile
 	user, _, err := client.Users.Get(ctx, "")
 	if err != nil {
-		return nil, fmt.Errorf("fetch GitHub user: %w", err)
+		idpErr = fmt.Errorf("fetch GitHub user: %w", err)
+		return nil, idpErr
 	}
+	done(nil)
 
 	// Fetch emails to find the primary email
 	var primaryEmail *github.UserEmail

@@ -3,12 +3,15 @@ package connector
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/stretchr/testify/require"
+
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 )
 
 func TestIMAPFetcherFetchesMessages(t *testing.T) {
@@ -223,3 +226,47 @@ func (f *fakeFetch) Close() error                                       { return
 type fakeExpunge struct{ err error }
 
 func (e *fakeExpunge) Close() error { return e.err }
+
+func TestIMAPFetcherCircuitBreaker(t *testing.T) {
+	t.Setenv("CIRCUIT_BREAKER_ENABLED", "true")
+	t.Setenv("CIRCUIT_BREAKER_FAILURE_THRESHOLD", "2")
+	t.Setenv("CIRCUIT_BREAKER_COOLDOWN", "30s")
+
+	var dials atomic.Int32
+	f := NewIMAPFetcher(withIMAPClientFactory(func(Account) (imapClient, error) {
+		dials.Add(1)
+		return nil, errors.New("dial timeout")
+	}))
+	acc := Account{ID: 1, Type: "imap", Host: "imap.example", Port: 993, Username: "u", Password: []byte("p")}
+
+	for i := 0; i < 2; i++ {
+		err := f.Fetch(context.Background(), acc, &recordingHandler{})
+		require.Error(t, err)
+	}
+	require.Equal(t, int32(2), dials.Load())
+
+	// Third attempt rejects immediately without invoking newClient.
+	err := f.Fetch(context.Background(), acc, &recordingHandler{})
+	require.ErrorIs(t, err, circuitbreaker.ErrOpen)
+	require.Equal(t, int32(2), dials.Load())
+
+	// Handler failures do not trip the IMAP circuit breaker for healthy servers.
+	healthyFetcher := NewIMAPFetcher(withIMAPClientFactory(func(Account) (imapClient, error) {
+		return &fakeIMAPClient{
+			uids:   []imap.UID{1},
+			bodies: map[imap.UID][]byte{1: []byte("msg")},
+		}, nil
+	}))
+	errHandler := handlerFunc(func(context.Context, *FetchedMessage) error {
+		return errors.New("postmaster failed")
+	})
+	for i := 0; i < 3; i++ {
+		err := healthyFetcher.Fetch(context.Background(), acc, errHandler)
+		require.ErrorContains(t, err, "postmaster handler failed")
+		require.NotErrorIs(t, err, circuitbreaker.ErrOpen)
+	}
+}
+
+type handlerFunc func(context.Context, *FetchedMessage) error
+
+func (h handlerFunc) Handle(ctx context.Context, msg *FetchedMessage) error { return h(ctx, msg) }

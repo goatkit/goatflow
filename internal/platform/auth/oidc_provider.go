@@ -12,6 +12,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/models"
 )
@@ -121,6 +122,10 @@ func (p *oidcProvider) ValidateToken(_ context.Context, token string) (*models.U
 	return nil, fmt.Errorf("ValidateToken not implemented for OIDC")
 }
 
+func (p *oidcProvider) breaker() *circuitbreaker.Breaker {
+	return circuitbreaker.DefaultRegistry().Get("oidc", circuitbreaker.HostKey(p.discoveryURL))
+}
+
 // StartAuthFlow generates an authorization URL using the provided state and PKCE code verifier.
 func (p *oidcProvider) StartAuthFlow(ctx context.Context, state, codeVerifier string) (string, error) {
 	if p.discoveryURL == "" {
@@ -130,7 +135,12 @@ func (p *oidcProvider) StartAuthFlow(ctx context.Context, state, codeVerifier st
 	// Discovery, JWKS and token requests all use the client carried by ctx
 	// (oauth2.HTTPClient), so the address guard applies to every IdP URL.
 	ctx = oidc.ClientContext(ctx, p.oidcClient)
+	done, cbErr := p.breaker().Allow()
+	if cbErr != nil {
+		return "", fmt.Errorf("discover OIDC provider: %w", cbErr)
+	}
 	provider, err := oidc.NewProvider(ctx, p.discoveryURL)
+	done(err)
 	if err != nil {
 		return "", fmt.Errorf("discover OIDC provider: %w", err)
 	}
@@ -156,11 +166,21 @@ func (p *oidcProvider) CompleteAuthFlow(ctx context.Context, code, state string)
 	codeVerifier := entry.CodeVerifier
 	ctx = oidc.ClientContext(ctx, p.oidcClient)
 
+	done, cbErr := p.breaker().Allow()
+	if cbErr != nil {
+		return nil, fmt.Errorf("oidc exchange: %w", cbErr)
+	}
+	var idpErr error
+	defer func() {
+		done(idpErr)
+	}()
+
 	if p.provider == nil {
 		var err error
 		p.provider, err = oidc.NewProvider(ctx, p.discoveryURL)
 		if err != nil {
-			return nil, fmt.Errorf("discover OIDC provider: %w", err)
+			idpErr = fmt.Errorf("discover OIDC provider: %w", err)
+			return nil, idpErr
 		}
 	}
 
@@ -174,20 +194,24 @@ func (p *oidcProvider) CompleteAuthFlow(ctx context.Context, code, state string)
 
 	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(codeVerifier))
 	if err != nil {
-		return nil, fmt.Errorf("exchange code for token: %w", err)
+		idpErr = fmt.Errorf("exchange code for token: %w", err)
+		return nil, idpErr
 	}
 
 	idToken, ok := token.Extra("id_token").(string)
 	if !ok || idToken == "" {
-		return nil, fmt.Errorf("no ID token received")
+		idpErr = fmt.Errorf("no ID token received")
+		return nil, idpErr
 	}
 
 	rawIDToken, err := p.provider.Verifier(&oidc.Config{
 		ClientID: p.clientID,
 	}).Verify(ctx, idToken)
 	if err != nil {
-		return nil, fmt.Errorf("verify ID token: %w", err)
+		idpErr = fmt.Errorf("verify ID token: %w", err)
+		return nil, idpErr
 	}
+	done(nil)
 
 	emailClaimKey := p.claimEmail
 	if emailClaimKey == "" {

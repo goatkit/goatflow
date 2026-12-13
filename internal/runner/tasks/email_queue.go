@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/goatkit/goatflow/internal/mailqueue"
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 	"github.com/goatkit/goatflow/internal/platform/config"
 	"github.com/goatkit/goatflow/internal/platform/runner"
 )
@@ -29,9 +30,10 @@ const (
 
 // EmailQueueTask processes emails from the mail queue.
 type EmailQueueTask struct {
-	repo   *mailqueue.MailQueueRepository
-	cfg    *config.EmailConfig
-	logger *log.Logger
+	repo    *mailqueue.MailQueueRepository
+	cfg     *config.EmailConfig
+	logger  *log.Logger
+	breaker *circuitbreaker.Breaker
 }
 
 type sendError struct {
@@ -49,10 +51,18 @@ func (e *sendError) Unwrap() error {
 
 // NewEmailQueueTask creates a new email queue task.
 func NewEmailQueueTask(db *sql.DB, cfg *config.EmailConfig) runner.Task {
+	var br *circuitbreaker.Breaker
+	if cfg != nil {
+		br = circuitbreaker.New(circuitbreaker.Config{
+			Dependency: "smtp",
+			Name:       "smtp:" + cfg.SMTP.Host + ":" + strconv.Itoa(cfg.SMTP.Port),
+		})
+	}
 	return &EmailQueueTask{
-		repo:   mailqueue.NewMailQueueRepository(db),
-		cfg:    cfg,
-		logger: log.New(log.Writer(), "[EMAIL-QUEUE] ", log.LstdFlags),
+		repo:    mailqueue.NewMailQueueRepository(db),
+		cfg:     cfg,
+		logger:  log.New(log.Writer(), "[EMAIL-QUEUE] ", log.LstdFlags),
+		breaker: br,
 	}
 }
 
@@ -105,7 +115,21 @@ func (t *EmailQueueTask) Run(ctx context.Context) error {
 		default:
 		}
 
+		if t.breaker != nil && !t.breaker.CanAttempt() {
+			t.logger.Println("SMTP circuit breaker open, pausing mail queue batch")
+			if firstErr == nil {
+				firstErr = fmt.Errorf("smtp unavailable: %w", circuitbreaker.ErrOpen)
+			}
+			break
+		}
+
 		if err := t.processEmail(ctx, email); err != nil {
+			if errors.Is(err, circuitbreaker.ErrOpen) {
+				if firstErr == nil {
+					firstErr = err
+				}
+				break
+			}
 			failureCount++
 			t.logger.Printf("Failed to process email ID %d: %v", email.ID, err)
 			var se *sendError
@@ -142,6 +166,9 @@ func (t *EmailQueueTask) processEmail(ctx context.Context, email *mailqueue.Mail
 	smtpCode, smtpMessage, err := t.sendEmail(ctx, email)
 
 	if err != nil {
+		if errors.Is(err, circuitbreaker.ErrOpen) {
+			return err
+		}
 		// Calculate next retry time using exponential backoff
 		nextDueTime := t.calculateNextRetryTime(email.Attempts + 1)
 
@@ -159,7 +186,20 @@ func (t *EmailQueueTask) processEmail(ctx context.Context, email *mailqueue.Mail
 }
 
 // sendEmail sends an email using SMTP.
-func (t *EmailQueueTask) sendEmail(ctx context.Context, email *mailqueue.MailQueueItem) (*int, *string, error) {
+func (t *EmailQueueTask) sendEmail(ctx context.Context, email *mailqueue.MailQueueItem) (retCode *int, retMsg *string, retErr error) {
+	done := func(error) {}
+	if t.breaker != nil {
+		var cbErr error
+		done, cbErr = t.breaker.Allow()
+		if cbErr != nil {
+			msg := cbErr.Error()
+			return nil, &msg, cbErr
+		}
+	}
+	defer func() {
+		done(retErr)
+	}()
+
 	client, err := dialSMTPClient(t.cfg)
 	if err != nil {
 		code, msg := smtpStatus(err, t.cfg)

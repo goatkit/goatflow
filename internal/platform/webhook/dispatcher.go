@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 )
 
 // Sign returns the X-Webhook-Signature value for body: "sha256=<hex>".
@@ -44,15 +46,31 @@ func backoff(failedAttempts int) time.Duration {
 
 // Dispatcher fans events out to subscribed webhooks and delivers them.
 type Dispatcher struct {
-	repo   *Repository
-	client *http.Client
+	repo     *Repository
+	client   *http.Client
+	mu       sync.Mutex
+	breakers *circuitbreaker.Registry
 }
 
 // NewDispatcher returns a dispatcher using repo. Deliveries do not follow
 // redirects and only reach internal addresses when AllowPrivateTargetsEnv
 // allows it (see target.go).
 func NewDispatcher(repo *Repository) *Dispatcher {
-	return &Dispatcher{repo: repo, client: deliveryClient}
+	return &Dispatcher{
+		repo:     repo,
+		client:   deliveryClient,
+		breakers: circuitbreaker.NewRegistry(),
+	}
+}
+
+func (d *Dispatcher) breaker(webhookID int64) *circuitbreaker.Breaker {
+	d.mu.Lock()
+	if d.breakers == nil {
+		d.breakers = circuitbreaker.NewRegistry()
+	}
+	reg := d.breakers
+	d.mu.Unlock()
+	return reg.Get("webhook", strconv.FormatInt(webhookID, 10))
 }
 
 func marshalEnvelope(event string, occurredAt time.Time, data interface{}) (string, error) {
@@ -135,11 +153,14 @@ func (d *Dispatcher) ProcessDue(ctx context.Context) (int, error) {
 	return attempted, firstErr
 }
 
-// drain sends the due deliveries of one webhook in order until none is due or
-// ctx ends.
+// drain sends the due deliveries of one webhook in order until none is due,
+// the webhook's circuit breaker is open, or ctx ends.
 func (d *Dispatcher) drain(ctx context.Context, webhookID int64) (int, error) {
 	n := 0
 	for ctx.Err() == nil {
+		if !d.breaker(webhookID).CanAttempt() {
+			return n, nil
+		}
 		id, ok, err := d.repo.claimNext(ctx, webhookID)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -233,7 +254,7 @@ func (d *Dispatcher) send(ctx context.Context, id int64, retry bool) (*Delivery,
 		return d.repo.GetDelivery(ctx, id)
 	}
 
-	res := d.post(ctx, w, secret, del)
+	res := d.post(ctx, w, secret, del, retry)
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
 	if retry && res.status != StatusDelivered && ctx.Err() != nil {
@@ -243,6 +264,16 @@ func (d *Dispatcher) send(ctx context.Context, id int64, retry bool) (*Delivery,
 			return nil, err
 		}
 		return d.repo.GetDelivery(rctx, id)
+	}
+	if retry && res.circuitOpen {
+		// Leave the delivery pending without burning its retry budget.
+		if err := d.repo.releaseDelivery(rctx, id, res.errMsg); err != nil {
+			return nil, err
+		}
+		return d.repo.GetDelivery(rctx, id)
+	}
+	if !retry && res.status == StatusDelivered {
+		d.breaker(w.ID).Reset()
 	}
 	attempts := del.Attempts + 1
 	if res.status != StatusDelivered {
@@ -260,7 +291,8 @@ func (d *Dispatcher) send(ctx context.Context, id int64, retry bool) (*Delivery,
 
 // post sends the delivery's payload and classifies the response: any 2xx is
 // delivered, everything else (including transport errors) is a failure.
-func (d *Dispatcher) post(ctx context.Context, w *Webhook, secret string, del *Delivery) attemptResult {
+func (d *Dispatcher) post(ctx context.Context, w *Webhook, secret string, del *Delivery, useBreaker bool) attemptResult {
+	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(w.TimeoutSeconds)*time.Second)
 	defer cancel()
 
@@ -280,6 +312,15 @@ func (d *Dispatcher) post(ctx context.Context, w *Webhook, secret string, del *D
 		req.Header.Set(SignatureHeader, Sign(secret, body))
 	}
 
+	done := func(error) {}
+	if useBreaker {
+		var cbErr error
+		done, cbErr = d.breaker(w.ID).Allow()
+		if cbErr != nil {
+			return attemptResult{status: StatusFailed, errMsg: cbErr.Error(), circuitOpen: true}
+		}
+	}
+
 	start := time.Now()
 	resp, err := d.client.Do(req)
 	res := attemptResult{}
@@ -292,6 +333,13 @@ func (d *Dispatcher) post(ctx context.Context, w *Webhook, secret string, del *D
 		}
 		// A blocked address will not become reachable by retrying.
 		res.permanent = isBlockedTarget(err)
+		// Do not trip the circuit breaker on parent context cancellation (shutdown)
+		// or permanent SSRF configuration blocks; do trip on per-request timeouts.
+		if parentCtx.Err() == nil && !res.permanent {
+			done(err)
+		} else {
+			done(nil)
+		}
 		return res
 	}
 	defer resp.Body.Close()
@@ -302,9 +350,15 @@ func (d *Dispatcher) post(ctx context.Context, w *Webhook, secret string, del *D
 	res.response = string(respBody)
 	if code >= 200 && code < 300 {
 		res.status = StatusDelivered
+		done(nil)
 	} else {
 		res.status = StatusFailed
 		res.errMsg = fmt.Sprintf("endpoint returned HTTP %d", code)
+		if code == http.StatusTooManyRequests || code >= 500 {
+			done(errors.New(res.errMsg))
+		} else {
+			done(nil)
+		}
 	}
 	return res
 }

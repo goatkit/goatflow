@@ -554,9 +554,10 @@ type attemptResult struct {
 	statusCode *int
 	response   string
 	errMsg     string
-	durationMS int
-	retryAfter time.Duration // with status pending: wait before the next attempt
-	permanent  bool          // the failure cannot be fixed by retrying
+	durationMS  int
+	retryAfter  time.Duration // with status pending: wait before the next attempt
+	permanent   bool          // the failure cannot be fixed by retrying
+	circuitOpen bool          // skipped because webhook circuit breaker is open
 }
 
 func (r *Repository) recordAttempt(ctx context.Context, id int64, res attemptResult) error {

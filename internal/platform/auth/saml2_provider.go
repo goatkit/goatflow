@@ -17,6 +17,7 @@ import (
 
 	"github.com/crewjam/saml"
 
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/models"
 )
@@ -431,7 +432,15 @@ func parseCertificate(pemBytes []byte) (*x509.Certificate, error) {
 
 // fetchIdPMetadata downloads and parses the IdP XML metadata from the given
 // URL through the address-guarded client (the URL is admin-supplied).
-func fetchIdPMetadata(metadataURL string) (*saml.EntityDescriptor, error) {
+func fetchIdPMetadata(metadataURL string) (_ *saml.EntityDescriptor, retErr error) {
+	done, cbErr := circuitbreaker.DefaultRegistry().Get("saml2", circuitbreaker.HostKey(metadataURL)).Allow()
+	if cbErr != nil {
+		return nil, fmt.Errorf("fetch IdP metadata: %w", cbErr)
+	}
+	defer func() {
+		done(retErr)
+	}()
+
 	resp, err := idpHTTPClient.Get(metadataURL)
 	if err != nil {
 		return nil, fmt.Errorf("http GET: %w", err)

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
+
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 )
 
 // Authentication outcomes callers map to their own errors.
@@ -40,11 +42,19 @@ type User struct {
 type Client struct {
 	cfg       *Config
 	tlsConfig *tls.Config
+	breaker   *circuitbreaker.Breaker
 }
 
 // NewClient builds a client; it fails when the configured CA file is unusable.
 func NewClient(cfg *Config) (*Client, error) {
-	c := &Client{cfg: cfg}
+	c := &Client{
+		cfg: cfg,
+		breaker: circuitbreaker.New(circuitbreaker.Config{
+			Dependency: "ldap",
+			Name:       fmt.Sprintf("ldap:%s:%d", cfg.Host, cfg.Port),
+			ShouldTrip: isLDAPInfraError,
+		}),
+	}
 	if cfg.UseSSL || cfg.UseTLS {
 		tc := &tls.Config{
 			ServerName:         cfg.Host,
@@ -70,10 +80,20 @@ func NewClient(cfg *Config) (*Client, error) {
 // Authenticate looks the login up and verifies password by binding as the
 // matching entry. An empty password always fails: LDAP treats a simple bind
 // with an empty password as an anonymous bind that "succeeds".
-func (c *Client) Authenticate(ctx context.Context, login, password string) (*User, error) {
+func (c *Client) Authenticate(ctx context.Context, login, password string) (retUser *User, retErr error) {
 	login = strings.TrimSpace(login)
 	if login == "" || password == "" {
 		return nil, ErrInvalidCredentials
+	}
+
+	if c.breaker != nil {
+		done, cbErr := c.breaker.Allow()
+		if cbErr != nil {
+			return nil, fmt.Errorf("ldap: %w", cbErr)
+		}
+		defer func() {
+			done(retErr)
+		}()
 	}
 
 	conn, release, err := c.connect(ctx)
@@ -287,6 +307,21 @@ func hasAnyGroup(groups, wanted []string) bool {
 		}
 	}
 	return false
+}
+
+// isLDAPInfraError returns true only for LDAP transport/directory failures so
+// normal authentication outcomes never trip the circuit breaker.
+func isLDAPInfraError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, ErrUserNotFound) ||
+		errors.Is(err, ErrInvalidCredentials) ||
+		errors.Is(err, ErrAmbiguousUser) ||
+		errors.Is(err, ErrNotAuthorized) {
+		return false
+	}
+	return true
 }
 
 // WarnInsecure logs settings that weaken transport security.

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
@@ -80,9 +81,10 @@ func ConfigFromEnv() (*ExternalConfig, error) {
 // caller may not read, are dropped. Results are therefore never wider than
 // the database backend's, even while the index lags behind.
 type ExternalBackend struct {
-	cfg    ExternalConfig
-	api    string // base URL of the Elasticsearch-compatible API
-	client *http.Client
+	cfg     ExternalConfig
+	api     string // base URL of the Elasticsearch-compatible API
+	client  *http.Client
+	breaker *circuitbreaker.Breaker
 
 	readyMu    sync.Mutex
 	readyUntil time.Time // index known to be ready until then
@@ -111,6 +113,10 @@ func NewExternalBackend(cfg ExternalConfig) *ExternalBackend {
 			Timeout:   30 * time.Second,
 			Transport: tracing.WrapTransport(http.DefaultTransport),
 		},
+		breaker: circuitbreaker.New(circuitbreaker.Config{
+			Dependency: "search",
+			Name:       "search:" + cfg.Flavor,
+		}),
 		sync: newSyncState(),
 	}
 }
@@ -187,23 +193,41 @@ func (b *ExternalBackend) do(ctx context.Context, method, path, contentType stri
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+
+	done := func(error) {}
+	if b.breaker != nil {
+		var cbErr error
+		done, cbErr = b.breaker.Allow()
+		if cbErr != nil {
+			return 0, nil, &ServiceError{Backend: b.cfg.Flavor, Reason: "circuit open", Err: cbErr}
+		}
+	}
+
 	resp, err := b.client.Do(req)
 	if err != nil {
+		done(err)
 		return 0, nil, &ServiceError{Backend: b.cfg.Flavor, Reason: "service unreachable", Err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		done(err)
 		return resp.StatusCode, nil, &ServiceError{Backend: b.cfg.Flavor, Reason: "service unreachable", Err: err}
 	}
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return resp.StatusCode, respBody, &ServiceError{Backend: b.cfg.Flavor, Reason: "authentication failed",
+		svcErr := &ServiceError{Backend: b.cfg.Flavor, Reason: "authentication failed",
 			Err: fmt.Errorf("%s %s: HTTP %d", method, path, resp.StatusCode)}
+		done(svcErr)
+		return resp.StatusCode, respBody, svcErr
 	case resp.StatusCode >= 500:
-		return resp.StatusCode, respBody, &ServiceError{Backend: b.cfg.Flavor, Reason: "service error",
+		svcErr := &ServiceError{Backend: b.cfg.Flavor, Reason: "service error",
 			Err: fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(string(respBody), 300))}
+		done(svcErr)
+		return resp.StatusCode, respBody, svcErr
 	}
+	// 2xx / 400 / 404 indicate a reachable healthy search backend.
+	done(nil)
 	if out != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if err := json.Unmarshal(respBody, out); err != nil {
 			return resp.StatusCode, respBody, &ServiceError{Backend: b.cfg.Flavor, Reason: "unexpected response",

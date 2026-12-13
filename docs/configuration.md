@@ -166,6 +166,7 @@ See [OBSERVABILITY.md](OBSERVABILITY.md) for details.
 | `METRICS_ENABLED` | off | `true` (or `1`) starts a separate Prometheus listener with no login. |
 | `METRICS_PORT` | `9090` | Port of that listener. Keep it on the internal network. `/metrics` on the main port needs an admin login. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_SERVICE_NAME` | unset (noop) | Opt-in OpenTelemetry OTLP trace export (`http/protobuf` or `grpc`), head sampling, and service name. See [OBSERVABILITY.md](OBSERVABILITY.md#distributed-tracing-opentelemetry). |
+| `CIRCUIT_BREAKER_ENABLED`, `CIRCUIT_BREAKER_FAILURE_THRESHOLD`, `CIRCUIT_BREAKER_COOLDOWN` | `true`, `5`, `30s` | Consecutive failures and open cooldown for external dependency circuit breakers. See [OBSERVABILITY.md](OBSERVABILITY.md#circuit-breakers). |
 | `DRAIN_TIMEOUT` | `5s` | On SIGTERM/SIGINT, how long the server lets in-flight requests finish before closing them, and how long the runner waits for its cancelled tasks. Positive Go duration (`5s`, `1m`). Anything else (for example a plain `30`) logs an error at startup and the default is used. |
 | `APP_PORT` | `8080` | Main HTTP port. |
 | `APP_ENV` | unset | `production` (or `prod`) turns on Secure cookies, Gin release mode and the startup secret check: the server exits when `JWT_SECRET` is missing, short or a placeholder, or when the database, `SESSION_SECRET` or `ZINC_PASSWORD` is the example value. `APP_ENV` always wins over `app.env` in the config files. The runner (`-mode runner`) does not run the check. |

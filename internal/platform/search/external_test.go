@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 )
 
 func TestConfigFromEnv(t *testing.T) {
@@ -280,4 +283,43 @@ func TestBulkReportsItemFailures(t *testing.T) {
 		return true
 	}
 	assert.NoError(t, b.bulk(context.Background(), []bulkOp{{docType: docTicket, id: "7"}}))
+}
+
+func TestExternalBackendCircuitBreaker(t *testing.T) {
+	t.Setenv("CIRCUIT_BREAKER_ENABLED", "true")
+	t.Setenv("CIRCUIT_BREAKER_FAILURE_THRESHOLD", "2")
+	t.Setenv("CIRCUIT_BREAKER_COOLDOWN", "30s")
+
+	var status int32 = http.StatusNotFound
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(int(atomic.LoadInt32(&status)))
+	}))
+	defer srv.Close()
+
+	b := NewExternalBackend(ExternalConfig{Flavor: FlavorElasticsearch, Endpoint: srv.URL})
+
+	// 404 responses are healthy and never trip the circuit breaker.
+	for i := 0; i < 4; i++ {
+		code, _, err := b.do(context.Background(), http.MethodGet, "/missing", "", nil, nil)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusNotFound, code)
+	}
+	assert.Equal(t, int32(4), hits.Load())
+
+	// 500s open the breaker and fast-fail subsequent calls without hitting HTTP.
+	atomic.StoreInt32(&status, http.StatusInternalServerError)
+	for i := 0; i < 2; i++ {
+		_, _, err := b.do(context.Background(), http.MethodGet, "/search", "", nil, nil)
+		require.Error(t, err)
+	}
+	hitsBeforeOpen := hits.Load()
+
+	_, _, err := b.do(context.Background(), http.MethodGet, "/search", "", nil, nil)
+	var svcErr *ServiceError
+	require.ErrorAs(t, err, &svcErr)
+	assert.Equal(t, "circuit open", svcErr.Reason)
+	assert.ErrorIs(t, err, circuitbreaker.ErrOpen)
+	assert.Equal(t, hitsBeforeOpen, hits.Load())
 }

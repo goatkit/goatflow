@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/knadh/go-pop3"
+
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 )
 
 type pop3Connection interface {
@@ -51,6 +53,7 @@ type POP3Fetcher struct {
 	now              func() time.Time
 	logger           *log.Logger
 	newConn          pop3ConnFactory
+	breakers         *circuitbreaker.Registry
 }
 
 // POP3FetcherOption customizes fetcher behavior.
@@ -63,6 +66,7 @@ func NewPOP3Fetcher(opts ...POP3FetcherOption) *POP3Fetcher {
 		dialTimeout:      5 * time.Second,
 		now:              func() time.Time { return time.Now().UTC() },
 		logger:           log.Default(),
+		breakers:         circuitbreaker.NewRegistry(),
 	}
 	f.newConn = f.defaultConnFactory
 	for _, opt := range opts {
@@ -128,25 +132,42 @@ func (f *POP3Fetcher) Fetch(ctx context.Context, account Account, handler Handle
 		return err
 	}
 
+	breakers := f.breakers
+	if breakers == nil {
+		breakers = circuitbreaker.DefaultRegistry()
+	}
+	done, cbErr := breakers.Get("pop3", fmt.Sprintf("%s:%d", account.Host, account.Port)).Allow()
+	if cbErr != nil {
+		return fmt.Errorf("pop3 connect: %w", cbErr)
+	}
+	var protoErr error
+	defer func() {
+		done(protoErr)
+	}()
+
 	conn, err := f.newConn(account)
 	if err != nil {
-		return fmt.Errorf("pop3 connect: %w", err)
+		protoErr = fmt.Errorf("pop3 connect: %w", err)
+		return protoErr
 	}
 	defer f.safeQuit(conn)
 
 	if err := conn.Auth(account.Username, string(account.Password)); err != nil {
-		return fmt.Errorf("pop3 auth: %w", err)
+		protoErr = fmt.Errorf("pop3 auth: %w", err)
+		return protoErr
 	}
 
 	msgs, err := conn.Uidl(0)
 	if err != nil || len(msgs) == 0 {
 		fallback, listErr := conn.List(0)
 		if listErr != nil {
-			return fmt.Errorf("pop3 list: %w", listErr)
+			protoErr = fmt.Errorf("pop3 list: %w", listErr)
+			return protoErr
 		}
 		msgs = fallback
 	}
 	if len(msgs) == 0 {
+		done(nil)
 		return nil
 	}
 
@@ -163,7 +184,8 @@ func (f *POP3Fetcher) Fetch(ctx context.Context, account Account, handler Handle
 				}
 				continue
 			}
-			return fmt.Errorf("pop3 retr %d: %w", meta.ID, err)
+			protoErr = fmt.Errorf("pop3 retr %d: %w", meta.ID, err)
+			return protoErr
 		}
 
 		uid := meta.UID
@@ -193,7 +215,8 @@ func (f *POP3Fetcher) Fetch(ctx context.Context, account Account, handler Handle
 		}
 		if f.deleteAfterFetch {
 			if err := conn.Dele(meta.ID); err != nil {
-				return fmt.Errorf("pop3 delete %d: %w", meta.ID, err)
+				protoErr = fmt.Errorf("pop3 delete %d: %w", meta.ID, err)
+				return protoErr
 			}
 		}
 	}

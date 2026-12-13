@@ -11,6 +11,8 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 )
 
 type imapClient interface {
@@ -44,6 +46,7 @@ type IMAPFetcher struct {
 	now              func() time.Time
 	logger           *log.Logger
 	newClient        func(Account) (imapClient, error)
+	breakers         *circuitbreaker.Registry
 }
 
 // IMAPFetcherOption customizes fetcher behavior.
@@ -56,6 +59,7 @@ func NewIMAPFetcher(opts ...IMAPFetcherOption) *IMAPFetcher {
 		dialTimeout:      5 * time.Second,
 		now:              func() time.Time { return time.Now().UTC() },
 		logger:           log.Default(),
+		breakers:         circuitbreaker.NewRegistry(),
 	}
 	f.newClient = f.defaultClientFactory
 	for _, opt := range opts {
@@ -121,14 +125,29 @@ func (f *IMAPFetcher) Fetch(ctx context.Context, account Account, handler Handle
 		return err
 	}
 
+	breakers := f.breakers
+	if breakers == nil {
+		breakers = circuitbreaker.DefaultRegistry()
+	}
+	done, cbErr := breakers.Get("imap", fmt.Sprintf("%s:%d", account.Host, account.Port)).Allow()
+	if cbErr != nil {
+		return fmt.Errorf("imap connect: %w", cbErr)
+	}
+	var protoErr error
+	defer func() {
+		done(protoErr)
+	}()
+
 	client, err := f.newClient(account)
 	if err != nil {
-		return fmt.Errorf("imap connect: %w", err)
+		protoErr = fmt.Errorf("imap connect: %w", err)
+		return protoErr
 	}
 	defer f.safeClose(client)
 
 	if err := client.Login(account.Username, string(account.Password)).Wait(); err != nil {
-		return fmt.Errorf("imap auth: %w", err)
+		protoErr = fmt.Errorf("imap auth: %w", err)
+		return protoErr
 	}
 
 	mailbox := account.IMAPFolder
@@ -136,15 +155,18 @@ func (f *IMAPFetcher) Fetch(ctx context.Context, account Account, handler Handle
 		mailbox = "INBOX"
 	}
 	if _, err := client.Select(mailbox, nil).Wait(); err != nil {
-		return fmt.Errorf("imap select %s: %w", mailbox, err)
+		protoErr = fmt.Errorf("imap select %s: %w", mailbox, err)
+		return protoErr
 	}
 
 	searchData, err := client.UIDSearch(&imap.SearchCriteria{}, nil).Wait()
 	if err != nil {
-		return fmt.Errorf("imap search: %w", err)
+		protoErr = fmt.Errorf("imap search: %w", err)
+		return protoErr
 	}
 	uids := searchData.AllUIDs()
 	if len(uids) == 0 {
+		done(nil)
 		return nil
 	}
 
@@ -156,8 +178,11 @@ func (f *IMAPFetcher) Fetch(ctx context.Context, account Account, handler Handle
 	}
 	fetchBuffers, err := client.Fetch(uidSet, fetchOpts).Collect()
 	if err != nil {
-		return fmt.Errorf("imap fetch: %w", err)
+		protoErr = fmt.Errorf("imap fetch: %w", err)
+		return protoErr
 	}
+	// Downstream postmaster handler errors must not trip the IMAP circuit breaker.
+	done(nil)
 
 	for _, buf := range fetchBuffers {
 		if ctx.Err() != nil {

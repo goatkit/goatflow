@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/goatkit/goatflow/internal/platform/circuitbreaker"
 	"github.com/goatkit/goatflow/internal/platform/config"
 )
 
@@ -23,11 +24,19 @@ type EmailProvider interface {
 }
 
 type SMTPProvider struct {
-	cfg *config.EmailConfig
+	cfg     *config.EmailConfig
+	breaker *circuitbreaker.Breaker
 }
 
 func NewSMTPProvider(cfg *config.EmailConfig) EmailProvider {
-	return &SMTPProvider{cfg: cfg}
+	var br *circuitbreaker.Breaker
+	if cfg != nil {
+		br = circuitbreaker.New(circuitbreaker.Config{
+			Dependency: "smtp",
+			Name:       "smtp:" + cfg.SMTP.Host + ":" + strconv.Itoa(cfg.SMTP.Port),
+		})
+	}
+	return &SMTPProvider{cfg: cfg, breaker: br}
 }
 
 func (s *SMTPProvider) Send(_ context.Context, msg EmailMessage) error {
@@ -37,6 +46,22 @@ func (s *SMTPProvider) Send(_ context.Context, msg EmailMessage) error {
 	if len(msg.To) == 0 {
 		return fmt.Errorf("no recipients specified")
 	}
+
+	done := func(error) {}
+	if s.breaker != nil {
+		var cbErr error
+		done, cbErr = s.breaker.Allow()
+		if cbErr != nil {
+			return fmt.Errorf("smtp unavailable: %w", cbErr)
+		}
+	}
+
+	err := s.sendMail(msg)
+	done(err)
+	return err
+}
+
+func (s *SMTPProvider) sendMail(msg EmailMessage) error {
 
 	recipientsHeader := strings.Join(msg.To, ", ")
 	fromHeader := s.cfg.From

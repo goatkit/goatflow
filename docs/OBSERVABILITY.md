@@ -386,6 +386,32 @@ Standard OTLP environment variables such as `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_
 - Under high throughput (1000+ concurrent users), keep tracing either unset/disabled for pure baseline runs or configure head sampling (for example `OTEL_TRACES_SAMPLER=parentbased_traceidratio` with `OTEL_TRACES_SAMPLER_ARG=0.05` or `0.1`).
 - On Helm, enable tracing via `tracing.enabled=true` and `tracing.endpoint=...` in [values.yaml](../charts/goatflow/values.yaml).
 
+## Circuit breakers
+
+GoatFlow wraps external dependencies with thread-safe Closed / Open / Half-Open circuit breakers (`internal/platform/circuitbreaker`) to fail fast during downstream outages instead of exhausting worker pools or burning queue retries:
+
+- **Mail**: outbound SMTP notifications (`SMTPProvider`), mail queue runner (`EmailQueueTask`), and inbound IMAP/POP3 pollers (keyed per `host:port`).
+- **LDAP / Active Directory**: `ldap.Client.Authenticate` (normal auth outcomes such as invalid credentials or unknown user never trip the breaker).
+- **Identity providers**: OIDC/Google discovery & token exchanges (`oidc`), SAML 2.0 metadata fetches (`saml2`), and GitHub OAuth exchanges (`github`).
+- **Search backends**: Zinc and Elasticsearch `ExternalBackend` (404/400 responses do not trip the breaker).
+- **Outbound webhooks**: `webhook.Dispatcher` keyed per webhook ID, so one unreachable endpoint never blocks unrelated webhooks; queued deliveries remain pending when a webhook's circuit is open and a successful admin test/redeliver resets it.
+
+### Environment variables
+
+| Variable | Default | Notes |
+|---|---|---|
+| `CIRCUIT_BREAKER_ENABLED` | `true` | Set `false`, `0`, `no`, or `off` to bypass all circuit breakers. |
+| `CIRCUIT_BREAKER_FAILURE_THRESHOLD` | `5` | Consecutive dependency failures before opening the circuit. |
+| `CIRCUIT_BREAKER_COOLDOWN` | `30s` | Open duration before allowing a Half-Open probe request (`2` consecutive successes close the circuit). |
+
+### Telemetry and logs
+
+- State transitions emit `slog.Warn` (`circuit breaker opened`) and `slog.Info` (`circuit breaker closed`) with `dependency` and `breaker` fields.
+- Prometheus metrics (low-cardinality `dependency` label: `smtp`, `imap`, `pop3`, `ldap`, `oidc`, `saml2`, `github`, `search`, `webhook`):
+  - `goatflow_circuit_breaker_open` (gauge of non-closed breakers)
+  - `goatflow_circuit_breaker_trips_total` (counter)
+  - `goatflow_circuit_breaker_rejections_total` (counter)
+
 ## Related docs
 
 - [Configuration](configuration.md)
