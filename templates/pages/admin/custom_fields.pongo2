@@ -51,7 +51,7 @@
         <div class="flex gap-2">
             <button type="submit" class="gk-btn-neon">{{ t("common.filter")|default:"Filter" }}</button>
             {% if EntityFilter or OwnerFilter %}
-            <a href="/admin/custom-fields" class="gk-btn-secondary">{{ t("common.reset")|default:"Reset" }}</a>
+            <a href="/admin/custom-fields" class="gk-btn-secondary">{{ t("buttons.reset")|default:"Reset" }}</a>
             {% endif %}
         </div>
     </form>

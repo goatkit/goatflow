@@ -132,6 +132,44 @@
     "create_token_for_user": "Create Token for User",
     "created": "Created",
     "custom_domain": "Custom Domain",
+    "custom_fields": {
+      "add_field": "New Custom Field",
+      "confirm_delete": "Are you sure you want to delete this custom field?",
+      "create_description": "Define a new PaaS custom field definition.",
+      "create_heading": "Create Custom Field",
+      "description": "Manage PaaS custom field definitions across tickets, users, organizations, and assets.",
+      "edit_description": "Update custom field settings and display metadata.",
+      "edit_heading": "Edit Custom Field",
+      "edit_title": "Edit Custom Field",
+      "empty_for_entity": "No custom fields configured for this entity type.",
+      "fields": {
+        "description": "Description",
+        "entity_type": "Entity Type",
+        "field_type": "Field Type",
+        "label": "Label",
+        "name": "Name",
+        "order": "Display Order",
+        "owner": "Owner",
+        "placeholder": "Placeholder",
+        "required": "Required",
+        "section": "Section"
+      },
+      "filters": {
+        "entity_type": "Entity Type",
+        "owner_type": "Owner"
+      },
+      "heading": "Custom Fields",
+      "new_title": "New Custom Field",
+      "owner_admin": "Admin",
+      "owner_legacy": "Legacy",
+      "owner_plugin": "Plugin",
+      "placeholders": {
+        "label": "Customer Tier",
+        "name": "customer_tier"
+      },
+      "readonly_notice": "This field is managed by a plugin or legacy migration and cannot be modified here.",
+      "title": "Custom Fields"
+    },
     "customer_companies": "Customer Companies",
     "customer_companies_desc": "Manage customer organizations",
     "customer_user_groups": {
@@ -597,6 +635,21 @@
           "title": "Template Variables"
         },
         "title": "Auto Responses"
+      },
+      "customer_user": {
+        "import": {
+          "back_to_list": "Back to Customer Users",
+          "description": "Bulk import customer user accounts from a CSV file.",
+          "file_label": "CSV File",
+          "file_types": "CSV (.csv) with header row",
+          "format_description": "Required columns: login, email, customer_id. Optional columns: title, first_name, last_name, phone, fax, mobile, street, zip, city, country, comments.",
+          "format_title": "CSV Format Specification",
+          "or_drag_drop": "or drag and drop",
+          "selected_file": "Selected file",
+          "submit": "Import Customer Users",
+          "title": "Import Customer Users",
+          "upload_file": "Choose CSV file"
+        }
       },
       "generic_agent": {
         "actions": {
