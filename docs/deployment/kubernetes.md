@@ -68,6 +68,7 @@ The backend sets `Secure` login cookies, so serve it over HTTPS (Ingress with TL
 
 ## See Also
 
+- [Cloud Provider Deployment Guide](cloud-providers.md)
 - [Helm chart README](../../charts/goatflow/README.md)
 - [Docker Deployment](docker.md)
 - [Architecture Overview](../ARCHITECTURE.md)
