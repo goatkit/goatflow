@@ -115,6 +115,7 @@ jobs:
       TEST_DB_MYSQL_NAME: otrs_test
       TEST_DB_MYSQL_USER: otrs
       TEST_BACKEND_PORT: "18081"
+      TEST_BACKEND_BASE_URL: http://localhost:18081
       VALKEY_TEST_PORT: "6389"
 
     steps:
@@ -142,9 +143,21 @@ jobs:
       - name: Run containerized tests
         run: make test
 
+      - name: Run coverage tool unit tests
+        run: python3 -m unittest discover -s scripts/coverage -p '*_test.py' -v
+
       - name: Generate coverage report
         run: make test-coverage
-        continue-on-error: true
+
+      - name: Enforce per-release coverage gate
+        run: make test-coverage-check
+
+      - name: Publish coverage summary
+        if: always()
+        run: |
+          if [ -f generated/coverage-summary.md ]; then
+            cat generated/coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v6.0.0
@@ -152,9 +165,20 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./generated/coverage.out
-          flags: unittests
+          flags: unit-and-integration
           fail_ci_if_error: false
           verbose: true
+
+      - name: Upload coverage artifacts
+        uses: actions/upload-artifact@v7.0.1
+        if: always()
+        with:
+          name: coverage-artifacts
+          path: |
+            generated/coverage.out
+            generated/coverage-summary.md
+            generated/coverage-summary.json
+          retention-days: 14
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@v7.0.1

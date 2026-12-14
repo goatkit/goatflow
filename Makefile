@@ -266,6 +266,9 @@ PERF_MAX_ERROR_RATE ?= 0.01
 PERF_REPORT_MD ?= generated/load-tests/perf-regression-report.md
 PERF_REPORT_JSON ?= generated/load-tests/perf-regression-report.json
 PERF_CANDIDATE_SUMMARY ?=
+COVERAGE_TARGETS_FILE ?= docs/testing/coverage-targets.json
+COVERAGE_SUMMARY_MD ?= generated/coverage-summary.md
+COVERAGE_SUMMARY_JSON ?= generated/coverage-summary.json
 
 #########################################
 # PLUGIN DEVELOPMENT
@@ -2230,25 +2233,49 @@ babelfish-missing: toolbox-build
 test-short:
 	$(COMPOSE_CMD) exec -e DB_NAME=$${DB_NAME:-goatflow}_test -e APP_ENV=test backend go test -short ./...
 
-test-coverage: toolbox-build
-	@printf "Running test coverage analysis...\n"
-	@printf "Using test database: $${DB_NAME:-goatflow}_test\n"
-	@printf "📡 Ensuring database/cache services are available...\n"
-	@$(COMPOSE_CMD) up -d mariadb valkey >/dev/null 2>&1 || true
-	@mkdir -p generated
-	@DB_NAME=$${DB_NAME:-goatflow}_test \
-	APP_ENV=test \
-	STORAGE_PATH=/workspace/tmp \
-	TEMPLATES_DIR=/workspace/templates \
-	DB_DRIVER=$(DB_DRIVER) \
-	DB_HOST=$(DB_HOST) \
-	DB_PORT=$(DB_PORT) \
-	DB_USER=$(DB_USER) \
-	DB_PASSWORD=$(DB_PASSWORD) \
-	VALKEY_HOST=$(VALKEY_HOST) \
-	VALKEY_PORT=$(VALKEY_PORT) \
-	$(MAKE) toolbox-exec ARGS='bash scripts/run_coverage.sh'
-	@$(MAKE) toolbox-exec ARGS='go tool cover -func=generated/coverage.out'
+test-coverage: toolbox-build test-stack-up
+	@printf "\n📊 Running unit + integration test coverage analysis...\n"
+	@chmod -R 777 .go-build .gomodcache .golangci-lint .bun .xdg-cache tmp generated 2>/dev/null || true
+	@$(CONTAINER_CMD) stop goatflow-runner-test >/dev/null 2>&1 || true
+	@$(CONTAINER_CMD) run --rm \
+		--security-opt label=disable \
+		$(CONTAINER_USER) \
+		-v "$$(pwd):/workspace" \
+		--network host \
+		-w /workspace \
+		-e TMPDIR=/workspace/tmp -e GOCACHE=/workspace/.go-build -e GOMODCACHE=/workspace/.gomodcache \
+		-e APP_ENV=test \
+		-e ENABLE_TEST_ADMIN_ROUTES=1 \
+		-e STORAGE_PATH=/workspace/tmp \
+		-e TEMPLATES_DIR=/workspace/templates \
+		-e DB_DRIVER=$(TEST_DB_DRIVER) \
+		-e DB_HOST=$(TOOLBOX_TEST_DB_HOST) \
+		-e DB_PORT=$(TOOLBOX_TEST_DB_PORT) \
+		-e DB_NAME=$(TEST_DB_NAME) \
+		-e DB_USER=$(TEST_DB_USER) \
+		-e DB_PASSWORD=$(TEST_DB_PASSWORD) \
+		-e TEST_DB_DRIVER=$(TEST_DB_DRIVER) \
+		-e TEST_DB_HOST=$(TOOLBOX_TEST_DB_HOST) \
+		-e TEST_DB_PORT=$(TOOLBOX_TEST_DB_PORT) \
+		-e TEST_DB_NAME=$(TEST_DB_NAME) \
+		-e TEST_DB_USER=$(TEST_DB_USER) \
+		-e TEST_DB_PASSWORD=$(TEST_DB_PASSWORD) \
+		-e TEST_BACKEND_BASE_URL=$(TEST_BACKEND_BASE_URL) \
+		-e VALKEY_HOST=$(VALKEY_HOST) -e VALKEY_PORT=$(VALKEY_PORT) \
+		-e GOATFLOW_TEST_DB_READY=$(GOATFLOW_TEST_DB_READY) \
+		$(TOOLBOX_IMAGE) \
+		bash /workspace/scripts/run_coverage.sh; \
+	rc=$$?; $(CONTAINER_CMD) start goatflow-runner-test >/dev/null 2>&1 || true; exit $$rc
+
+.PHONY: test-coverage-check
+test-coverage-check:
+	@python3 scripts/coverage/check_coverage.py \
+		--profile generated/coverage.out \
+		--unit-profile generated/coverage-unit.out \
+		--integration-profile generated/coverage-integration.out \
+		--targets "$(COVERAGE_TARGETS_FILE)" \
+		--markdown-out "$(COVERAGE_SUMMARY_MD)" \
+		--json-out "$(COVERAGE_SUMMARY_JSON)"
 
 # Run tests with enhanced coverage reporting (runs in container if script missing)
 test-report:
@@ -2330,24 +2357,7 @@ test-db-down:
 		fi; \
 	fi
 
-test-coverage-html: toolbox-build
-	@printf "Running test coverage (HTML) analysis...\n"
-	@printf "Using test database: $${DB_NAME:-goatflow}_test\n"
-	@printf "📡 Ensuring database/cache services are available...\n"
-	@$(COMPOSE_CMD) up -d mariadb valkey >/dev/null 2>&1 || true
-	@mkdir -p generated
-	@DB_NAME=$${DB_NAME:-goatflow}_test \
-	APP_ENV=test \
-	STORAGE_PATH=/workspace/tmp \
-	TEMPLATES_DIR=/workspace/templates \
-	DB_DRIVER=$(DB_DRIVER) \
-	DB_HOST=$(DB_HOST) \
-	DB_PORT=$(DB_PORT) \
-	DB_USER=$(DB_USER) \
-	DB_PASSWORD=$(DB_PASSWORD) \
-	VALKEY_HOST=$(VALKEY_HOST) \
-	VALKEY_PORT=$(VALKEY_PORT) \
-	$(MAKE) toolbox-exec ARGS='bash scripts/run_coverage.sh'
+test-coverage-html: test-coverage
 	@$(MAKE) toolbox-exec ARGS='go tool cover -html=generated/coverage.out -o generated/coverage.html'
 	@printf "Coverage report generated: generated/coverage.html\n"
 test-contracts: toolbox-build

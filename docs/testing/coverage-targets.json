@@ -1,0 +1,62 @@
+{
+  "active_release": "0.13.0",
+  "target_rc": "1.0.0-rc",
+  "target_rc_pct": 85.0,
+  "baseline": {
+    "date_utc": "2026-12-14T11:18:00Z",
+    "commit": "e5ea2675",
+    "unit_pct": 43.35,
+    "integration_pct": 8.18,
+    "combined_pct": 46.22,
+    "covered_statements": 32698,
+    "total_statements": 70737,
+    "package_count": 122
+  },
+  "milestones": [
+    {
+      "release": "0.13.0",
+      "min_coverage_pct": 45.0,
+      "note": "Documentation and quality baseline ratchet (measured 46.22%)"
+    },
+    {
+      "release": "0.14.0",
+      "min_coverage_pct": 50.0,
+      "note": "Calendar & Appointments plugin (+5.0 pp)"
+    },
+    {
+      "release": "0.15.0",
+      "min_coverage_pct": 55.0,
+      "note": "Process engine core (+5.0 pp)"
+    },
+    {
+      "release": "0.16.0",
+      "min_coverage_pct": 60.0,
+      "note": "Activity dialogs (+5.0 pp)"
+    },
+    {
+      "release": "0.17.0",
+      "min_coverage_pct": 65.0,
+      "note": "Transitions, actions and pipelines (+5.0 pp)"
+    },
+    {
+      "release": "0.18.0",
+      "min_coverage_pct": 70.0,
+      "note": "Process SLAs and templates (+5.0 pp)"
+    },
+    {
+      "release": "0.19.0",
+      "min_coverage_pct": 75.0,
+      "note": "Process designer plugin, basic (+5.0 pp)"
+    },
+    {
+      "release": "0.20.0",
+      "min_coverage_pct": 80.0,
+      "note": "Process designer plugin, visual (+5.0 pp)"
+    },
+    {
+      "release": "1.0.0-rc",
+      "min_coverage_pct": 85.0,
+      "note": "Release candidate 85% coverage target (+5.0 pp)"
+    }
+  ]
+}

@@ -94,7 +94,30 @@ func launch(t *testing.T, flags []string, probeArgs ...string) (string, error) {
 	}
 	args := append(append(flags, "--", self, "probe"), probeArgs...)
 	cmd := exec.Command(self, args...)
-	cmd.Env = append(os.Environ(), launcherEnv+"=1")
+	rawEnv := os.Environ()
+	env := make([]string, 0, len(rawEnv)+1)
+	var hasGoCoverDir bool
+	for _, kv := range rawEnv {
+		// Child probes execute under Landlock; redirect GOCOVERDIR into --write-dir
+		// so Go's coverage runtime neither fails with EACCES nor warns on stderr.
+		if strings.HasPrefix(kv, "GOCOVERDIR=") {
+			hasGoCoverDir = true
+			continue
+		}
+		env = append(env, kv)
+	}
+	if hasGoCoverDir {
+		for i := 0; i+1 < len(flags); i++ {
+			if flags[i] == "--write-dir" && filepath.IsAbs(flags[i+1]) {
+				covDir := filepath.Join(flags[i+1], ".gocov")
+				if mkErr := os.MkdirAll(covDir, 0o750); mkErr == nil {
+					env = append(env, "GOCOVERDIR="+covDir)
+				}
+				break
+			}
+		}
+	}
+	cmd.Env = append(env, launcherEnv+"=1")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()
