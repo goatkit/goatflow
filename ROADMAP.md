@@ -306,12 +306,12 @@ Performance and observability:
 
 A first-party open source plugin. The enterprise goatkit-calendar plugin stays separate: it only pushes events one way into Google and Microsoft 365 calendars.
 
-- Agent calendar view (day / week / month)
-- Ticket-linked appointments with reminders
-- Recurring events (daily, weekly, monthly)
-- Calendar sharing between agents and teams
-- iCal export and subscription
-- Appointments tied to ticket escalations
+- [x] Agent calendar view (day / week / month) — `/calendar` UI, `calendar_upcoming` dashboard widget, and cold-start route fallback ([plugins/calendar/main.go](plugins/calendar/main.go), [plugins/calendar/README.md](plugins/calendar/README.md), [tests/e2e/playwright/calendar_plugin_test.go](tests/e2e/playwright/calendar_plugin_test.go))
+- [x] Ticket-linked appointments with reminders — `calendar_appointment_ticket` links and idempotent `calendar-reminders` scheduled job ([plugins/calendar/main.go](plugins/calendar/main.go), [internal/platform/plugin/loader/calendar_plugin_db_test.go](internal/platform/plugin/loader/calendar_plugin_db_test.go))
+- [x] Recurring events (daily, weekly, monthly) — interval/count/until expansion and single-date exclusions ([plugins/calendar/main.go](plugins/calendar/main.go), [internal/platform/plugin/loader/calendar_plugin_db_test.go](internal/platform/plugin/loader/calendar_plugin_db_test.go))
+- [x] Calendar sharing between agents and teams — owning group permissions plus explicit per-user and per-group `ro`/`rw` grants ([plugins/calendar/main.go](plugins/calendar/main.go), [internal/platform/plugin/loader/calendar_plugin_db_test.go](internal/platform/plugin/loader/calendar_plugin_db_test.go))
+- [x] iCal export and subscription — RFC 5545 `.ics` export endpoints and token-authenticated `/api/plugins/calendar/ical/:id/:token` subscription feeds with token rotation ([plugins/calendar/main.go](plugins/calendar/main.go), [tests/e2e/playwright/calendar_plugin_test.go](tests/e2e/playwright/calendar_plugin_test.go))
+- [x] Appointments tied to ticket escalations — `calendar-escalation-sync` scheduled job and `/sync-escalations` upserting and pruning open-ticket escalation appointments ([plugins/calendar/main.go](plugins/calendar/main.go), [internal/platform/plugin/loader/calendar_plugin_db_test.go](internal/platform/plugin/loader/calendar_plugin_db_test.go))
 
 #### 0.15.0 - Process engine (core)
 
