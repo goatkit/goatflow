@@ -140,6 +140,9 @@ jobs:
       - name: Run platform boundary lint
         run: make lint-platform
 
+      - name: Lint OpenAPI 3.0 specification
+        run: make openapi-lint
+
       - name: Run containerized tests
         run: make test
 

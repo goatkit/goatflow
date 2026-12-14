@@ -49,13 +49,14 @@ func productionRouteSet(t *testing.T) map[string]bool {
 }
 
 // TestOpenAPISpecMatchesRoutes fails when api/openapi.yaml documents an
-// operation the server does not route (path, parameter name or method), or
-// when its auth requirement disagrees with the route's middleware: public
-// routes must say `security: []`, every other route must require
-// credentials.
+// operation the server does not route (path, parameter name or method), when
+// its auth requirement disagrees with the route's middleware (public routes must
+// say `security: []`, every other route must require credentials), or when any
+// routed /api/v1/* or /customer/api/v1/* endpoint is missing from api/openapi.yaml.
 func TestOpenAPISpecMatchesRoutes(t *testing.T) {
 	routes := productionRouteSet(t)
 	spec := loadSpec(t, "../../api/openapi.yaml")
+	documented := map[string]bool{}
 	var problems []string
 	for path, item := range spec.Paths {
 		ginPath := openAPIParamPattern.ReplaceAllString(path, ":$1")
@@ -67,6 +68,7 @@ func TestOpenAPISpecMatchesRoutes(t *testing.T) {
 			var op specOperation
 			require.NoError(t, node.Decode(&op), "%s %s", method, path)
 			key := strings.ToUpper(method) + " " + ginPath
+			documented[key] = true
 			if !routes[key] {
 				problems = append(problems, key+": documented but not routed")
 				continue
@@ -83,8 +85,21 @@ func TestOpenAPISpecMatchesRoutes(t *testing.T) {
 			}
 		}
 	}
+	for key := range routes {
+		parts := strings.SplitN(key, " ", 2)
+		if len(parts) == 2 && isV1APIRoute(parts[1]) && !documented[key] {
+			problems = append(problems, key+": routed v1 endpoint missing from api/openapi.yaml")
+		}
+	}
 	sort.Strings(problems)
 	require.Empty(t, problems, "api/openapi.yaml disagrees with the router")
+}
+
+func isV1APIRoute(path string) bool {
+	return path == "/api/v1" ||
+		strings.HasPrefix(path, "/api/v1/") ||
+		path == "/customer/api/v1" ||
+		strings.HasPrefix(path, "/customer/api/v1/")
 }
 
 // TestSwaggerAnnotationsMatchRoutes fails when a swag @Router annotation
