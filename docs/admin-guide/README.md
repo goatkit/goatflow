@@ -1,6 +1,7 @@
 # GoatFlow Administrator Guide
 
 This page lists what an administrator can do in GoatFlow today and where to find it.
+For operational recommendations on permissions, security, SLAs, mail handling, plugins, and lifecycle maintenance, see the [Administrator Best Practices Guide](BEST_PRACTICES.md).
 Most settings live in the admin area at `/admin`. Some settings are made with
 environment variables or Helm values instead; these are listed under
 [Settings made outside the admin area](#settings-made-outside-the-admin-area).
@@ -90,6 +91,20 @@ sections.
 ### Plugin Administration
 
 Admin pages added by installed plugins appear in this section.
+
+### Additional admin pages
+
+These admin routes are available directly by URL even though they do not appear as top-level dashboard cards:
+
+| Page | Path | What it is for |
+|---|---|---|
+| Custom Fields | `/admin/custom-fields` | PaaS custom field definitions across entities |
+| Customer Users Import | `/admin/customer-users/import` | Bulk CSV import for customer user accounts |
+| Email Queue | `/admin/email-queue` | Inspect, retry, or purge queued outbound email |
+| Plugin Logs | `/admin/plugins/logs` | View plugin execution logs and diagnostics |
+| Recycle Bin | `/admin/recycle-bin` | Inspect and restore soft-deleted items |
+| Initial Setup Wizard | `/admin/setup` | Initial environment/database setup wizard |
+| Webservices | `/admin/webservices` | Configure outbound REST/SOAP webservice definitions and inspect call history |
 
 ## Settings made outside the admin area
 
@@ -188,8 +203,11 @@ GoatFlow follows Znuny here: one install has no ticket separation by tenant.
 
 ## See also
 
+- [Administrator Best Practices](BEST_PRACTICES.md)
+- [OIDC Integration Guide](OIDC_INTEGRATION.md)
 - [Agent Manual](../agent-manual/README.md)
-- [Security](../SECURITY.md)
-- [Deployment guides](../deployment/)
-- [Troubleshooting](../TROUBLESHOOTING.md)
-- [API reference](../api/README.md)
+- [Security Overview](../SECURITY.md) & [Security Hardening Guide](../SECURITY_HARDENING.md)
+- [Observability Guide](../OBSERVABILITY.md) & [High Availability Guide](../HIGH_AVAILABILITY.md)
+- [Deployment Guides](../deployment/)
+- [Troubleshooting Guide](../TROUBLESHOOTING.md)
+- [API Reference](../api/README.md)
