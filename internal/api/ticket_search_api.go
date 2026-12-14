@@ -321,14 +321,10 @@ func parseTicketSearchPage(c *gin.Context) (ticketSearchPage, error) {
 func runTicketSearch(db *sql.DB, scope statsScope, cr ticketSearchCriteria, pg ticketSearchPage) ([]gin.H, int, error) {
 	where, args := cr.where(scope)
 
-	var total int
-	if err := db.QueryRow(database.ConvertPlaceholders("SELECT COUNT(*) FROM ticket t WHERE "+where), args...).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count: %w", err)
-	}
-
 	query := `SELECT t.id, t.tn, t.title, t.queue_id, q.name, t.ticket_state_id, s.name, st.name,
 			t.ticket_priority_id, p.name, t.type_id, t.user_id, t.responsible_user_id, t.ticket_lock_id,
-			t.customer_id, t.customer_user_id, t.create_time, t.change_time
+			t.customer_id, t.customer_user_id, t.create_time, t.change_time,
+			COUNT(*) OVER() AS total_count
 		FROM ticket t
 		JOIN queue q ON q.id = t.queue_id
 		JOIN ticket_state s ON s.id = t.ticket_state_id
@@ -343,6 +339,7 @@ func runTicketSearch(db *sql.DB, scope statsScope, cr ticketSearchCriteria, pg t
 	}
 	defer rows.Close()
 
+	var total int
 	tickets := []gin.H{}
 	for rows.Next() {
 		var (
@@ -352,11 +349,13 @@ func runTicketSearch(db *sql.DB, scope statsScope, cr ticketSearchCriteria, pg t
 			typeID                                                    sql.NullInt64
 			customerID, customerUser                                  sql.NullString
 			created, changed                                          time.Time
+			rowTotal                                                  int
 		)
 		if err := rows.Scan(&id, &tn, &title, &queueID, &queue, &stateID, &state, &stateType, &priorityID, &priority,
-			&typeID, &ownerID, &responsibleID, &lck, &customerID, &customerUser, &created, &changed); err != nil {
+			&typeID, &ownerID, &responsibleID, &lck, &customerID, &customerUser, &created, &changed, &rowTotal); err != nil {
 			return nil, 0, fmt.Errorf("scan: %w", err)
 		}
+		total = rowTotal
 		ticket := gin.H{
 			"id": id, "tn": tn, "title": title,
 			"queue_id": queueID, "queue": queue,
@@ -373,6 +372,11 @@ func runTicketSearch(db *sql.DB, scope statsScope, cr ticketSearchCriteria, pg t
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterate: %w", err)
+	}
+	if len(tickets) == 0 && pg.page > 1 {
+		if err := db.QueryRow(database.ConvertPlaceholders("SELECT COUNT(*) FROM ticket t WHERE "+where), args...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count: %w", err)
+		}
 	}
 	return tickets, total, nil
 }

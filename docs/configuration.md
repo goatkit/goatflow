@@ -89,8 +89,12 @@ Defaults below are the values in the code or in `config/default.yaml`.
 | `DB_PGSQL_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD`, `_SSLMODE` | port `5432`, sslmode `disable` | Connection when the driver is PostgreSQL. |
 | `DB_HOST`, `DB_PORT`, ... | | Legacy names. Used only when the driver-specific variable is unset. |
 | `DATABASE_URL` | unset | A full connection URL. Used instead of the variables above when set. |
+| `DB_MAX_OPEN_CONNS` | `50` | Maximum open database connections (legacy aliases: `DB_MAX_CONNECTIONS`, `DB_MAX_CONNS`). |
+| `DB_MAX_IDLE_CONNS` | `25` | Maximum idle database connections, clamped to `DB_MAX_OPEN_CONNS` (legacy aliases: `DB_MAX_IDLE_CONNECTIONS`, `DB_MIN_CONNS`). |
+| `DB_CONN_MAX_LIFETIME` | `15m` | Maximum lifetime of a pooled database connection (legacy alias: `DB_CONNECTION_MAX_LIFETIME`). |
+| `DB_CONN_MAX_IDLE_TIME` | `5m` | Maximum idle duration before a pooled connection is closed. |
 
-GoatFlow runs its own database migrations at startup.
+GoatFlow runs its own database migrations at startup. Valkey cache pool defaults live in `config/default.yaml` (`valkey.pool_size: 64`, `valkey.min_idle_conns: 16`, overridable via `GOATFLOW_VALKEY_POOL_SIZE` and `GOATFLOW_VALKEY_MIN_IDLE_CONNS`).
 
 ### Article storage
 

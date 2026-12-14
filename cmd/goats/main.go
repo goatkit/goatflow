@@ -40,6 +40,8 @@ import (
 
 	"github.com/davidbyttow/govips/v2/vips"
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/goatkit/goatflow/internal/api"
@@ -189,6 +191,9 @@ func main() {
 
 	// Run database migrations automatically on startup
 	if db != nil {
+		if err := prometheus.Register(collectors.NewDBStatsCollector(db, "goatflow")); err != nil {
+			log.Printf("Warning: DB stats collector registration failed: %v", err)
+		}
 		log.Println("Running database migrations...")
 		applied, err := database.RunMigrations(db)
 		if err != nil {

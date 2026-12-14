@@ -57,6 +57,29 @@ func (s statsScope) filter(queueIDColumn string) (string, []interface{}) {
 	return buildQueueFilterClause(s.queueIDs, queueIDColumn)
 }
 
+const dashboardStatsCacheTTL = 10 * time.Second
+
+// cacheKey returns a deterministic Valkey key for the caller's queue scope.
+func (s statsScope) cacheKey() string {
+	if s.all {
+		return "dashboard:stats:all"
+	}
+	if len(s.queueIDs) == 0 {
+		return "dashboard:stats:q:none"
+	}
+	ids := make([]int, len(s.queueIDs))
+	copy(ids, s.queueIDs)
+	sort.Ints(ids)
+	parts := make([]string, 0, len(ids))
+	for i, id := range ids {
+		if i > 0 && id == ids[i-1] {
+			continue
+		}
+		parts = append(parts, strconv.Itoa(id))
+	}
+	return "dashboard:stats:q:" + strings.Join(parts, ",")
+}
+
 // statisticsScope authenticates a statistics request and resolves the queues the
 // caller may read. Statistics are agent-only: customer JWTs and customer API tokens
 // get 403, because their user_id is a customer_user id, not a users id. Admins
@@ -334,6 +357,15 @@ func HandleDashboardStatisticsAPI(c *gin.Context) {
 		return
 	}
 
+	cacheKey := scope.cacheKey()
+	if valkeyCache != nil {
+		var cached map[string]interface{}
+		if err := valkeyCache.GetObject(c, cacheKey, &cached); err == nil && cached != nil {
+			c.JSON(http.StatusOK, cached)
+			return
+		}
+	}
+
 	overview, err := countTicketsByCategory(db, scope, nil)
 	if err != nil {
 		statsDBError(c, "dashboard overview", err)
@@ -434,7 +466,7 @@ func HandleDashboardStatisticsAPI(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	payload := gin.H{
 		"overview": gin.H{
 			"total_tickets":   overview.total,
 			"open_tickets":    overview.open,
@@ -444,7 +476,11 @@ func HandleDashboardStatisticsAPI(c *gin.Context) {
 		"by_queue":        byQueue,
 		"by_priority":     byPriority,
 		"recent_activity": recentActivity,
-	})
+	}
+	if valkeyCache != nil {
+		_ = valkeyCache.SetObject(c, cacheKey, payload, dashboardStatsCacheTTL)
+	}
+	c.JSON(http.StatusOK, payload)
 }
 
 // HandleTicketTrendsAPI handles GET /api/v1/statistics/trends.

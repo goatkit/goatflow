@@ -60,8 +60,22 @@ func (s *PostgresService) Connect(ctx context.Context) error {
 	if cfg.MaxConns > 0 {
 		db.SetMaxOpenConns(cfg.MaxConns)
 	}
-	if cfg.MinConns > 0 {
-		db.SetMaxIdleConns(cfg.MinConns)
+	if cfg.MinConns >= 0 {
+		idle := cfg.MinConns
+		if cfg.MaxConns > 0 && idle > cfg.MaxConns {
+			idle = cfg.MaxConns
+		}
+		db.SetMaxIdleConns(idle)
+	}
+	if cfg.ConnMaxLifetime > 0 {
+		db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+	} else {
+		db.SetConnMaxLifetime(15 * time.Minute)
+	}
+	if cfg.ConnMaxIdleTime > 0 {
+		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	} else {
+		db.SetConnMaxIdleTime(5 * time.Minute)
 	}
 
 	if err := db.PingContext(ctx); err != nil {

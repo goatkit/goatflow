@@ -213,8 +213,11 @@ func buildDatabaseConfig() *registry.ServiceConfig {
 	}
 
 	// Connection pool settings
-	config.MaxConns = getEnvAsIntOrDefault("DB_MAX_CONNS", 25)
-	config.MinConns = getEnvAsIntOrDefault("DB_MIN_CONNS", 5)
+	poolCfg := resolveDBPoolConfig()
+	config.MaxConns = poolCfg.maxOpenConns
+	config.MinConns = poolCfg.maxIdleConns
+	config.ConnMaxLifetime = poolCfg.connMaxLifetime
+	config.ConnMaxIdleTime = poolCfg.connMaxIdleTime
 
 	return config
 }
@@ -324,6 +327,7 @@ func openAndPing(driver, dsn string) *sql.DB {
 	if err != nil {
 		return nil
 	}
+	applyConnectionPool(db, resolveDBPoolConfig())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
@@ -386,6 +390,66 @@ func MigrateDatabase(fromServiceID, toServiceID string, strategy registry.Migrat
 func getEnvOrDefault(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
+	}
+	return defaultValue
+}
+
+const (
+	defaultDBMaxOpenConns    = 50
+	defaultDBMaxIdleConns    = 25
+	defaultDBConnMaxLifetime = 15 * time.Minute
+	defaultDBConnMaxIdleTime = 5 * time.Minute
+)
+
+type dbPoolConfig struct {
+	maxOpenConns    int
+	maxIdleConns    int
+	connMaxLifetime time.Duration
+	connMaxIdleTime time.Duration
+}
+
+func resolveDBPoolConfig() dbPoolConfig {
+	maxOpen := getEnvAsIntMultiOrDefault(defaultDBMaxOpenConns, 1, "DB_MAX_OPEN_CONNS", "DB_MAX_CONNECTIONS", "DB_MAX_CONNS")
+	maxIdle := getEnvAsIntMultiOrDefault(defaultDBMaxIdleConns, 0, "DB_MAX_IDLE_CONNS", "DB_MAX_IDLE_CONNECTIONS", "DB_MIN_CONNS")
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
+	return dbPoolConfig{
+		maxOpenConns:    maxOpen,
+		maxIdleConns:    maxIdle,
+		connMaxLifetime: getEnvAsDurationMultiOrDefault(defaultDBConnMaxLifetime, "DB_CONN_MAX_LIFETIME", "DB_CONNECTION_MAX_LIFETIME"),
+		connMaxIdleTime: getEnvAsDurationMultiOrDefault(defaultDBConnMaxIdleTime, "DB_CONN_MAX_IDLE_TIME"),
+	}
+}
+
+func applyConnectionPool(db *sql.DB, cfg dbPoolConfig) {
+	if db == nil {
+		return
+	}
+	db.SetMaxOpenConns(cfg.maxOpenConns)
+	db.SetMaxIdleConns(cfg.maxIdleConns)
+	db.SetConnMaxLifetime(cfg.connMaxLifetime)
+	db.SetConnMaxIdleTime(cfg.connMaxIdleTime)
+}
+
+func getEnvAsIntMultiOrDefault(defaultValue, minAllowed int, keys ...string) int {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			if intVal, err := strconv.Atoi(value); err == nil && intVal >= minAllowed {
+				return intVal
+			}
+		}
+	}
+	return defaultValue
+}
+
+func getEnvAsDurationMultiOrDefault(defaultValue time.Duration, keys ...string) time.Duration {
+	for _, key := range keys {
+		if value := os.Getenv(key); value != "" {
+			if d, err := time.ParseDuration(value); err == nil && d > 0 {
+				return d
+			}
+		}
 	}
 	return defaultValue
 }

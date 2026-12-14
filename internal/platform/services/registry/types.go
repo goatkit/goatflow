@@ -88,11 +88,13 @@ type ServiceConfig struct {
 	Password string `yaml:"password,omitempty" json:"password,omitempty"`
 
 	// Advanced options
-	MaxConns   int           `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
-	MinConns   int           `yaml:"min_conns,omitempty" json:"min_conns,omitempty"`
-	Timeout    time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	RetryCount int           `yaml:"retry_count,omitempty" json:"retry_count,omitempty"`
-	TLS        bool          `yaml:"tls,omitempty" json:"tls,omitempty"`
+	MaxConns        int           `yaml:"max_conns,omitempty" json:"max_conns,omitempty"`
+	MinConns        int           `yaml:"min_conns,omitempty" json:"min_conns,omitempty"`
+	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime,omitempty" json:"conn_max_lifetime,omitempty"`
+	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time,omitempty" json:"conn_max_idle_time,omitempty"`
+	Timeout         time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	RetryCount      int           `yaml:"retry_count,omitempty" json:"retry_count,omitempty"`
+	TLS             bool          `yaml:"tls,omitempty" json:"tls,omitempty"`
 
 	// Provider-specific settings
 	Options map[string]interface{} `yaml:"options,omitempty" json:"options,omitempty"`

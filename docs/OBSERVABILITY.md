@@ -201,6 +201,7 @@ The scheduler does not run on customer-only instances or when the database is un
 The default registry also includes the standard collectors from the Prometheus Go client:
 
 - `go_*`: Go runtime, for example `go_goroutines`, `go_gc_duration_seconds`, `go_info`.
+- `go_sql_db_*`: primary database connection pool metrics (`db_name="goatflow"`), including `go_sql_db_open_connections`, `go_sql_db_in_use`, `go_sql_db_idle`, `go_sql_db_wait_count_total`, and `go_sql_db_wait_duration_seconds_total`.
 - `process_*`: process stats, for example `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_start_time_seconds`.
 - `promhttp_metric_handler_requests_total` and `promhttp_metric_handler_requests_in_flight`: requests to the metrics handler itself.
 
