@@ -280,17 +280,17 @@ Full list of changes: [CHANGELOG.md](CHANGELOG.md) section `[0.11.0]`.
 #### 0.12.0 - Security review, performance and observability
 
 Moved from 0.11.0:
-- General rate limit for JWT/session API calls — *login, second-factor codes, passkey, self-service forms, API tokens (per-token hourly limit), plugin webhooks and public plugin UIs are already rate limited*
-- OWASP Top 10 review, with findings fixed or recorded
-- Security hardening guide (deployment, secrets, TLS, headers, backups)
-- Book the third-party security audit for the 1.0.0 release candidate
+- [x] General rate limit for JWT/session API calls (per-principal API rate limiting middleware backed by Valkey with in-memory fallback)
+- [x] OWASP Top 10 review, with findings fixed or recorded — [docs/security/OWASP_TOP_10_REVIEW.md](docs/security/OWASP_TOP_10_REVIEW.md)
+- [x] Security hardening guide (deployment, secrets, TLS, headers, backups) — [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md)
+- [ ] Book the third-party security audit for the 1.0.0 release candidate
 
 Performance and observability:
-- Load-test harness in the repo, with a baseline for 1000+ concurrent users and p95 per endpoint
-- Database index, Valkey cache and connection pool tuning, driven by the baseline
-- Performance regression check in CI against the baseline
-- Distributed tracing (OpenTelemetry)
-- Circuit breakers for external dependencies (mail, LDAP, identity providers, search backends, webhooks)
+- [x] Load-test harness in the repo, with a baseline for 1000+ concurrent users and p95 per endpoint — `make load-test-baseline`, [tests/load/k6/goatflow_baseline.js](tests/load/k6/goatflow_baseline.js), [docs/performance/BASELINE_0_12.md](docs/performance/BASELINE_0_12.md), [docs/performance/baseline-1000vu.json](docs/performance/baseline-1000vu.json)
+- [x] Database index, Valkey cache and connection pool tuning, driven by the baseline — `000036_performance_indexes`, DB/Valkey pool tuning with `go_sql_db_*` metrics, 10s Valkey dashboard stats cache, single-pass `COUNT(*) OVER()` search (overall 1000-VU p95 `4.03 ms` -> `3.26 ms`, dashboard p95 `2.79 ms` -> `0.67 ms`)
+- [x] Performance regression check in CI against the baseline — `make perf-regression-check`, [scripts/perf/check_perf_regression.py](scripts/perf/check_perf_regression.py), [.github/workflows/perf-regression.yml](.github/workflows/perf-regression.yml)
+- [x] Distributed tracing (OpenTelemetry) — `internal/platform/tracing` (HTTP, SQL, Valkey, outbound HTTP, runner, scheduler, trace-correlated logs), [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)
+- [x] Circuit breakers for external dependencies (mail, LDAP, identity providers, search backends, webhooks) — `internal/platform/circuitbreaker` with Prometheus state/transition metrics, [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md)
 
 #### 0.13.0 - Documentation and quality
 
