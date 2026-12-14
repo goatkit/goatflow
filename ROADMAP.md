@@ -294,13 +294,13 @@ Performance and observability:
 
 #### 0.13.0 - Documentation and quality
 
-- API reference (OpenAPI 3.0) for every v1 endpoint — *today `api/openapi.yaml` covers tickets, articles, queues, priorities, the current user, webhooks and search, and is checked against the router (`TestOpenAPISpecMatchesRoutes`, `make openapi-lint`); Swagger UI at `/swagger/` covers the swag-annotated handlers*
-- Administrator guide with best practices
-- Troubleshooting guide with common issues
-- Plugin development guide (custom fields, UIs, enterprise plugin patterns)
-- Cloud provider deployment guide — *Docker Compose, Helm and TrueNAS guides already exist*
-- Measure unit + integration test coverage in CI and set the per-release steps to 85% by the release candidate
-- Playwright E2E coverage of every agent and customer page — *Go Playwright suites already run with `make test-e2e-go` / `test-e2e-playwright-go`*
+- [x] API reference (OpenAPI 3.0) for every v1 endpoint — [api/openapi.yaml](api/openapi.yaml) (`163` operations, version `0.13.0`), [api/openapi.bundle.yaml](api/openapi.bundle.yaml), `TestOpenAPISpecMatchesRoutes`, `make openapi-lint` in CI
+- [x] Administrator guide with best practices — [docs/admin-guide/README.md](docs/admin-guide/README.md), [docs/admin-guide/BEST_PRACTICES.md](docs/admin-guide/BEST_PRACTICES.md)
+- [x] Troubleshooting guide with common issues — [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+- [x] Plugin development guide (custom fields, UIs, enterprise plugin patterns) — [docs/plugins/ADVANCED_PATTERNS.md](docs/plugins/ADVANCED_PATTERNS.md), [docs/plugins/AUTHOR_GUIDE.md](docs/plugins/AUTHOR_GUIDE.md), [docs/PLUGIN_PLATFORM.md](docs/PLUGIN_PLATFORM.md)
+- [x] Cloud provider deployment guide — [docs/deployment/cloud-providers.md](docs/deployment/cloud-providers.md) (AWS EKS, GCP GKE, Azure AKS, single-VM Compose; Helm chart dry-run verified)
+- [x] Measure unit + integration test coverage in CI and set the per-release steps to 85% by the release candidate — `make test-coverage`, `make test-coverage-check`, [scripts/run_coverage.sh](scripts/run_coverage.sh), [scripts/coverage/check_coverage.py](scripts/coverage/check_coverage.py), [docs/testing/coverage-targets.json](docs/testing/coverage-targets.json), [docs/testing/COVERAGE.md](docs/testing/COVERAGE.md), [.github/workflows/test.yml](.github/workflows/test.yml) (baseline `46.22%` combined; `45.0%` floor stepping `+5.0 pp/release` to `85.0%` by `1.0.0-rc`)
+- [x] Playwright E2E coverage of every agent and customer page — [tests/e2e/playwright/page_coverage_test.go](tests/e2e/playwright/page_coverage_test.go) (`118` static routes verified + 4 uncovered admin UI bugs fixed)
 
 #### 0.14.0 - Calendar & Appointments plugin
 
