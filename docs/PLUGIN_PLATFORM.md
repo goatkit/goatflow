@@ -500,6 +500,7 @@ Plugin management is available at `/admin/plugins`:
 ## See Also
 
 - [Plugin Author Guide](plugins/AUTHOR_GUIDE.md) — How to build plugins
+- [Advanced Plugin Development](plugins/ADVANCED_PATTERNS.md) — Custom fields, plugin UIs (`UISpec`/`AppMode`), and enterprise patterns
 - [Host API Reference](plugins/HOST_API.md) — Full API documentation
 - [gRPC Tutorial](plugins/GRPC_TUTORIAL.md) — Step-by-step gRPC plugin guide
 - [WASM Tutorial](plugins/WASM_TUTORIAL.md) — Step-by-step WASM plugin guide

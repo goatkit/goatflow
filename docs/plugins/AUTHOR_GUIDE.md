@@ -1,6 +1,7 @@
 # Plugin Author Guide
 
 This guide covers everything you need to know to build plugins for GoatFlow.
+For custom fields across GoatKit entities, standalone plugin UIs (`UISpec` / `AppModeSpec`), and enterprise multi-org/RBAC/cascade patterns, see [Advanced Plugin Development](./ADVANCED_PATTERNS.md).
 
 ## Overview
 
@@ -701,6 +702,7 @@ See the source tree for examples:
 
 ## Getting Help
 
+- [Advanced Plugin Development](./ADVANCED_PATTERNS.md)
 - [Host API Reference](./HOST_API.md)
 - [WASM Plugin Tutorial](./WASM_TUTORIAL.md)
 - [gRPC Plugin Tutorial](./GRPC_TUTORIAL.md)
