@@ -96,3 +96,22 @@ make load-test-baseline LOAD_TEST_PREPARE_STACK=0 LOAD_TEST_SUMMARY=generated/lo
 ```
 
 The recorded 0.12.0 baseline report and JSON artifact are checked in at [BASELINE_0_12.md](BASELINE_0_12.md) and [baseline-1000vu.json](baseline-1000vu.json).
+
+### CI Performance Regression Check
+
+Compare a k6 baseline run against [baseline-1000vu.json](baseline-1000vu.json) via `scripts/perf/check_perf_regression.py` or `make perf-regression-check`:
+
+```sh
+make perf-regression-check
+```
+
+Each endpoint and overall `p95` must stay within the budget formula `max(baseline_p95 * ratio, baseline_p95 + min_delta_ms)` and below the error-rate ceiling:
+
+- Local strict defaults (`Makefile`): `PERF_MAX_P95_RATIO=1.5`, `PERF_MIN_P95_DELTA_MS=5.0` ms, `PERF_MAX_ERROR_RATE=0.01` (`1%`).
+- Shared CI runner workflow ([`.github/workflows/perf-regression.yml`](../../.github/workflows/perf-regression.yml)): runs `200` VUs for `20s` hold (`10s` ramp up, `5s` ramp down) on PRs touching backend/database/load-test paths, weekly schedule, or `workflow_dispatch`, using wider shared-runner budgets (`max_p95_ratio=3.0`, `min_p95_delta_ms=25.0` ms, `max-error-rate=0.01`).
+
+Compare an existing raw k6 summary without re-running k6:
+
+```sh
+make perf-regression-check PERF_CANDIDATE_SUMMARY=generated/load-tests/tuned-1000vu-raw.json
+```

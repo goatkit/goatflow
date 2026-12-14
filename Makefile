@@ -259,6 +259,13 @@ LOAD_BASELINE_HOLD ?= 40s
 LOAD_BASELINE_RAMP_DOWN ?= 10s
 LOAD_BASELINE_SLEEP_SECONDS ?= 1
 LOAD_BASELINE_INCLUDE_WRITES ?= true
+PERF_BASELINE_FILE ?= docs/performance/baseline-1000vu.json
+PERF_MAX_P95_RATIO ?= 1.5
+PERF_MIN_P95_DELTA_MS ?= 5.0
+PERF_MAX_ERROR_RATE ?= 0.01
+PERF_REPORT_MD ?= generated/load-tests/perf-regression-report.md
+PERF_REPORT_JSON ?= generated/load-tests/perf-regression-report.json
+PERF_CANDIDATE_SUMMARY ?=
 
 #########################################
 # PLUGIN DEVELOPMENT
@@ -1004,6 +1011,23 @@ load-test-baseline:
 		python3 scripts/perf/summarize_k6_baseline.py "$$summary" || true; \
 	fi; \
 	exit $$rc
+
+.PHONY: perf-regression-check
+perf-regression-check:
+	@mkdir -p generated/load-tests
+	@candidate="$(PERF_CANDIDATE_SUMMARY)"; \
+	if [ -z "$$candidate" ]; then \
+		candidate="generated/load-tests/perf-regression-raw.json"; \
+		$(MAKE) load-test-baseline LOAD_TEST_SUMMARY="$$candidate" || exit $$?; \
+	fi; \
+	python3 scripts/perf/check_perf_regression.py \
+		--baseline "$(PERF_BASELINE_FILE)" \
+		--candidate "$$candidate" \
+		--max-p95-ratio "$(PERF_MAX_P95_RATIO)" \
+		--min-p95-delta-ms "$(PERF_MIN_P95_DELTA_MS)" \
+		--max-error-rate "$(PERF_MAX_ERROR_RATE)" \
+		--markdown-out "$(PERF_REPORT_MD)" \
+		--json-out "$(PERF_REPORT_JSON)"
 
 
 .PHONY: test-e2e

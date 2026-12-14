@@ -1,0 +1,132 @@
+name: Performance Regression Check
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'migrations/**'
+      - 'config/**'
+      - 'tests/load/**'
+      - 'scripts/perf/**'
+      - 'Dockerfile*'
+      - 'docker-compose*.y*ml'
+      - '.github/workflows/perf-regression.yml'
+  schedule:
+    # Weekly Monday 03:00 UTC baseline check
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      vus:
+        description: 'Peak k6 virtual users'
+        required: false
+        default: '200'
+      hold:
+        description: 'k6 hold duration'
+        required: false
+        default: '20s'
+      max_p95_ratio:
+        description: 'Allowed candidate/baseline p95 ratio'
+        required: false
+        default: '3.0'
+      min_p95_delta_ms:
+        description: 'Minimum absolute p95 headroom in ms'
+        required: false
+        default: '25.0'
+
+permissions:
+  contents: read
+
+jobs:
+  perf-regression:
+    name: k6 Performance Regression Check
+    runs-on: ubuntu-latest
+    environment: Development
+    timeout-minutes: 30
+    env:
+      CONTAINER_CMD: docker
+      CACHE_USE_VOLUMES: "1"
+      TEST_DB_MYSQL_PASSWORD: ${{ secrets.TEST_DB_MYSQL_PASSWORD }}
+      TEST_DB_ROOT_PASSWORD: ${{ secrets.TEST_DB_ROOT_PASSWORD }}
+      TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+      JWT_SECRET: ${{ secrets.JWT_SECRET }}
+      SESSION_SECRET: ${{ secrets.JWT_SECRET }}
+      TEST_DB_DRIVER: mysql
+      TEST_DB_MYSQL_HOST: mariadb-test
+      TEST_DB_MYSQL_PORT: "3308"
+      TEST_DB_MYSQL_NAME: otrs_test
+      TEST_DB_MYSQL_USER: otrs
+      TEST_BACKEND_PORT: "18081"
+      TEST_BACKEND_BASE_URL: http://localhost:18081
+      LOAD_TEST_BASE_URL: http://localhost:18081
+      VALKEY_TEST_PORT: "6389"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Run perf comparator unit tests
+        run: python3 -m unittest discover -s scripts/perf -p '*_test.py' -v
+
+      - name: Generate per-run secure key
+        run: |
+          k=$(openssl rand -hex 32)
+          echo "::add-mask::$k"
+          echo "GOATFLOW_SECURE_KEY=$k" >> "$GITHUB_ENV"
+
+      - name: Prepare writable directories
+        run: |
+          mkdir -p .cache tmp generated generated/api-map generated/load-tests .go-build .gomodcache .golangci-lint .bun .xdg-cache
+          chmod 777 .cache tmp generated generated/api-map generated/load-tests .go-build .gomodcache .golangci-lint .bun .xdg-cache
+
+      - name: Start test stack for load testing
+        run: TEST_RATE_LIMIT_ENABLED=false make test-stack-up
+
+      - name: Run k6 workload
+        env:
+          CI_PERF_VUS: ${{ github.event.inputs.vus || '200' }}
+          CI_PERF_HOLD: ${{ github.event.inputs.hold || '20s' }}
+        run: |
+          LOAD_TEST_PREPARE_STACK=0 \
+          LOAD_BASELINE_VUS="$CI_PERF_VUS" \
+          LOAD_BASELINE_RAMP_UP=10s \
+          LOAD_BASELINE_HOLD="$CI_PERF_HOLD" \
+          LOAD_BASELINE_RAMP_DOWN=5s \
+          K6_MAX_ERROR_RATE=0.05 \
+          K6_P95_LIMIT=5000 \
+          LOAD_TEST_SUMMARY=generated/load-tests/ci-k6-summary.json \
+          make load-test-baseline
+
+      - name: Compare against checked-in baseline
+        env:
+          CI_MAX_P95_RATIO: ${{ github.event.inputs.max_p95_ratio || '3.0' }}
+          CI_MIN_P95_DELTA_MS: ${{ github.event.inputs.min_p95_delta_ms || '25.0' }}
+        run: |
+          python3 scripts/perf/check_perf_regression.py \
+            --baseline docs/performance/baseline-1000vu.json \
+            --candidate generated/load-tests/ci-k6-summary.json \
+            --max-p95-ratio "$CI_MAX_P95_RATIO" \
+            --min-p95-delta-ms "$CI_MIN_P95_DELTA_MS" \
+            --max-error-rate 0.01 \
+            --markdown-out generated/load-tests/perf-regression-report.md \
+            --json-out generated/load-tests/perf-regression-report.json
+
+      - name: Publish step summary
+        if: always()
+        run: |
+          if [ -f generated/load-tests/perf-regression-report.md ]; then
+            cat generated/load-tests/perf-regression-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload performance artifacts
+        uses: actions/upload-artifact@v7.0.1
+        if: always()
+        with:
+          name: perf-regression-artifacts
+          path: generated/load-tests/
+          retention-days: 14
+
+      - name: Teardown test stack
+        if: always()
+        run: make test-stack-teardown
