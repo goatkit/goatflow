@@ -49,6 +49,17 @@ func MountDynamicEngine(r *gin.Engine, routesDir string) {
 				return
 			}
 		}
+		if pluginManager != nil && pluginManager.EnsureAllLoaded(c.Request.Context()) > 0 {
+			dynMu.RLock()
+			eng = dynEngine
+			dynMu.RUnlock()
+			if eng != nil {
+				eng.HandleContext(c)
+				if c.Writer.Written() {
+					return
+				}
+			}
+		}
 		sendErrorResponse(c, http.StatusNotFound, "Page not found")
 	})
 }

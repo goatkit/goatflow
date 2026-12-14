@@ -83,24 +83,7 @@ type registeredPlugin struct {
 // with the cascade registry) in time. Called once per Manager instance.
 func (m *Manager) installDeletionPreDispatchHook() {
 	deletion.SetPreDispatchHook(func(ctx context.Context, entityType string) {
-		if m.lazyLoader == nil {
-			return
-		}
-		loaded := 0
-		for _, name := range m.lazyLoader.Discovered() {
-			m.mu.RLock()
-			_, present := m.plugins[name]
-			m.mu.RUnlock()
-			if present {
-				continue
-			}
-			if err := m.lazyLoader.EnsureLoaded(ctx, name); err != nil {
-				slog.Warn("pre-cascade load failed", "plugin", name, "error", err)
-				continue
-			}
-			loaded++
-		}
-		if loaded > 0 {
+		if loaded := m.EnsureAllLoaded(ctx); loaded > 0 {
 			slog.Info("pre-cascade loaded plugins", "count", loaded, "entity_type", entityType)
 		}
 	})
@@ -512,10 +495,48 @@ func (m *Manager) Scheduler() PlatformScheduler {
 
 // Discovered returns the names of discovered but not necessarily loaded plugins.
 func (m *Manager) Discovered() []string {
-	if m.lazyLoader == nil {
+	m.mu.RLock()
+	loader := m.lazyLoader
+	m.mu.RUnlock()
+	if loader == nil {
 		return nil
 	}
-	return m.lazyLoader.Discovered()
+	return loader.Discovered()
+}
+
+// EnsureAllLoaded loads every discovered-but-unloaded plugin and fires
+// OnPluginLoaded once if any plugin was newly loaded. Safe to call repeatedly.
+func (m *Manager) EnsureAllLoaded(ctx context.Context) int {
+	m.mu.RLock()
+	loader := m.lazyLoader
+	m.mu.RUnlock()
+	if loader == nil {
+		return 0
+	}
+
+	loaded := 0
+	for _, name := range loader.Discovered() {
+		m.mu.RLock()
+		_, present := m.plugins[name]
+		m.mu.RUnlock()
+		if present {
+			continue
+		}
+		if err := loader.EnsureLoaded(ctx, name); err != nil {
+			slog.Warn("lazy plugin load failed", "plugin", name, "error", err)
+			continue
+		}
+		loaded++
+	}
+	if loaded > 0 {
+		m.mu.RLock()
+		cb := m.OnPluginLoaded
+		m.mu.RUnlock()
+		if cb != nil {
+			cb()
+		}
+	}
+	return loaded
 }
 
 // Forget tells the lazy loader to forget a plugin so it no longer appears in Discovered().

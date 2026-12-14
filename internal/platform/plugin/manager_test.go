@@ -834,6 +834,34 @@ func TestPluginManagerWithLazyLoader(t *testing.T) {
 			t.Error("lazy loader should have been called for target")
 		}
 	})
+
+	t.Run("EnsureAllLoaded_loads_once_and_notifies", func(t *testing.T) {
+		m := plugin.NewManager(host)
+		onLoadedCount := 0
+		m.OnPluginLoaded = func() {
+			onLoadedCount++
+		}
+		mock := &mockPlugin{}
+		l := &mockLazyLoader{discovered: []string{"mock-plugin"}}
+		m.SetLazyLoader(l)
+
+		// First call attempts load when not registered yet; Register then prevents second load.
+		_ = m.EnsureAllLoaded(ctx)
+		if !l.loaded["mock-plugin"] {
+			t.Fatal("expected mock-plugin load attempt")
+		}
+		if err := m.Register(ctx, mock); err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		l.loaded = map[string]bool{}
+		onLoadedCount = 0
+		if got := m.EnsureAllLoaded(ctx); got != 0 {
+			t.Fatalf("expected 0 loads when already registered, got %d", got)
+		}
+		if onLoadedCount != 0 {
+			t.Fatalf("expected OnPluginLoaded not called when 0 plugins loaded, got %d", onLoadedCount)
+		}
+	})
 }
 
 // File storage stubs
