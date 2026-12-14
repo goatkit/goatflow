@@ -1,0 +1,251 @@
+{% extends "layouts/base.pongo2" %}
+
+{% block title %}{% if IsNew %}{{ t("admin.custom_fields.new_title")|default:"New Custom Field" }}{% else %}{{ t("admin.custom_fields.edit_title")|default:"Edit Custom Field" }}{% endif %} - GoatFlow Admin{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 min-h-screen">
+    <!-- Page header -->
+    <header class="mb-8">
+        <div class="sm:flex sm:items-center sm:justify-between">
+            <div class="flex items-center">
+                <a href="/admin/custom-fields" class="gk-btn-secondary mr-4">
+                    <svg class="h-4 w-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+                    </svg>
+                    {{ t("common.back")|default:"Back" }}
+                </a>
+                <div>
+                    <h1 class="text-3xl font-bold gk-heading">
+                        <span class="gk-text-gradient">
+                            {% if IsNew %}{{ t("admin.custom_fields.create_heading")|default:"Create Custom Field" }}{% else %}{{ t("admin.custom_fields.edit_heading")|default:"Edit Custom Field" }}{% endif %}
+                        </span>
+                    </h1>
+                    <p class="mt-2 text-sm" style="color: var(--gk-text-muted);">
+                        {% if IsNew %}{{ t("admin.custom_fields.create_description")|default:"Define a new PaaS custom field definition." }}{% else %}{{ t("admin.custom_fields.edit_description")|default:"Update custom field settings and display metadata." }}{% endif %}
+                    </p>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    {% if ReadOnly %}
+    <div class="mb-6 rounded-md p-4 text-sm" style="background: rgba(245, 158, 11, 0.1); border: 1px solid var(--gk-warning); color: var(--gk-warning);">
+        {{ t("admin.custom_fields.readonly_notice")|default:"This field is managed by a plugin or legacy migration and cannot be modified here." }}
+    </div>
+    {% endif %}
+
+    <div class="gk-card-glow rounded-lg overflow-hidden">
+        <form
+            id="customFieldForm"
+            method="POST"
+            action="{% if IsNew %}/admin/api/custom-fields{% else %}/admin/api/custom-fields/{{ Field.ID }}{% endif %}"
+            {% if IsNew %}
+            hx-post="/admin/api/custom-fields"
+            {% else %}
+            hx-put="/admin/api/custom-fields/{{ Field.ID }}"
+            {% endif %}
+            hx-swap="none"
+            class="space-y-6 p-6"
+        >
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <!-- Name -->
+                <div>
+                    <label for="name" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.custom_fields.fields.name")|default:"Name" }} <span style="color: var(--gk-error);">*</span>
+                    </label>
+                    <input
+                        type="text"
+                        name="name"
+                        id="name"
+                        value="{{ Field.Name }}"
+                        pattern="[a-zA-Z][a-zA-Z0-9_]*"
+                        required
+                        {% if not IsNew or ReadOnly %}readonly{% endif %}
+                        class="gk-input-neon w-full"
+                        placeholder="{{ t('admin.custom_fields.placeholders.name')|default:'customer_tier' }}"
+                    >
+                </div>
+
+                <!-- Label -->
+                <div>
+                    <label for="label" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.custom_fields.fields.label")|default:"Label" }} <span style="color: var(--gk-error);">*</span>
+                    </label>
+                    <input
+                        type="text"
+                        name="label"
+                        id="label"
+                        value="{{ Field.Label }}"
+                        required
+                        {% if ReadOnly %}readonly{% endif %}
+                        class="gk-input-neon w-full"
+                        placeholder="{{ t('admin.custom_fields.placeholders.label')|default:'Customer Tier' }}"
+                    >
+                </div>
+
+                <!-- Entity Type -->
+                <div>
+                    <label for="entity_type" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.custom_fields.fields.entity_type")|default:"Entity Type" }} <span style="color: var(--gk-error);">*</span>
+                    </label>
+                    <select
+                        name="entity_type"
+                        id="entity_type"
+                        required
+                        {% if not IsNew or ReadOnly %}disabled{% endif %}
+                        class="gk-select-neon w-full"
+                    >
+                        {% for et in EntityTypes %}
+                        <option value="{{ et }}" {% if Field.EntityType == et %}selected{% endif %}>{{ et }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <!-- Field Type -->
+                <div>
+                    <label for="field_type" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.custom_fields.fields.field_type")|default:"Field Type" }} <span style="color: var(--gk-error);">*</span>
+                    </label>
+                    <select
+                        name="field_type"
+                        id="field_type"
+                        required
+                        {% if not IsNew or ReadOnly %}disabled{% endif %}
+                        class="gk-select-neon w-full"
+                    >
+                        {% for ft in FieldTypes %}
+                        <option value="{{ ft }}" {% if Field.FieldType == ft %}selected{% endif %}>{{ ft }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <!-- Section -->
+                <div>
+                    <label for="section" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.custom_fields.fields.section")|default:"Section" }}
+                    </label>
+                    <input
+                        type="text"
+                        name="section"
+                        id="section"
+                        value="{% if Field %}{{ Field.Section }}{% else %}custom{% endif %}"
+                        {% if ReadOnly %}readonly{% endif %}
+                        class="gk-input-neon w-full"
+                    >
+                </div>
+
+                <!-- Field Order -->
+                <div>
+                    <label for="field_order" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.custom_fields.fields.order")|default:"Display Order" }}
+                    </label>
+                    <input
+                        type="number"
+                        name="field_order"
+                        id="field_order"
+                        value="{% if Field %}{{ Field.FieldOrder }}{% else %}0{% endif %}"
+                        min="0"
+                        {% if ReadOnly %}readonly{% endif %}
+                        class="gk-input-neon w-full"
+                    >
+                </div>
+
+                <!-- Placeholder -->
+                <div>
+                    <label for="placeholder" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.custom_fields.fields.placeholder")|default:"Placeholder" }}
+                    </label>
+                    <input
+                        type="text"
+                        name="placeholder"
+                        id="placeholder"
+                        value="{% if Field and Field.Placeholder %}{{ Field.Placeholder }}{% endif %}"
+                        {% if ReadOnly %}readonly{% endif %}
+                        class="gk-input-neon w-full"
+                    >
+                </div>
+
+                {% if not IsNew %}
+                <!-- Valid Status -->
+                <div>
+                    <label for="valid_id" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("common.status")|default:"Status" }}
+                    </label>
+                    <select name="valid_id" id="valid_id" {% if ReadOnly %}disabled{% endif %} class="gk-select-neon w-full">
+                        <option value="1" {% if Field.ValidID == 1 %}selected{% endif %}>{{ t("common.active")|default:"Active" }}</option>
+                        <option value="2" {% if Field.ValidID != 1 %}selected{% endif %}>{{ t("common.inactive")|default:"Inactive" }}</option>
+                    </select>
+                </div>
+                {% endif %}
+            </div>
+
+            <!-- Description -->
+            <div>
+                <label for="description" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                    {{ t("admin.custom_fields.fields.description")|default:"Description" }}
+                </label>
+                <textarea
+                    name="description"
+                    id="description"
+                    rows="2"
+                    {% if ReadOnly %}readonly{% endif %}
+                    class="gk-input-neon w-full"
+                >{% if Field and Field.Description %}{{ Field.Description }}{% endif %}</textarea>
+            </div>
+
+            <!-- Required checkbox -->
+            <div class="flex items-center">
+                <input
+                    id="required"
+                    name="required"
+                    type="checkbox"
+                    value="true"
+                    {% if Field and Field.Required %}checked{% endif %}
+                    {% if ReadOnly %}disabled{% endif %}
+                    class="h-4 w-4 rounded"
+                    style="accent-color: var(--gk-primary);"
+                >
+                <label for="required" class="ml-2 text-sm font-medium" style="color: var(--gk-text-secondary);">
+                    {{ t("admin.custom_fields.fields.required")|default:"Required field" }}
+                </label>
+            </div>
+
+            <div id="customFieldError" class="hidden rounded-md p-3 text-sm" style="background: rgba(239, 68, 68, 0.1); border: 1px solid var(--gk-error); color: var(--gk-error);"></div>
+
+            <!-- Actions -->
+            <div class="flex justify-end space-x-3 pt-6 border-t" style="border-color: var(--gk-border-default);">
+                <a href="/admin/custom-fields" class="gk-btn-secondary">
+                    {{ t("buttons.cancel")|default:"Cancel" }}
+                </a>
+                {% if not ReadOnly %}
+                <button type="submit" class="gk-btn-neon">
+                    {% if IsNew %}{{ t("buttons.create")|default:"Create" }}{% else %}{{ t("buttons.save")|default:"Save" }}{% endif %}
+                </button>
+                {% endif %}
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const form = document.getElementById('customFieldForm');
+    const errEl = document.getElementById('customFieldError');
+    if (form && errEl) {
+        form.addEventListener('htmx:afterRequest', function(event) {
+            if (event.detail.xhr.status >= 400) {
+                errEl.classList.remove('hidden');
+                try {
+                    const data = JSON.parse(event.detail.xhr.responseText || '{}');
+                    errEl.textContent = data.error || event.detail.xhr.statusText || 'Save failed';
+                } catch (err) {
+                    errEl.textContent = event.detail.xhr.statusText || 'Save failed';
+                }
+            } else {
+                errEl.classList.add('hidden');
+            }
+        });
+    }
+});
+</script>
+{% endblock %}

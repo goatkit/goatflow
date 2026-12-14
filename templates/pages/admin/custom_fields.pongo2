@@ -1,0 +1,159 @@
+{% extends "layouts/base.pongo2" %}
+
+{% block title %}{{ t("admin.custom_fields.title")|default:"Custom Fields" }} - GoatFlow Admin{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 min-h-screen">
+    <!-- Page header -->
+    <header class="mb-8">
+        <div class="sm:flex sm:items-center sm:justify-between">
+            <div>
+                <h1 class="text-3xl font-bold gk-heading">
+                    <span class="gk-text-gradient">{{ t("admin.custom_fields.heading")|default:"Custom Fields" }}</span>
+                </h1>
+                <p class="mt-2 text-sm" style="color: var(--gk-text-muted);">{{ t("admin.custom_fields.description")|default:"Manage PaaS custom field definitions across tickets, users, organizations, and assets." }}</p>
+            </div>
+            <div class="mt-4 sm:mt-0 sm:ml-16 sm:flex-none">
+                <a href="/admin/custom-fields/new" class="gk-btn-neon">
+                    <svg class="h-4 w-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
+                    </svg>
+                    {{ t("admin.custom_fields.add_field")|default:"New Custom Field" }}
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <!-- Filters -->
+    <form method="GET" action="/admin/custom-fields" class="gk-card-glow rounded-lg p-4 mb-6 flex flex-wrap items-end gap-4">
+        <div>
+            <label for="entity_type" class="block text-xs font-medium mb-1" style="color: var(--gk-text-secondary);">
+                {{ t("admin.custom_fields.filters.entity_type")|default:"Entity Type" }}
+            </label>
+            <select id="entity_type" name="entity_type" class="gk-select-neon">
+                <option value="">{{ t("common.all")|default:"All" }}</option>
+                {% for et in EntityTypes %}
+                <option value="{{ et }}" {% if EntityFilter == et %}selected{% endif %}>{{ et }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div>
+            <label for="owner_type" class="block text-xs font-medium mb-1" style="color: var(--gk-text-secondary);">
+                {{ t("admin.custom_fields.filters.owner_type")|default:"Owner" }}
+            </label>
+            <select id="owner_type" name="owner_type" class="gk-select-neon">
+                <option value="">{{ t("common.all")|default:"All" }}</option>
+                <option value="admin" {% if OwnerFilter == "admin" %}selected{% endif %}>{{ t("admin.custom_fields.owner_admin")|default:"Admin" }}</option>
+                <option value="plugin" {% if OwnerFilter == "plugin" %}selected{% endif %}>{{ t("admin.custom_fields.owner_plugin")|default:"Plugin" }}</option>
+                <option value="legacy" {% if OwnerFilter == "legacy" %}selected{% endif %}>{{ t("admin.custom_fields.owner_legacy")|default:"Legacy" }}</option>
+            </select>
+        </div>
+        <div class="flex gap-2">
+            <button type="submit" class="gk-btn-neon">{{ t("common.filter")|default:"Filter" }}</button>
+            {% if EntityFilter or OwnerFilter %}
+            <a href="/admin/custom-fields" class="gk-btn-secondary">{{ t("common.reset")|default:"Reset" }}</a>
+            {% endif %}
+        </div>
+    </form>
+
+    <!-- Grouped Field Tables -->
+    <div class="space-y-6">
+        {% for entityType in EntityTypes %}
+        {% if not EntityFilter or EntityFilter == entityType %}
+        <section class="gk-card-glow overflow-hidden rounded-lg">
+            <div class="px-6 py-4 border-b flex items-center justify-between" style="border-color: var(--gk-border-default);">
+                <div class="flex items-center gap-2">
+                    <h2 class="text-lg font-semibold" style="color: var(--gk-text-primary);">{{ entityType }}</h2>
+                    <span class="px-2 py-0.5 text-xs rounded-full" style="background: var(--gk-bg-tertiary); color: var(--gk-text-secondary);">
+                        {{ FieldsGrouped[entityType]|length }}
+                    </span>
+                </div>
+                <a href="/admin/custom-fields/new?entity_type={{ entityType }}" class="text-sm font-medium" style="color: var(--gk-primary);">
+                    + {{ t("admin.custom_fields.add_field")|default:"New Custom Field" }}
+                </a>
+            </div>
+
+            {% if FieldsGrouped[entityType] %}
+            <div class="overflow-x-auto">
+                <table class="gk-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">{{ t("admin.custom_fields.fields.name")|default:"Name" }}</th>
+                            <th scope="col">{{ t("admin.custom_fields.fields.label")|default:"Label" }}</th>
+                            <th scope="col">{{ t("admin.custom_fields.fields.field_type")|default:"Type" }}</th>
+                            <th scope="col">{{ t("admin.custom_fields.fields.owner")|default:"Owner" }}</th>
+                            <th scope="col">{{ t("admin.custom_fields.fields.section")|default:"Section" }}</th>
+                            <th scope="col">{{ t("admin.custom_fields.fields.required")|default:"Required" }}</th>
+                            <th scope="col">{{ t("common.status")|default:"Status" }}</th>
+                            <th scope="col"><span class="sr-only">{{ t("common.actions")|default:"Actions" }}</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for field in FieldsGrouped[entityType] %}
+                        <tr>
+                            <td class="font-medium" style="color: var(--gk-text-primary);">{{ field.Name }}</td>
+                            <td style="color: var(--gk-text-secondary);">{{ field.Label }}</td>
+                            <td><span class="gk-badge gk-badge-accent">{{ field.FieldType }}</span></td>
+                            <td><span class="gk-badge gk-badge-muted">{{ field.OwnerType }}</span></td>
+                            <td style="color: var(--gk-text-muted);">{{ field.Section }}</td>
+                            <td style="color: var(--gk-text-muted);">
+                                {% if field.Required %}{{ t("common.yes")|default:"Yes" }}{% else %}{{ t("common.no")|default:"No" }}{% endif %}
+                            </td>
+                            <td>
+                                {% if field.IsActive %}
+                                <span class="gk-badge gk-badge-success">{{ t("common.active")|default:"Active" }}</span>
+                                {% else %}
+                                <span class="gk-badge gk-badge-error">{{ t("common.inactive")|default:"Inactive" }}</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div class="flex items-center justify-end space-x-2">
+                                    <a href="/admin/custom-fields/{{ field.ID }}" class="gk-btn-secondary text-xs py-1 px-2">
+                                        {{ t("common.edit")|default:"Edit" }}
+                                    </a>
+                                    {% if field.OwnerType != "plugin" %}
+                                    <button type="button"
+                                        onclick="deleteCustomField('{{ field.ID }}')"
+                                        class="p-1 rounded transition-colors hover:bg-white/10"
+                                        style="color: var(--gk-error);"
+                                        title="{{ t('common.delete')|default:'Delete' }}"
+                                    >
+                                        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                        </svg>
+                                    </button>
+                                    {% endif %}
+                                </div>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="p-6 text-sm" style="color: var(--gk-text-muted);">
+                {{ t("admin.custom_fields.empty_for_entity")|default:"No custom fields configured for this entity type." }}
+            </div>
+            {% endif %}
+        </section>
+        {% endif %}
+        {% endfor %}
+    </div>
+</div>
+
+<script>
+function deleteCustomField(id) {
+    if (!confirm('{{ t("admin.custom_fields.confirm_delete")|default:"Are you sure you want to delete this custom field?" }}')) {
+        return;
+    }
+    fetch('/admin/api/custom-fields/' + id, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' }
+    }).then(function(response) {
+        if (response.ok) {
+            window.location.reload();
+        }
+    });
+}
+</script>
+{% endblock %}

@@ -1616,7 +1616,8 @@ function toggleStatus(id, currentStatus) {
                     if (toggleBtn) {
                         toggleBtn.setAttribute('onclick', `toggleStatus('${id}', ${newStatus})`);
                         if (newStatus == 1) {
-                            toggleBtn.className = 'transition-colors" style="color: var(--gk-warning);';
+                            toggleBtn.className = 'transition-colors';
+                            toggleBtn.style.color = 'var(--gk-warning)';
                             toggleBtn.title = 'Disable';
                             // Update the icon - check for both Font Awesome <i> and SVG
                             const icon = toggleBtn.querySelector('i');
@@ -1629,7 +1630,8 @@ function toggleStatus(id, currentStatus) {
                                 }
                             }
                         } else {
-                            toggleBtn.className = 'transition-colors" style="color: var(--gk-success);';
+                            toggleBtn.className = 'transition-colors';
+                            toggleBtn.style.color = 'var(--gk-success)';
                             toggleBtn.title = 'Enable';
                             // Update the icon - check for both Font Awesome <i> and SVG
                             const icon = toggleBtn.querySelector('i');
@@ -1926,7 +1928,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 listEl.innerHTML = '';
                 Array.from(this.files).forEach(file => {
                     const div = document.createElement('div');
-                    div.className = 'text-sm " style="color: var(--gk-text-muted);';
+                    div.className = 'text-sm';
+                    div.style.color = 'var(--gk-text-muted)';
                     div.innerHTML = `
                         <i class="fas fa-file icon-sm mr-1"></i>
                         ${file.name} (${formatFileSize(file.size)})
@@ -2994,7 +2997,8 @@ function renderMailAccountStatus(status, errored, scope = 'modal') {
     if (!status) {
         if (els.badge) {
             els.badge.textContent = translateMailStatusLabel('no_data');
-            els.badge.className = 'text-sm font-semibold " style="color: var(--gk-text-secondary);';
+            els.badge.className = 'text-sm font-semibold';
+            els.badge.style.color = 'var(--gk-text-secondary)';
         }
         if (els.lastPoll) els.lastPoll.textContent = '--';
         if (els.messages) els.messages.textContent = '--';
@@ -3005,7 +3009,8 @@ function renderMailAccountStatus(status, errored, scope = 'modal') {
     const ok = status.last_status === 'ok';
     if (els.badge) {
         els.badge.textContent = translateMailStatusLabel(ok ? 'ok' : 'error');
-        els.badge.className = ok ? 'text-sm font-semibold '; els.badge.style.color = 'var(--gk-success)' : 'text-sm font-semibold '; els.badge.style.color = 'var(--gk-error)';
+        els.badge.className = 'text-sm font-semibold';
+        els.badge.style.color = ok ? 'var(--gk-success)' : 'var(--gk-error)';
     }
 
     if (els.lastPoll && status.last_poll_at) {

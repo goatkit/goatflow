@@ -286,60 +286,56 @@
 let editor = null;
 
 document.addEventListener('DOMContentLoaded', function() {
-    // Initialize TipTap editor
-    const editorEl = document.getElementById('signatureEditor');
     const textInput = document.getElementById('text');
     const contentType = document.getElementById('content_type');
+    const initialMode = contentType && contentType.value === 'text/html' ? 'richtext' : 'markdown';
 
-    const initialMode = contentType.value === 'text/html' ? 'richtext' : 'markdown';
-
-    if (typeof TiptapEditor !== 'undefined') {
-        editor = new TiptapEditor(editorEl, {
-            mode: initialMode,
-            content: textInput.value,
-            onChange: function(content) {
-                textInput.value = content;
+    if (typeof TiptapEditor !== 'undefined' && typeof TiptapEditor.init === 'function') {
+        editor = TiptapEditor.init('signatureEditor', {
+            editorMode: initialMode,
+            content: textInput ? textInput.value : '',
+            onUpdate: function(content) {
+                if (textInput) {
+                    textInput.value = content;
+                }
             }
         });
     }
 
-    // Handle form submission
     const form = document.getElementById('signatureForm');
-    form.addEventListener('htmx:beforeRequest', function(evt) {
-        // Update hidden input with editor content
-        if (editor) {
-            textInput.value = editor.getContent();
-        }
-    });
+    if (form) {
+        form.addEventListener('htmx:beforeRequest', function() {
+            if (textInput && typeof TiptapEditor !== 'undefined' && typeof TiptapEditor.getContent === 'function') {
+                textInput.value = TiptapEditor.getContent('signatureEditor');
+            }
+        });
 
-    form.addEventListener('htmx:afterRequest', function(evt) {
-        if (evt.detail.successful && shouldCloseAfterSave(form)) {
-            window.location.href = '/admin/signatures';
-        }
-    });
+        form.addEventListener('htmx:afterRequest', function(evt) {
+            if (evt.detail.successful && typeof shouldCloseAfterSave === 'function' && shouldCloseAfterSave(form)) {
+                window.location.href = '/admin/signatures';
+            }
+        });
+    }
 });
 
 function updateEditorMode() {
     const contentType = document.getElementById('content_type').value;
     const newMode = contentType === 'text/html' ? 'richtext' : 'markdown';
 
-    if (editor && typeof editor.setMode === 'function') {
-        editor.setMode(newMode);
+    if (typeof TiptapEditor !== 'undefined' && typeof TiptapEditor.setMode === 'function') {
+        TiptapEditor.setMode('signatureEditor', newMode);
     }
 }
 
 function insertVariable(prefix, varName) {
     const tag = '<' + prefix + '_' + varName + '>';
-    if (editor && typeof editor.insertText === 'function') {
-        editor.insertText(tag);
-    } else {
-        // Fallback: insert into textarea
-        const textInput = document.getElementById('text');
-        const start = textInput.selectionStart;
-        const end = textInput.selectionEnd;
-        textInput.value = textInput.value.substring(0, start) + tag + textInput.value.substring(end);
-        textInput.focus();
-        textInput.selectionStart = textInput.selectionEnd = start + tag.length;
+    if (typeof TiptapEditor !== 'undefined' && typeof TiptapEditor.insertLiteral === 'function') {
+        TiptapEditor.insertLiteral('signatureEditor', tag);
+        return;
+    }
+    const textInput = document.getElementById('text');
+    if (textInput) {
+        textInput.value = (textInput.value || '') + tag;
     }
 }
 </script>

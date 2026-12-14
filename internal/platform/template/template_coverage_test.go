@@ -29,6 +29,9 @@ var AllPageTemplates = map[string]bool{
 	"pages/admin/customer_portal_settings.pongo2":      true,
 	"pages/admin/customer_user_services.pongo2":        true,
 	"pages/admin/customer_users.pongo2":                true,
+	"pages/admin/customer_users_import.pongo2":         true,
+	"pages/admin/custom_field_form.pongo2":             true,
+	"pages/admin/custom_fields.pongo2":                 true,
 	"pages/admin/dashboard.pongo2":                     true,
 	"pages/admin/dynamic_field_form.pongo2":            true,
 	"pages/admin/dynamic_field_screens.pongo2":         true,
@@ -1845,6 +1848,74 @@ func TestAllMiscTemplatesRender(t *testing.T) {
 				ctx := baseContext()
 				ctx["PluginTitle"] = "Test Plugin"
 				ctx["PluginHTML"] = "<p>Plugin content</p>"
+				return ctx
+			}(),
+		},
+		{
+			name:     "admin_customer_users_import",
+			template: "pages/admin/customer_users_import.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := baseContext()
+				ctx["Title"] = "Import Customer Users"
+				return ctx
+			}(),
+		},
+		{
+			name:     "admin_custom_fields",
+			template: "pages/admin/custom_fields.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := baseContext()
+				ctx["EntityTypes"] = []string{"ticket", "customer_user", "company"}
+				ctx["FieldTypes"] = []string{"text", "textarea", "select"}
+				ctx["FieldsGrouped"] = map[string]interface{}{
+					"ticket": []map[string]interface{}{
+						{
+							"ID":        1,
+							"Name":      "customer_tier",
+							"Label":     "Customer Tier",
+							"FieldType": "text",
+							"OwnerType": "admin",
+							"Section":   "custom",
+							"Required":  false,
+							"IsActive":  true,
+						},
+					},
+				}
+				return ctx
+			}(),
+		},
+		{
+			name:     "admin_custom_field_form_new",
+			template: "pages/admin/custom_field_form.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := baseContext()
+				ctx["IsNew"] = true
+				ctx["ReadOnly"] = false
+				ctx["EntityTypes"] = []string{"ticket", "customer_user", "company"}
+				ctx["FieldTypes"] = []string{"text", "textarea", "select"}
+				return ctx
+			}(),
+		},
+		{
+			name:     "admin_custom_field_form_edit",
+			template: "pages/admin/custom_field_form.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := baseContext()
+				ctx["IsNew"] = false
+				ctx["ReadOnly"] = false
+				ctx["EntityTypes"] = []string{"ticket", "customer_user", "company"}
+				ctx["FieldTypes"] = []string{"text", "textarea", "select"}
+				ctx["Field"] = map[string]interface{}{
+					"ID":         1,
+					"Name":       "customer_tier",
+					"Label":      "Customer Tier",
+					"EntityType": "ticket",
+					"FieldType":  "text",
+					"Section":    "custom",
+					"FieldOrder": 1,
+					"Required":   false,
+					"ValidID":    1,
+				}
 				return ctx
 			}(),
 		},

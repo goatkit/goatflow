@@ -461,6 +461,31 @@ func TestAdminAPIPathsUseCorrectPrefix(t *testing.T) {
 			expectedPaths:  []string{"/admin/customer/portal/settings"},
 			forbiddenPaths: []string{"\"/customer/portal/settings\""},
 		},
+		{
+			name:     "Custom field form uses /admin/api",
+			template: "pages/admin/custom_field_form.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := baseContext()
+				ctx["IsNew"] = true
+				ctx["ReadOnly"] = false
+				ctx["EntityTypes"] = []string{"ticket"}
+				ctx["FieldTypes"] = []string{"text"}
+				return ctx
+			}(),
+			expectedPaths:  []string{"/admin/api/custom-fields"},
+			forbiddenPaths: []string{"hx-post=\"/api/custom-fields\""},
+		},
+		{
+			name:     "Customer users import form posts CSV to /admin/customer-users/import",
+			template: "pages/admin/customer_users_import.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := baseContext()
+				ctx["Title"] = "Import Customer Users"
+				return ctx
+			}(),
+			expectedPaths:  []string{"action=\"/admin/customer-users/import\"", "name=\"csv_file\""},
+			forbiddenPaths: []string{"action=\"/api/customer-users/import\""},
+		},
 	}
 
 	helper := NewTemplateTestHelper(t)
@@ -512,6 +537,8 @@ var testedFormTemplates = map[string]bool{
 	"pages/admin/dynamic_field_form.pongo2":         true,
 	"pages/admin/dynamic_fields.pongo2":             true,
 	"pages/admin/dynamic_field_screens.pongo2":      true,
+	"pages/admin/custom_field_form.pongo2":          true,
+	"pages/admin/customer_users_import.pongo2":      true,
 	"pages/admin/customer_portal_settings.pongo2":   true,
 	"pages/admin/customer_company_form.pongo2":      true,
 	"pages/admin/email_queue.pongo2":                true,
