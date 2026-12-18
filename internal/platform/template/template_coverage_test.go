@@ -111,6 +111,8 @@ var AllPageTemplates = map[string]bool{
 	"pages/admin/plugins.pongo2":                       true,
 	"pages/admin/plugin_logs.pongo2":                   true,
 	"pages/admin/plugin_uis.pongo2":                    true,
+	"pages/admin/processes.pongo2":                     true,
+	"pages/admin/process_import.pongo2":                true,
 	"pages/plugin_wrapper.pongo2":                      true,
 
 	// Agent templates
@@ -1201,6 +1203,30 @@ func TestAllAdminTemplatesRender(t *testing.T) {
 		{
 			name:     "admin/dynamic_field_import",
 			template: "pages/admin/dynamic_field_import.pongo2",
+			ctx:      adminContext(),
+		},
+		{
+			name:     "admin/processes",
+			template: "pages/admin/processes.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := adminContext()
+				ctx["Processes"] = []map[string]interface{}{
+					{
+						"EntityID":        "Process-1",
+						"Name":            "Sample Process",
+						"StateEntityID":   "S1",
+						"Description":     "Sample",
+						"StartActivity":   "Activity-1",
+						"ActivityCount":   2,
+						"TransitionCount": 1,
+					},
+				}
+				return ctx
+			}(),
+		},
+		{
+			name:     "admin/process_import",
+			template: "pages/admin/process_import.pongo2",
 			ctx:      adminContext(),
 		},
 		{

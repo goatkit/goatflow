@@ -562,3 +562,43 @@ spec:
           middleware:
               - admin
           description: "Execute read-only SQL query (SELECT, DESCRIBE, EXPLAIN, SHOW TABLES/COLUMNS — admin only)"
+
+        # Process Management endpoints
+        - path: /processes
+          method: GET
+          handler: HandleAPIListProcesses
+          description: "List process definitions"
+        - path: /processes/import
+          method: POST
+          handler: HandleAPIImportProcess
+          middleware:
+              - admin
+          description: "Import or dry-run validate an OTRS process YAML export (admin only)"
+        - path: /processes/:entity_id
+          method: GET
+          handler: HandleAPIGetProcess
+          description: "Get process definition graph by entity_id"
+        - path: /processes/:entity_id
+          method: DELETE
+          handler: HandleAPIDeleteProcess
+          middleware:
+              - admin
+          description: "Delete a process definition (admin only)"
+        - path: /tickets/:id/process
+          method: GET
+          handler: HandleAPIGetTicketProcess
+          middleware:
+              - ticket_access_ro
+          description: "Get ticket's current process activity and available transitions"
+        - path: /tickets/:id/process/start
+          method: POST
+          handler: HandleAPIStartTicketProcess
+          middleware:
+              - ticket_access_rw
+          description: "Start a process on an existing ticket"
+        - path: /tickets/:id/process/step
+          method: POST
+          handler: HandleAPIStepTicketProcess
+          middleware:
+              - ticket_access_rw
+          description: "Step a ticket along a process transition"

@@ -1,0 +1,105 @@
+{% extends "layouts/base.pongo2" %}
+
+{% block title %}{{ t("admin.processes.import_title")|default:"Import Process" }} - GoatFlow Admin{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 min-h-screen">
+    <!-- Page header -->
+    <header class="mb-8">
+        <div class="sm:flex sm:items-center sm:justify-between">
+            <div class="flex items-center">
+                <a href="/admin/processes" class="gk-btn-secondary mr-4">
+                    <i class="fa-solid fa-arrow-left mr-2" aria-hidden="true"></i>
+                    {{ t("common.back")|default:"Back" }}
+                </a>
+                <div>
+                    <h1 class="text-3xl font-bold gk-heading">
+                        <span class="gk-text-gradient">{{ t("admin.processes.import_title")|default:"Import OTRS Process" }}</span>
+                    </h1>
+                    <p class="mt-2 text-sm" style="color: var(--gk-text-muted);">{{ t("admin.processes.import_description")|default:"Upload an OTRS Process Management YAML export or paste YAML directly below." }}</p>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    {% if Error %}
+    <div id="processImportError" class="mb-6 rounded-md p-4" style="background: rgba(var(--gk-error-rgb), 0.1); border: 1px solid var(--gk-error);">
+        <p class="text-sm font-medium" style="color: var(--gk-error);">{{ Error }}</p>
+    </div>
+    {% endif %}
+
+    {% if Result %}
+    <div id="processImportSuccess" class="mb-6 rounded-md p-6 gk-card-glow" style="border: 1px solid var(--gk-success);">
+        <h2 class="text-lg font-semibold mb-2" style="color: var(--gk-success);">
+            {% if Result.DryRun %}
+            {{ t("admin.processes.dry_run_success")|default:"Validation passed (dry run)" }}
+            {% else %}
+            {{ t("admin.processes.import_success")|default:"Process imported successfully" }}
+            {% endif %}
+        </h2>
+        <p class="text-sm mb-4" style="color: var(--gk-text-primary);">
+            <strong>{{ Result.ProcessName }}</strong> (<code>{{ Result.ProcessEntityID }}</code>) —
+            {{ Result.Activities }} {{ t("admin.processes.col_activities")|default:"Activities" }},
+            {{ Result.Transitions }} {{ t("admin.processes.col_transitions")|default:"Transitions" }}
+        </p>
+        {% if Result.Warnings and Result.Warnings|length > 0 %}
+        <ul class="list-disc list-inside text-xs mb-4" style="color: var(--gk-warning);">
+            {% for w in Result.Warnings %}
+            <li>{{ w }}</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        <a href="/admin/processes" class="gk-btn-neon">
+            {{ t("admin.processes.view_processes")|default:"View Processes" }}
+        </a>
+    </div>
+    {% endif %}
+
+    <!-- Import Form -->
+    <div class="gk-card-glow rounded-lg overflow-hidden">
+        <form id="processImportForm" action="/admin/processes/import" method="POST" enctype="multipart/form-data" class="p-6 space-y-6">
+            <div>
+                <label for="yaml_file" class="block text-sm font-medium mb-2" style="color: var(--gk-text-secondary);">
+                    {{ t("admin.processes.yaml_file_label")|default:"OTRS Process YAML File" }}
+                </label>
+                <input id="yaml_file" name="yaml_file" type="file" accept=".yml,.yaml,.json"
+                    class="block w-full text-sm file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold"
+                    style="color: var(--gk-text-muted);">
+                <p class="mt-1 text-xs" style="color: var(--gk-text-muted);">{{ t("admin.processes.yaml_file_hint")|default:"Accepts OTRS/Znuny Process Management .yml/.yaml exports (or paste YAML below)." }}</p>
+            </div>
+
+            <div>
+                <label for="yaml_content" class="block text-sm font-medium mb-2" style="color: var(--gk-text-secondary);">
+                    {{ t("admin.processes.yaml_paste_label")|default:"Or Paste Process YAML" }}
+                </label>
+                <textarea id="yaml_content" name="yaml_content" rows="14"
+                    class="gk-input-neon w-full font-mono text-xs"
+                    placeholder="---&#10;Process:&#10;  EntityID: Process-1&#10;  Name: Example Process&#10;  StateEntityID: S1">{{ YAMLContent }}</textarea>
+            </div>
+
+            <div class="flex flex-wrap gap-6 items-center">
+                <label class="inline-flex items-center gap-2 text-sm cursor-pointer" style="color: var(--gk-text-secondary);">
+                    <input type="checkbox" name="overwrite" value="1" {% if Overwrite %}checked{% endif %}
+                        class="h-4 w-4 rounded" style="border-color: var(--gk-border-default); background: var(--gk-bg-surface); accent-color: var(--gk-primary);">
+                    <span>{{ t("admin.processes.overwrite_existing")|default:"Overwrite existing process with the same Entity ID" }}</span>
+                </label>
+                <label class="inline-flex items-center gap-2 text-sm cursor-pointer" style="color: var(--gk-text-secondary);">
+                    <input type="checkbox" name="dry_run" value="1" {% if DryRun %}checked{% endif %}
+                        class="h-4 w-4 rounded" style="border-color: var(--gk-border-default); background: var(--gk-bg-surface); accent-color: var(--gk-primary);">
+                    <span>{{ t("admin.processes.dry_run_label")|default:"Dry run (validate only)" }}</span>
+                </label>
+            </div>
+
+            <div class="flex justify-end gap-3 pt-6 border-t" style="border-color: var(--gk-border-default);">
+                <a href="/admin/processes" class="gk-btn-secondary">
+                    {{ t("common.cancel")|default:"Cancel" }}
+                </a>
+                <button type="submit" class="gk-btn-neon">
+                    <i class="fa-solid fa-file-import mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.import_submit")|default:"Import Process" }}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

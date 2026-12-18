@@ -317,10 +317,10 @@ A first-party open source plugin. The enterprise goatkit-calendar plugin stays s
 
 Process management is part of core, using the OTRS data model whose tables (`pm_process`, `pm_activity`, `pm_activity_dialog`, `pm_transition`, `pm_transition_action`) are already in the schema. The designer is a community plugin (0.19.0 / 0.20.0).
 
-- Load process definitions from the `pm_*` tables
-- Start a process on a ticket; track its current activity in ticket fields and record each step in ticket history
-- Agents step through a process with plain buttons
-- Import OTRS process exports (YAML)
+- [x] Load process definitions from the `pm_*` tables — canonical YAML persistence with tolerant YAML/JSON decoding and full process graph loader ([internal/process/models.go](internal/process/models.go), [internal/process/repository.go](internal/process/repository.go))
+- [x] Start a process on a ticket; track its current activity in ticket fields and record each step in ticket history — idempotent `ProcessManagementProcessID` / `ProcessManagementActivityID` dynamic fields, `S1`/`S2`/`S3` lifecycle checks, and dual `TicketDynamicFieldUpdate` + `ProcessStart`/`ProcessStep` history entries ([internal/process/service.go](internal/process/service.go), [internal/history/format.go](internal/history/format.go), [internal/process/service_test.go](internal/process/service_test.go))
+- [x] Agents step through a process with plain buttons — ticket detail sidebar process card, agent `/agent/tickets/:id/process/*` & REST `/api/v1/processes*` / `/api/v1/tickets/:id/process*` endpoints, and Playwright E2E coverage ([internal/api/process_handlers.go](internal/api/process_handlers.go), [templates/partials/ticket_detail/sidebar.pongo2](templates/partials/ticket_detail/sidebar.pongo2), [tests/e2e/playwright/process_engine_test.go](tests/e2e/playwright/process_engine_test.go))
+- [x] Import OTRS process exports (YAML) — OTRS/Znuny YAML & JSON parser/validator with dry-run, overwrite, and admin UI (`/admin/processes`, `/admin/processes/import`) ([internal/process/importer.go](internal/process/importer.go), [templates/pages/admin/process_import.pongo2](templates/pages/admin/process_import.pongo2), [templates/pages/admin/processes.pongo2](templates/pages/admin/processes.pongo2))
 
 #### 0.16.0 - Activity dialogs
 

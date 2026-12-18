@@ -391,6 +391,18 @@ func TestCustomerTicketsSearchFormIsGET(t *testing.T) {
 	asserter.HasFormAction("/customer/tickets")
 }
 
+func TestAdminProcessImportForm(t *testing.T) {
+	t.Parallel()
+	helper := NewTemplateTestHelper(t)
+	ctx := baseContext()
+
+	html, err := helper.RenderTemplate("pages/admin/process_import.pongo2", ctx)
+	require.NoError(t, err)
+
+	asserter := NewHTMLAsserter(t, html)
+	asserter.HasFormAction("/admin/processes/import")
+}
+
 // =============================================================================
 // TEMPLATE CONSISTENCY TESTS
 // These ensure templates don't have common mistakes
@@ -590,6 +602,10 @@ var testedFormTemplates = map[string]bool{
 	"pages/admin/webservices.pongo2":        true,
 	"pages/admin/webservice_form.pongo2":    true,
 	"pages/admin/webservice_history.pongo2": true,
+
+	// Process Management
+	"pages/admin/processes.pongo2":      true,
+	"pages/admin/process_import.pongo2": true,
 
 	// Dev tools (not production, skip strict validation)
 	"pages/dev/database.pongo2": true,

@@ -66,6 +66,8 @@ tags:
   description: Custom field definitions, values, and queries
 - name: Organisations
   description: Multi-organisation membership, config, and plugin access
+- name: Processes
+  description: OTRS-compatible workflow process definitions and ticket transitions
 - name: Setup Assistant
   description: Guided setup recce, wizard, and customer onboarding
 - name: Admin SQL
@@ -6950,6 +6952,275 @@ paths:
                       type: string
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/processes:
+    get:
+      operationId: listProcesses
+      summary: List workflow processes
+      description: Returns imported OTRS-compatible process definitions from `pm_process`.
+      tags:
+      - Processes
+      parameters:
+      - name: active_only
+        in: query
+        description: Return only Active (`S1`) processes when true
+        schema:
+          type: boolean
+      - name: state
+        in: query
+        description: Optional process state filter (`S1`, `S2`, or `S3`)
+        schema:
+          type: string
+          enum:
+          - S1
+          - S2
+          - S3
+      responses:
+        '200':
+          description: Process list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProcessSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/processes/import:
+    post:
+      operationId: importProcess
+      summary: Import an OTRS process YAML export (admin only)
+      description: Validates and imports an OTRS/Znuny Process Management YAML export into the `pm_*` tables.
+      tags:
+      - Processes
+      parameters:
+      - name: overwrite
+        in: query
+        description: Overwrite an existing process with the same entity ID
+        schema:
+          type: boolean
+      - name: dry_run
+        in: query
+        description: Validate without persisting changes
+        schema:
+          type: boolean
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - yaml
+              properties:
+                yaml:
+                  type: string
+                overwrite:
+                  type: boolean
+                dry_run:
+                  type: boolean
+          application/x-yaml:
+            schema:
+              type: string
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                yaml_file:
+                  type: string
+                  format: binary
+                overwrite:
+                  type: boolean
+                dry_run:
+                  type: boolean
+      responses:
+        '200':
+          description: Process import or dry-run validation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/ProcessImportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/processes/{entity_id}:
+    get:
+      operationId: getProcess
+      summary: Get a process definition graph
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      responses:
+        '200':
+          description: Full process definition
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/ProcessDefinition'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteProcess
+      summary: Delete a process definition (admin only)
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      responses:
+        '200':
+          description: Process deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  entity_id:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/tickets/{id}/process:
+    get:
+      operationId: getTicketProcess
+      summary: Get a ticket's current process state
+      description: Returns the enrolled process, current activity, and available outgoing transitions for the ticket.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/TicketIdPath'
+      responses:
+        '200':
+          description: Ticket process status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  enrolled:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/TicketProcessStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/tickets/{id}/process/start:
+    post:
+      operationId: startTicketProcess
+      summary: Start a workflow process on an existing ticket
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/TicketIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - process_entity_id
+              properties:
+                process_entity_id:
+                  type: string
+      responses:
+        '200':
+          description: Updated ticket process status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/TicketProcessStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/tickets/{id}/process/step:
+    post:
+      operationId: stepTicketProcess
+      summary: Step a ticket along an outgoing process transition
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/TicketIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - transition_entity_id
+              properties:
+                transition_entity_id:
+                  type: string
+      responses:
+        '200':
+          description: Updated ticket process status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/TicketProcessStatus'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 components:
   securitySchemes:
     bearerAuth:
@@ -9036,7 +9307,127 @@ components:
         change_time:
           type: string
           format: date-time
+    ProcessSummary:
+      type: object
+      properties:
+        id:
+          type: integer
+        entity_id:
+          type: string
+        name:
+          type: string
+        state_entity_id:
+          type: string
+        state_label:
+          type: string
+        description:
+          type: string
+        start_activity:
+          type: string
+        activity_count:
+          type: integer
+        transition_count:
+          type: integer
+        create_time:
+          type: string
+          format: date-time
+        change_time:
+          type: string
+          format: date-time
+    ProcessDefinition:
+      type: object
+      properties:
+        process:
+          type: object
+          additionalProperties: true
+        activities:
+          type: object
+          additionalProperties: true
+        activity_dialogs:
+          type: object
+          additionalProperties: true
+        transitions:
+          type: object
+          additionalProperties: true
+        transition_actions:
+          type: object
+          additionalProperties: true
+        preferences:
+          type: object
+          additionalProperties:
+            type: string
+    ProcessImportResult:
+      type: object
+      properties:
+        process_entity_id:
+          type: string
+        process_name:
+          type: string
+        state_entity_id:
+          type: string
+        created:
+          type: boolean
+        updated:
+          type: boolean
+        dry_run:
+          type: boolean
+        activities:
+          type: integer
+        activity_dialogs:
+          type: integer
+        transitions:
+          type: integer
+        transition_actions:
+          type: integer
+        warnings:
+          type: array
+          items:
+            type: string
+    AvailableTransition:
+      type: object
+      properties:
+        transition_entity_id:
+          type: string
+        transition_name:
+          type: string
+        target_activity_entity_id:
+          type: string
+        target_activity_name:
+          type: string
+    TicketProcessStatus:
+      type: object
+      nullable: true
+      properties:
+        ticket_id:
+          type: integer
+        process_entity_id:
+          type: string
+        process_name:
+          type: string
+        process_state:
+          type: string
+        process_state_label:
+          type: string
+        activity_entity_id:
+          type: string
+        activity_name:
+          type: string
+        available_transitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailableTransition'
+        can_step:
+          type: boolean
+        is_complete:
+          type: boolean
   parameters:
+    ProcessEntityIdPath:
+      name: entity_id
+      in: path
+      required: true
+      description: Process entity identifier (e.g. `Process-1`)
+      schema:
+        type: string
     TicketIdPath:
       name: id
       in: path

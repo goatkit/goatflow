@@ -40,6 +40,73 @@
         </dl>
     </div>
 
+    {% if TicketProcess or (ActiveProcesses and ActiveProcesses|length > 0) %}
+    <!-- Workflow Process -->
+    <div id="ticket-process-card" class="gk-card p-6">
+        <div class="flex items-center justify-between mb-4">
+            <h2 class="text-lg font-medium" style="color: var(--gk-text-primary);">{{ t("tickets.process.title")|default:"Process" }}</h2>
+            {% if TicketProcess %}
+                {% if TicketProcess.ProcessState == "S1" %}
+                <span class="gk-badge gk-badge-success">{{ t("admin.processes.state_active")|default:"Active" }}</span>
+                {% elif TicketProcess.ProcessState == "S3" %}
+                <span class="gk-badge gk-badge-warning">{{ t("admin.processes.state_fadeaway")|default:"FadeAway" }}</span>
+                {% else %}
+                <span class="gk-badge gk-badge-muted">{{ t("admin.processes.state_inactive")|default:"Inactive" }}</span>
+                {% endif %}
+            {% endif %}
+        </div>
+
+        {% if TicketProcess %}
+        <dl class="space-y-3 mb-4">
+            <div>
+                <dt class="text-xs font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">{{ t("tickets.process.workflow_label")|default:"Workflow" }}</dt>
+                <dd class="text-sm font-medium mt-0.5" data-testid="process-name" style="color: var(--gk-text-primary);">{{ TicketProcess.ProcessName }}</dd>
+            </div>
+            <div>
+                <dt class="text-xs font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">{{ t("tickets.process.current_activity")|default:"Current Activity" }}</dt>
+                <dd class="text-sm font-semibold mt-0.5" data-testid="process-current-activity" style="color: var(--gk-primary);">{{ TicketProcess.ActivityName }}</dd>
+            </div>
+        </dl>
+
+        {% if TicketProcess.ProcessState == "S2" %}
+        <p class="text-xs p-2.5 rounded" style="background: var(--gk-bg-elevated); color: var(--gk-text-muted);">
+            {{ t("tickets.process.inactive_notice")|default:"This process is inactive and cannot be stepped." }}
+        </p>
+        {% elif TicketProcess.IsComplete %}
+        <div data-testid="process-complete-badge" class="text-xs font-medium p-2.5 rounded" style="background: var(--gk-success-subtle); color: var(--gk-success);">
+            <i class="fas fa-check-circle mr-1.5" aria-hidden="true"></i>{{ t("tickets.process.completed")|default:"Process completed (no further transitions)" }}
+        </div>
+        {% elif TicketProcess.CanStep %}
+        <div class="space-y-2">
+            <div class="text-xs font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">{{ t("tickets.process.next_steps")|default:"Next Steps" }}</div>
+            {% for tr in TicketProcess.AvailableTransitions %}
+            <button type="button"
+                    data-transition-id="{{ tr.TransitionEntityID }}"
+                    onclick="stepTicketProcess('{{ tr.TransitionEntityID }}')"
+                    class="w-full gk-btn-neon text-sm flex items-center justify-between">
+                <span>{{ tr.TransitionName }}</span>
+                <span class="text-xs opacity-80 ml-2">&rarr; {{ tr.TargetActivityName }}</span>
+            </button>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% else %}
+        <div class="space-y-3">
+            <label for="startProcessSelect" class="block text-xs font-medium" style="color: var(--gk-text-muted);">{{ t("tickets.process.select_label")|default:"Start a workflow process" }}</label>
+            <select id="startProcessSelect" class="gk-input-neon w-full text-sm">
+                <option value="">{{ t("tickets.process.select_placeholder")|default:"Select a process..." }}</option>
+                {% for proc in ActiveProcesses %}
+                <option value="{{ proc.EntityID }}">{{ proc.Name }}</option>
+                {% endfor %}
+            </select>
+            <button type="button" id="startProcessBtn" onclick="startTicketProcess()" class="w-full gk-btn-neon text-sm">
+                <i class="fas fa-play mr-2" aria-hidden="true"></i>{{ t("tickets.process.start_button")|default:"Start Process" }}
+            </button>
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+
     <!-- Ticket Actions -->
     <div class="gk-card p-6">
         <h2 class="text-lg font-medium mb-4" style="color: var(--gk-text-primary);">{{ t("common.actions") }}</h2>

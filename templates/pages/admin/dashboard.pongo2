@@ -252,7 +252,7 @@
             <div class="flex items-center gap-2">
                 <span class="text-lg">📨</span>
                 <h2 class="text-xl font-semibold" style="color: var(--gk-text-primary); margin:0;">{{ t("admin_dashboard.goatflow")|default:"GoatFlow (Helpdesk)" }}</h2>
-                <span class="text-xs" style="color: var(--gk-text-muted);">(10 items)</span>
+                <span class="text-xs" style="color: var(--gk-text-muted);">(11 items)</span>
             </div>
             <svg class="section-chevron h-5 w-5" style="color: var(--gk-text-muted);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
         </button>
@@ -371,6 +371,17 @@
                         <div class="ml-4">
                             <h3 class="text-lg font-medium" style="color: var(--gk-text-primary);">{{ t("admin_dashboard.generic_agent")|default:"Generic Agent" }}</h3>
                             <p class="mt-1 text-sm" style="color: var(--gk-text-muted);">{{ t("admin_dashboard.generic_agent_desc")|default:"Automated ticket actions and batch jobs" }}</p>
+                        </div>
+                    </div>
+                </a>
+                <a href="/admin/processes" class="gk-admin-card group">
+                    <div class="flex items-start">
+                        <div class="gk-admin-card-icon">
+                            <i class="fa-solid fa-code-branch text-xl" aria-hidden="true"></i>
+                        </div>
+                        <div class="ml-4">
+                            <h3 class="text-lg font-medium" style="color: var(--gk-text-primary);">{{ t("admin_dashboard.processes")|default:"Processes" }}</h3>
+                            <p class="mt-1 text-sm" style="color: var(--gk-text-muted);">{{ t("admin_dashboard.processes_desc")|default:"Import and manage OTRS ticket workflow processes" }}</p>
                         </div>
                     </div>
                 </a>

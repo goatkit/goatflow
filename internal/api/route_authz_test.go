@@ -89,7 +89,7 @@ var authzSharedRoutes = map[string]bool{
 // configuration (admin only); reads stay open to agents.
 var authzAdminResources = []string{
 	"/api/v1/queues", "/api/v1/priorities", "/api/v1/users", "/api/v1/custom-fields/definitions",
-	"/api/v1/salutations", "/api/v1/signatures", "/api/v1/system-addresses",
+	"/api/v1/salutations", "/api/v1/signatures", "/api/v1/system-addresses", "/api/v1/processes",
 	"/api/queues", "/api/types",
 }
 

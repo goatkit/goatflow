@@ -22,6 +22,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/lookups"
 	"github.com/goatkit/goatflow/internal/platform/routing"
 	"github.com/goatkit/goatflow/internal/platform/utils"
+	"github.com/goatkit/goatflow/internal/process"
 	"github.com/goatkit/goatflow/internal/repository"
 )
 
@@ -682,6 +683,22 @@ func handleTicketDetail(c *gin.Context) {
 		closeArticleDynamicFields = closeArticleFields
 	}
 
+	var ticketProcess *process.TicketProcessStatus
+	var activeProcesses []process.ProcessSummary
+	processSvc := process.NewService(db)
+	if tp, tpErr := processSvc.GetTicketProcess(c.Request.Context(), ticket.ID); tpErr != nil {
+		log.Printf("handleTicketDetail: load ticket process for ticket %d: %v", ticket.ID, tpErr)
+	} else {
+		ticketProcess = tp
+	}
+	if ticketProcess == nil {
+		if list, listErr := processSvc.ListProcesses(c.Request.Context(), true); listErr != nil {
+			log.Printf("handleTicketDetail: list active processes: %v", listErr)
+		} else {
+			activeProcesses = list
+		}
+	}
+
 	recordTicketView(c, int64(ticket.ID), ticket.TicketNumber)
 	getPongo2Renderer().HTML(c, http.StatusOK, "pages/ticket_detail.pongo2", pongo2.Context{
 		"Ticket":                    ticketData,
@@ -698,6 +715,8 @@ func handleTicketDetail(c *gin.Context) {
 		"NoteArticleDynamicFields":  noteArticleDynamicFields,
 		"CloseFormDynamicFields":    closeFormDynamicFields,
 		"CloseArticleDynamicFields": closeArticleDynamicFields,
+		"TicketProcess":             ticketProcess,
+		"ActiveProcesses":           activeProcesses,
 	})
 }
 

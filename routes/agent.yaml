@@ -98,6 +98,23 @@ spec:
               - ticket_access_rw # Require read-write access
           description: "Merge ticket with another ticket"
 
+        # Process actions on ticket
+        - path: /tickets/:id/process/start
+          method: POST
+          handler: handleAgentTicketProcessStart
+          middleware:
+              - auth
+              - ticket_access_rw # Require read-write access
+          description: "Start a workflow process on an existing ticket"
+
+        - path: /tickets/:id/process/step
+          method: POST
+          handler: handleAgentTicketProcessStep
+          middleware:
+              - auth
+              - ticket_access_rw # Require read-write access
+          description: "Advance ticket along a process transition"
+
         # Customer users for ticket
         - path: /tickets/:id/customer-users
           method: GET

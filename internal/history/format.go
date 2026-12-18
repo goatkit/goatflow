@@ -35,6 +35,8 @@ func NormalizeHistoryName(entry models.TicketHistoryEntry) string {
 		return formatEmailAgent(parts)
 	case "SendAgentNotification":
 		return formatAgentNotification(parts)
+	case "TicketDynamicFieldUpdate":
+		return formatDynamicFieldUpdate(raw)
 	default:
 		return strings.Join(parts, " • ")
 	}
@@ -157,4 +159,36 @@ func formatAgentNotification(parts []string) string {
 	}
 
 	return builder.String()
+}
+
+func formatDynamicFieldUpdate(raw string) string {
+	tokens := strings.Split(raw, "%%")
+	kv := make(map[string]string, 3)
+	for i := 0; i+1 < len(tokens); i++ {
+		key := strings.TrimSpace(tokens[i])
+		if key == "" {
+			continue
+		}
+		if key == "FieldName" || key == "Value" || key == "OldValue" {
+			kv[key] = strings.TrimSpace(tokens[i+1])
+			i++
+		}
+	}
+
+	field := kv["FieldName"]
+	val := kv["Value"]
+	oldVal := kv["OldValue"]
+
+	switch {
+	case field != "" && oldVal != "" && val != "":
+		return fmt.Sprintf("Dynamic field %s updated from %s to %s", field, oldVal, val)
+	case field != "" && val != "":
+		return fmt.Sprintf("Dynamic field %s set to %s", field, val)
+	case field != "" && oldVal != "":
+		return fmt.Sprintf("Dynamic field %s cleared (was %s)", field, oldVal)
+	case field != "":
+		return fmt.Sprintf("Dynamic field %s updated", field)
+	default:
+		return strings.Join(splitLegacyPayload(raw), " • ")
+	}
 }

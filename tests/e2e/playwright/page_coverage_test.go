@@ -130,6 +130,8 @@ var (
 		{Path: "/admin/plugin-uis"},
 		{Path: "/admin/identity-providers"},
 		{Path: "/admin/identity-providers/new"},
+		{Path: "/admin/processes"},
+		{Path: "/admin/processes/import"},
 		// routes/admin-dynamic-aliases.yaml dynamic admin module pages
 		{Path: "/admin/mail-accounts"},
 		{Path: "/admin/mail-accounts/new"},

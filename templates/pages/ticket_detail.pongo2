@@ -702,5 +702,64 @@ function deleteAttachment(deleteUrl, filename) {
 // Initialize ticket zoom functionality
 initTicketZoom(ticketId);
 
+function startTicketProcess() {
+    const select = document.getElementById('startProcessSelect');
+    const processEntityId = select ? select.value.trim() : '';
+    if (!processEntityId) {
+        showNotification('{{ t("tickets.process.select_required")|default:"Please select a process to start." }}', 'error');
+        return;
+    }
+
+    const btn = document.getElementById('startProcessBtn');
+    if (btn) { btn.disabled = true; }
+
+    apiFetch(`/agent/tickets/${ticketId}/process/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ process_entity_id: processEntityId })
+    })
+    .then(data => {
+        if (data && data.success) {
+            showNotification('{{ t("tickets.process.started_success")|default:"Process started on ticket" }}', 'success');
+            setTimeout(() => location.reload(), 400);
+        } else {
+            showNotification((data && data.error) || '{{ t("tickets.process.start_failed")|default:"Failed to start process" }}', 'error');
+            if (btn) { btn.disabled = false; }
+        }
+    })
+    .catch(err => {
+        showNotification((err && err.message) || '{{ t("tickets.process.start_failed")|default:"Failed to start process" }}', 'error');
+        if (btn) { btn.disabled = false; }
+    });
+}
+
+function stepTicketProcess(transitionEntityId) {
+    if (!transitionEntityId) {
+        return;
+    }
+
+    const buttons = document.querySelectorAll('#ticket-process-card [data-transition-id]');
+    buttons.forEach(b => { b.disabled = true; });
+
+    apiFetch(`/agent/tickets/${ticketId}/process/step`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transition_entity_id: transitionEntityId })
+    })
+    .then(data => {
+        if (data && data.success) {
+            showNotification('{{ t("tickets.process.stepped_success")|default:"Process advanced to next activity" }}', 'success');
+            setTimeout(() => location.reload(), 400);
+        } else {
+            showNotification((data && data.error) || '{{ t("tickets.process.step_failed")|default:"Failed to advance process" }}', 'error');
+            buttons.forEach(b => { b.disabled = false; });
+        }
+    })
+    .catch(err => {
+        showNotification((err && err.message) || '{{ t("tickets.process.step_failed")|default:"Failed to advance process" }}', 'error');
+        buttons.forEach(b => { b.disabled = false; });
+    });
+}
+
 </script>
 {% endblock %}

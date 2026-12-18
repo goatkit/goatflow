@@ -1439,3 +1439,26 @@ spec:
           method: POST
           handler: handleAdminIdentityProviderToggle
           description: "Enable or disable an identity provider (action: enable|disable)"
+
+        # Process Management (OTRS pm_* workflows)
+        - path: /processes
+          method: GET
+          handler: handleAdminProcesses
+          template: pages/admin/processes.pongo2
+          description: "Display workflow process management page"
+
+        - path: /processes/import
+          method: GET
+          handler: handleAdminProcessImportPage
+          template: pages/admin/process_import.pongo2
+          description: "Display OTRS process YAML import page"
+
+        - path: /processes/import
+          method: POST
+          handler: handleAdminProcessImport
+          description: "Import or validate an OTRS process YAML export"
+
+        - path: /api/processes/:entity_id
+          method: DELETE
+          handler: handleAdminProcessDelete
+          description: "Delete a process definition"

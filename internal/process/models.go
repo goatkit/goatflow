@@ -1,0 +1,445 @@
+// Package process implements GoatFlow's OTRS-compatible ticket workflow process engine.
+package process
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Process lifecycle states matching OTRS pm_process.state_entity_id values.
+const (
+	StateActive   = "S1"
+	StateInactive = "S2"
+	StateFadeAway = "S3"
+)
+
+// Internal dynamic field names used to track process state on tickets.
+const (
+	FieldProcessID  = "ProcessManagementProcessID"
+	FieldActivityID = "ProcessManagementActivityID"
+)
+
+// Entity type identifiers for pm_entity_sync.
+const (
+	EntityTypeProcess          = "Process"
+	EntityTypeActivity         = "Activity"
+	EntityTypeActivityDialog   = "ActivityDialog"
+	EntityTypeTransition       = "Transition"
+	EntityTypeTransitionAction = "TransitionAction"
+)
+
+// Ticket history type names recorded on process start and step transitions.
+const (
+	HistoryTypeProcessStart       = "ProcessStart"
+	HistoryTypeProcessStep        = "ProcessStep"
+	HistoryTypeDynamicFieldUpdate = "TicketDynamicFieldUpdate"
+)
+
+// Sentinel errors returned by process engine operations.
+var (
+	ErrProcessNotFound        = errors.New("process not found")
+	ErrProcessExists          = errors.New("process already exists")
+	ErrProcessNotActive       = errors.New("process is not active for new assignments")
+	ErrProcessInactive        = errors.New("process is inactive and cannot step tickets")
+	ErrTicketAlreadyInProcess = errors.New("ticket is already enrolled in a process")
+	ErrTicketNotInProcess     = errors.New("ticket is not enrolled in a process")
+	ErrInvalidTransition      = errors.New("transition is not valid from current activity")
+	ErrTicketNotFound         = errors.New("ticket not found")
+	ErrInvalidProcessExport   = errors.New("invalid process export")
+)
+
+// StateLabel returns a human-readable label for a process state entity ID.
+func StateLabel(stateEntityID string) string {
+	switch strings.TrimSpace(stateEntityID) {
+	case StateActive:
+		return "Active"
+	case StateInactive:
+		return "Inactive"
+	case StateFadeAway:
+		return "FadeAway"
+	default:
+		if stateEntityID == "" {
+			return "Unknown"
+		}
+		return stateEntityID
+	}
+}
+
+// IsValidState reports whether s is a valid OTRS process state entity ID.
+func IsValidState(s string) bool {
+	return s == StateActive || s == StateInactive || s == StateFadeAway
+}
+
+// MarshalConfigYAML serializes any process configuration or layout value as canonical YAML.
+func MarshalConfigYAML(v any) ([]byte, error) {
+	if v == nil {
+		return []byte("{}\n"), nil
+	}
+	data, err := yaml.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("marshal process config YAML: %w", err)
+	}
+	return data, nil
+}
+
+// UnmarshalConfig decodes a pm_*.config or layout blob stored as YAML or JSON.
+// JSON payloads (both OTRS PascalCase and GoatFlow snake_case keys) are accepted
+// transparently so JSON rows convert to canonical YAML on next save.
+func UnmarshalConfig(raw []byte, out any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] == '{' || trimmed[0] == '[' {
+		jsonErr := json.Unmarshal(trimmed, out)
+		yamlErr := yaml.Unmarshal(trimmed, out)
+		if yamlErr != nil && jsonErr != nil {
+			return fmt.Errorf("unmarshal process config: %w", yamlErr)
+		}
+		return nil
+	}
+	if err := yaml.Unmarshal(trimmed, out); err != nil {
+		return fmt.Errorf("unmarshal process config: %w", err)
+	}
+	return nil
+}
+
+// OrderedIDList decodes either a YAML/JSON sequence of entity IDs or an OTRS
+// position-keyed map ({"1": "ID-1", "2": "ID-2"}) into a deterministically
+// ordered slice of entity IDs.
+type OrderedIDList []string
+
+// UnmarshalYAML implements yaml.Unmarshaler for OrderedIDList.
+func (o *OrderedIDList) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.SequenceNode:
+		var items []string
+		if err := value.Decode(&items); err != nil {
+			return err
+		}
+		*o = compactNonEmpty(items)
+		return nil
+	case yaml.MappingNode:
+		var m map[string]string
+		if err := value.Decode(&m); err != nil {
+			return err
+		}
+		*o = orderedMapValues(m)
+		return nil
+	case yaml.ScalarNode:
+		if value.Tag == "!!null" || strings.TrimSpace(value.Value) == "" {
+			*o = nil
+			return nil
+		}
+		*o = []string{strings.TrimSpace(value.Value)}
+		return nil
+	default:
+		*o = nil
+		return nil
+	}
+}
+
+// UnmarshalJSON implements json.Unmarshaler for OrderedIDList.
+func (o *OrderedIDList) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*o = nil
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var items []string
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return err
+		}
+		*o = compactNonEmpty(items)
+		return nil
+	}
+	if trimmed[0] == '{' {
+		var m map[string]string
+		if err := json.Unmarshal(trimmed, &m); err != nil {
+			return err
+		}
+		*o = orderedMapValues(m)
+		return nil
+	}
+	var single string
+	if err := json.Unmarshal(trimmed, &single); err != nil {
+		return err
+	}
+	if strings.TrimSpace(single) != "" {
+		*o = []string{strings.TrimSpace(single)}
+	}
+	return nil
+}
+
+func compactNonEmpty(items []string) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s := strings.TrimSpace(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func orderedMapValues(m map[string]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		ni, ei := strconv.Atoi(keys[i])
+		nj, ej := strconv.Atoi(keys[j])
+		if ei == nil && ej == nil {
+			return ni < nj
+		}
+		return keys[i] < keys[j]
+	})
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if v := strings.TrimSpace(m[k]); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// FlexInt decodes integers stored either as numeric scalars or quoted strings in OTRS exports.
+type FlexInt int
+
+// UnmarshalYAML implements yaml.Unmarshaler for FlexInt.
+func (f *FlexInt) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.ScalarNode || value.Tag == "!!null" || strings.TrimSpace(value.Value) == "" {
+		*f = 0
+		return nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(value.Value))
+	if err != nil {
+		return err
+	}
+	*f = FlexInt(n)
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler for FlexInt.
+func (f *FlexInt) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = 0
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		if strings.TrimSpace(s) == "" {
+			*f = 0
+			return nil
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil {
+			return err
+		}
+		*f = FlexInt(n)
+		return nil
+	}
+	var n int
+	if err := json.Unmarshal(trimmed, &n); err != nil {
+		return err
+	}
+	*f = FlexInt(n)
+	return nil
+}
+
+// Process represents a row in pm_process.
+type Process struct {
+	ID            int                        `json:"id" yaml:"ID,omitempty"`
+	EntityID      string                     `json:"entity_id" yaml:"EntityID"`
+	Name          string                     `json:"name" yaml:"Name"`
+	StateEntityID string                     `json:"state_entity_id" yaml:"StateEntityID"`
+	Layout        map[string]LayoutPosition  `json:"layout,omitempty" yaml:"Layout,omitempty"`
+	Config        ProcessConfig              `json:"config" yaml:"Config"`
+	CreateTime    time.Time                  `json:"create_time" yaml:"CreateTime,omitempty"`
+	CreateBy      int                        `json:"create_by" yaml:"CreateBy,omitempty"`
+	ChangeTime    time.Time                  `json:"change_time" yaml:"ChangeTime,omitempty"`
+	ChangeBy      int                        `json:"change_by" yaml:"ChangeBy,omitempty"`
+}
+
+// LayoutPosition stores canvas coordinates for an activity node in pm_process.layout.
+type LayoutPosition struct {
+	Left FlexInt `json:"left" yaml:"Left"`
+	Top  FlexInt `json:"top" yaml:"Top"`
+}
+
+// ProcessConfig matches OTRS pm_process.config.
+type ProcessConfig struct {
+	Description         string                         `json:"description,omitempty" yaml:"Description,omitempty"`
+	StartActivity       string                         `json:"start_activity" yaml:"StartActivity"`
+	StartActivityDialog string                         `json:"start_activity_dialog,omitempty" yaml:"StartActivityDialog,omitempty"`
+	Path                map[string]map[string]PathStep `json:"path,omitempty" yaml:"Path,omitempty"`
+}
+
+// PathStep defines a transition target activity and transition actions within ProcessConfig.Path.
+type PathStep struct {
+	ActivityEntityID string        `json:"activity_entity_id" yaml:"ActivityEntityID"`
+	TransitionAction OrderedIDList `json:"transition_action,omitempty" yaml:"TransitionAction,omitempty"`
+}
+
+// Activity represents a row in pm_activity.
+type Activity struct {
+	ID         int            `json:"id" yaml:"ID,omitempty"`
+	EntityID   string         `json:"entity_id" yaml:"EntityID"`
+	Name       string         `json:"name" yaml:"Name"`
+	Config     ActivityConfig `json:"config" yaml:"Config"`
+	CreateTime time.Time      `json:"create_time" yaml:"CreateTime,omitempty"`
+	CreateBy   int            `json:"create_by" yaml:"CreateBy,omitempty"`
+	ChangeTime time.Time      `json:"change_time" yaml:"ChangeTime,omitempty"`
+	ChangeBy   int            `json:"change_by" yaml:"ChangeBy,omitempty"`
+}
+
+// ActivityConfig matches OTRS pm_activity.config.
+type ActivityConfig struct {
+	ActivityDialog OrderedIDList `json:"activity_dialog,omitempty" yaml:"ActivityDialog,omitempty"`
+}
+
+// ActivityDialog represents a row in pm_activity_dialog.
+type ActivityDialog struct {
+	ID         int                  `json:"id" yaml:"ID,omitempty"`
+	EntityID   string               `json:"entity_id" yaml:"EntityID"`
+	Name       string               `json:"name" yaml:"Name"`
+	Config     ActivityDialogConfig `json:"config" yaml:"Config"`
+	CreateTime time.Time            `json:"create_time" yaml:"CreateTime,omitempty"`
+	CreateBy   int                  `json:"create_by" yaml:"CreateBy,omitempty"`
+	ChangeTime time.Time            `json:"change_time" yaml:"ChangeTime,omitempty"`
+	ChangeBy   int                  `json:"change_by" yaml:"ChangeBy,omitempty"`
+}
+
+// ActivityDialogConfig matches OTRS pm_activity_dialog.config.
+type ActivityDialogConfig struct {
+	DescriptionShort string         `json:"description_short,omitempty" yaml:"DescriptionShort,omitempty"`
+	DescriptionLong  string         `json:"description_long,omitempty" yaml:"DescriptionLong,omitempty"`
+	Interface        OrderedIDList  `json:"interface,omitempty" yaml:"Interface,omitempty"`
+	Permission       string         `json:"permission,omitempty" yaml:"Permission,omitempty"`
+	RequiredLock     FlexInt        `json:"required_lock,omitempty" yaml:"RequiredLock,omitempty"`
+	SubmitAdviceText string         `json:"submit_advice_text,omitempty" yaml:"SubmitAdviceText,omitempty"`
+	SubmitButtonText string         `json:"submit_button_text,omitempty" yaml:"SubmitButtonText,omitempty"`
+	Fields           map[string]any `json:"fields,omitempty" yaml:"Fields,omitempty"`
+	FieldOrder       OrderedIDList  `json:"field_order,omitempty" yaml:"FieldOrder,omitempty"`
+}
+
+// Transition represents a row in pm_transition.
+type Transition struct {
+	ID         int              `json:"id" yaml:"ID,omitempty"`
+	EntityID   string           `json:"entity_id" yaml:"EntityID"`
+	Name       string           `json:"name" yaml:"Name"`
+	Config     TransitionConfig `json:"config" yaml:"Config"`
+	CreateTime time.Time        `json:"create_time" yaml:"CreateTime,omitempty"`
+	CreateBy   int              `json:"create_by" yaml:"CreateBy,omitempty"`
+	ChangeTime time.Time        `json:"change_time" yaml:"ChangeTime,omitempty"`
+	ChangeBy   int              `json:"change_by" yaml:"ChangeBy,omitempty"`
+}
+
+// TransitionConfig matches OTRS pm_transition.config.
+type TransitionConfig struct {
+	Condition        map[string]any `json:"condition,omitempty" yaml:"Condition,omitempty"`
+	ConditionLinking string         `json:"condition_linking,omitempty" yaml:"ConditionLinking,omitempty"`
+}
+
+// TransitionAction represents a row in pm_transition_action.
+type TransitionAction struct {
+	ID         int                    `json:"id" yaml:"ID,omitempty"`
+	EntityID   string                 `json:"entity_id" yaml:"EntityID"`
+	Name       string                 `json:"name" yaml:"Name"`
+	Config     TransitionActionConfig `json:"config" yaml:"Config"`
+	CreateTime time.Time              `json:"create_time" yaml:"CreateTime,omitempty"`
+	CreateBy   int                    `json:"create_by" yaml:"CreateBy,omitempty"`
+	ChangeTime time.Time              `json:"change_time" yaml:"ChangeTime,omitempty"`
+	ChangeBy   int                    `json:"change_by" yaml:"ChangeBy,omitempty"`
+}
+
+// TransitionActionConfig matches OTRS pm_transition_action.config.
+type TransitionActionConfig struct {
+	Module string         `json:"module,omitempty" yaml:"Module,omitempty"`
+	Config map[string]any `json:"config,omitempty" yaml:"Config,omitempty"`
+}
+
+// ProcessDefinition holds a complete loaded process graph and all referenced entities.
+type ProcessDefinition struct {
+	Process           Process                      `json:"process"`
+	Activities        map[string]*Activity         `json:"activities"`
+	ActivityDialogs   map[string]*ActivityDialog   `json:"activity_dialogs"`
+	Transitions       map[string]*Transition       `json:"transitions"`
+	TransitionActions map[string]*TransitionAction `json:"transition_actions"`
+	Preferences       map[string]string            `json:"preferences,omitempty"`
+}
+
+// ProcessSummary summarizes a process for admin and agent listings.
+type ProcessSummary struct {
+	ID              int       `json:"id"`
+	EntityID        string    `json:"entity_id"`
+	Name            string    `json:"name"`
+	StateEntityID   string    `json:"state_entity_id"`
+	StateLabel      string    `json:"state_label"`
+	Description     string    `json:"description,omitempty"`
+	StartActivity   string    `json:"start_activity,omitempty"`
+	ActivityCount   int       `json:"activity_count"`
+	TransitionCount int       `json:"transition_count"`
+	CreateTime      time.Time `json:"create_time"`
+	ChangeTime      time.Time `json:"change_time"`
+}
+
+// AvailableTransition describes an outgoing step button from a ticket's current activity.
+type AvailableTransition struct {
+	TransitionEntityID     string `json:"transition_entity_id"`
+	TransitionName         string `json:"transition_name"`
+	TargetActivityEntityID string `json:"target_activity_entity_id"`
+	TargetActivityName     string `json:"target_activity_name"`
+}
+
+// TicketProcessStatus represents a ticket's current position in an enrolled process.
+type TicketProcessStatus struct {
+	TicketID             int                   `json:"ticket_id"`
+	ProcessEntityID      string                `json:"process_entity_id"`
+	ProcessName          string                `json:"process_name"`
+	ProcessState         string                `json:"process_state"`
+	ProcessStateLabel    string                `json:"process_state_label"`
+	ActivityEntityID     string                `json:"activity_entity_id"`
+	ActivityName         string                `json:"activity_name"`
+	AvailableTransitions []AvailableTransition `json:"available_transitions"`
+	CanStep              bool                  `json:"can_step"`
+	IsComplete           bool                  `json:"is_complete"`
+}
+
+// ImportOptions controls OTRS process import behavior.
+type ImportOptions struct {
+	Overwrite bool `json:"overwrite"`
+	DryRun    bool `json:"dry_run"`
+	UserID    int  `json:"user_id"`
+}
+
+// ImportResult reports the outcome of importing or validating an OTRS process YAML export.
+type ImportResult struct {
+	ProcessEntityID   string   `json:"process_entity_id"`
+	ProcessName       string   `json:"process_name"`
+	StateEntityID     string   `json:"state_entity_id"`
+	Created           bool     `json:"created"`
+	Updated           bool     `json:"updated"`
+	DryRun            bool     `json:"dry_run"`
+	Activities        int      `json:"activities"`
+	ActivityDialogs   int      `json:"activity_dialogs"`
+	Transitions       int      `json:"transitions"`
+	TransitionActions int      `json:"transition_actions"`
+	Warnings          []string `json:"warnings,omitempty"`
+}

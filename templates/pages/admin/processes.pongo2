@@ -1,0 +1,122 @@
+{% extends "layouts/base.pongo2" %}
+
+{% block title %}{{ t("admin.processes.title")|default:"Processes" }} - GoatFlow Admin{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 min-h-screen">
+    <!-- Page header -->
+    <header class="mb-8">
+        <div class="sm:flex sm:items-center sm:justify-between">
+            <div>
+                <h1 class="text-3xl font-bold gk-heading">
+                    <span class="gk-text-gradient">{{ t("admin.processes.title")|default:"Process Management" }}</span>
+                </h1>
+                <p class="mt-2 text-sm" style="color: var(--gk-text-muted);">{{ t("admin.processes.description")|default:"Manage OTRS-compatible workflow process definitions stored in pm_process." }}</p>
+            </div>
+            <div class="mt-4 sm:mt-0 sm:ml-16 sm:flex-none flex gap-3">
+                <a href="/admin" class="gk-btn-secondary">
+                    <i class="fa-solid fa-arrow-left mr-2" aria-hidden="true"></i>
+                    {{ t("common.back")|default:"Back" }}
+                </a>
+                <a href="/admin/processes/import" class="gk-btn-neon">
+                    <i class="fa-solid fa-file-import mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.import_button")|default:"Import OTRS YAML" }}
+                </a>
+            </div>
+        </div>
+    </header>
+
+    <!-- Processes Table -->
+    <div class="gk-card-glow rounded-lg overflow-hidden">
+        {% if Processes and Processes|length > 0 %}
+        <div class="overflow-x-auto">
+            <table class="gk-table">
+                <thead>
+                    <tr>
+                        <th scope="col">{{ t("admin.processes.col_name")|default:"Name" }}</th>
+                        <th scope="col">{{ t("admin.processes.col_entity_id")|default:"Entity ID" }}</th>
+                        <th scope="col">{{ t("admin.processes.col_state")|default:"State" }}</th>
+                        <th scope="col">{{ t("admin.processes.col_start_activity")|default:"Start Activity" }}</th>
+                        <th scope="col">{{ t("admin.processes.col_activities")|default:"Activities" }}</th>
+                        <th scope="col">{{ t("admin.processes.col_transitions")|default:"Transitions" }}</th>
+                        <th scope="col" class="text-right">{{ t("common.actions")|default:"Actions" }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for proc in Processes %}
+                    <tr data-process-id="{{ proc.EntityID }}">
+                        <td>
+                            <div class="font-medium" style="color: var(--gk-text-primary);">{{ proc.Name }}</div>
+                            {% if proc.Description %}
+                            <div class="text-xs mt-0.5" style="color: var(--gk-text-muted);">{{ proc.Description }}</div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <code class="text-xs px-2 py-0.5 rounded" style="background: var(--gk-bg-elevated); color: var(--gk-text-secondary);">{{ proc.EntityID }}</code>
+                        </td>
+                        <td>
+                            {% if proc.StateEntityID == "S1" %}
+                            <span class="gk-badge gk-badge-success">{{ t("admin.processes.state_active")|default:"Active" }}</span>
+                            {% elif proc.StateEntityID == "S3" %}
+                            <span class="gk-badge gk-badge-warning">{{ t("admin.processes.state_fadeaway")|default:"FadeAway" }}</span>
+                            {% else %}
+                            <span class="gk-badge gk-badge-muted">{{ t("admin.processes.state_inactive")|default:"Inactive" }}</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-sm" style="color: var(--gk-text-secondary);">
+                            <code>{{ proc.StartActivity|default:"-" }}</code>
+                        </td>
+                        <td class="text-sm" style="color: var(--gk-text-secondary);">{{ proc.ActivityCount }}</td>
+                        <td class="text-sm" style="color: var(--gk-text-secondary);">{{ proc.TransitionCount }}</td>
+                        <td class="text-right">
+                            <button type="button"
+                                    onclick="deleteProcess('{{ proc.EntityID }}', '{{ proc.Name }}')"
+                                    class="gk-btn-danger-outline text-xs py-1 px-2.5">
+                                <i class="fa-solid fa-trash mr-1" aria-hidden="true"></i>
+                                {{ t("common.delete")|default:"Delete" }}
+                            </button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="p-12 text-center">
+            <i class="fa-solid fa-diagram-project text-4xl mb-4" style="color: var(--gk-text-muted);" aria-hidden="true"></i>
+            <h3 class="text-lg font-medium mb-2" style="color: var(--gk-text-primary);">{{ t("admin.processes.empty_title")|default:"No processes imported yet" }}</h3>
+            <p class="text-sm mb-6" style="color: var(--gk-text-muted);">{{ t("admin.processes.empty_description")|default:"Import an OTRS process YAML export to start running structured ticket workflows." }}</p>
+            <a href="/admin/processes/import" class="gk-btn-neon">
+                <i class="fa-solid fa-file-import mr-2" aria-hidden="true"></i>
+                {{ t("admin.processes.import_button")|default:"Import OTRS YAML" }}
+            </a>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<script>
+function deleteProcess(entityId, name) {
+    const confirmMsg = '{{ t("admin.processes.confirm_delete")|default:"Delete this process definition?" }}' + '\n\n' + name + ' (' + entityId + ')';
+    if (!confirm(confirmMsg)) {
+        return;
+    }
+
+    fetch(`/admin/api/processes/${encodeURIComponent(entityId)}`, {
+        method: 'DELETE',
+        headers: { 'Accept': 'application/json' }
+    })
+    .then(resp => resp.json())
+    .then(data => {
+        if (data && data.success) {
+            window.location.reload();
+        } else {
+            alert((data && data.error) || '{{ t("admin.processes.delete_failed")|default:"Failed to delete process." }}');
+        }
+    })
+    .catch(() => {
+        alert('{{ t("admin.processes.delete_failed")|default:"Failed to delete process." }}');
+    });
+}
+</script>
+{% endblock %}
