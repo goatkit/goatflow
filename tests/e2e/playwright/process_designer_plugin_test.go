@@ -172,3 +172,215 @@ func TestProcessDesignerPluginPlaywright(t *testing.T) {
 	assert.Contains(t, inspText, "Review")
 	assert.Contains(t, inspText, "30 min")
 }
+
+func TestProcessDesignerVisualCanvasPlaywright(t *testing.T) {
+	browser := helpers.NewBrowserHelper(t)
+	require.NoError(t, browser.Setup())
+	defer browser.TearDown()
+
+	auth := helpers.NewAuthHelper(browser)
+	require.NoError(t, auth.LoginAsAdmin())
+
+	sfx := fmt.Sprintf("pdv%d", time.Now().UnixNano()%100000000)
+	act1ID := "Activity-Vis-Start-" + sfx
+	act2ID := "Activity-Vis-Triage-" + sfx
+	act3ID := "Activity-Vis-Done-" + sfx
+	tr1ID := "Transition-Vis-1-" + sfx
+	tr2ID := "Transition-Vis-2-" + sfx
+	procID := "Process-Vis-" + sfx
+
+	defer func() {
+		_, _ = browser.Page.Evaluate(fmt.Sprintf(`async () => {
+			await fetch('/api/plugins/process-designer/processes/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+			await fetch('/api/plugins/process-designer/activities/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+			await fetch('/api/plugins/process-designer/activities/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+			await fetch('/api/plugins/process-designer/activities/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+			await fetch('/api/plugins/process-designer/transitions/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+			await fetch('/api/plugins/process-designer/transitions/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+		}`, procID, act1ID, act2ID, act3ID, tr1ID, tr2ID))
+	}()
+
+	// Navigate first so same-origin session cookies apply to seeded API calls.
+	tracker := attachNavTracker(browser.Page)
+	tracker.start()
+	resp, err := browser.Page.Goto(browser.Config.BaseURL+"/admin/process-designer", playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	jsErrs, http5xx := tracker.stop()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.Status())
+	assert.Empty(t, jsErrs)
+	assert.Empty(t, http5xx)
+	require.NoError(t, browser.Page.Locator(`[data-testid="process-designer-root"]`).WaitFor())
+
+	// Seed 3 activities, 2 transitions, and initial 2-node process.
+	seedRes, err := browser.Page.Evaluate(fmt.Sprintf(`async () => {
+		const post = async (u, body) => {
+			const r = await fetch(u, {
+				method: 'POST',
+				headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+				credentials: 'same-origin',
+				body: JSON.stringify(body)
+			});
+			const d = await r.json();
+			if (!r.ok || !d.success) throw new Error(u + ': ' + JSON.stringify(d));
+			return d;
+		};
+		await post('/api/plugins/process-designer/activities', {entity_id: '%s', name: 'Start %s'});
+		await post('/api/plugins/process-designer/activities', {entity_id: '%s', name: 'Triage %s'});
+		await post('/api/plugins/process-designer/activities', {entity_id: '%s', name: 'Done %s'});
+		await post('/api/plugins/process-designer/transitions', {entity_id: '%s', name: 'To Triage'});
+		await post('/api/plugins/process-designer/transitions', {entity_id: '%s', name: 'To Done'});
+		await post('/api/plugins/process-designer/processes', {
+			entity_id: '%s',
+			name: 'Visual Flow %s',
+			state_entity_id: 'S1',
+			start_activity: '%s',
+			paths: [{from_activity: '%s', transition_entity_id: '%s', to_activity: '%s'}],
+			layout: {
+				'%s': {Left: 80, Top: 100},
+				'%s': {Left: 380, Top: 100}
+			}
+		});
+		return true;
+	}`, act1ID, sfx, act2ID, sfx, act3ID, sfx, tr1ID, tr2ID, procID, sfx, act1ID, act1ID, tr1ID, act2ID, act1ID, act2ID))
+	require.NoError(t, err)
+	require.Equal(t, true, seedRes)
+
+	// Reload onto the Visual Designer tab with the seeded process selected.
+	tracker.start()
+	resp, err = browser.Page.Goto(fmt.Sprintf("%s/admin/process-designer?tab=diagram&process=%s", browser.Config.BaseURL, procID), playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	jsErrs, http5xx = tracker.stop()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.Status())
+	assert.Empty(t, jsErrs)
+	assert.Empty(t, http5xx)
+
+	node1 := browser.Page.Locator(fmt.Sprintf(`[data-testid="diagram-node-%s"]`, act1ID))
+	node2 := browser.Page.Locator(fmt.Sprintf(`[data-testid="diagram-node-%s"]`, act2ID))
+	node3 := browser.Page.Locator(fmt.Sprintf(`[data-testid="diagram-node-%s"]`, act3ID))
+	svg := browser.Page.Locator(`[data-testid="process-diagram-svg"]`)
+	require.NoError(t, node1.WaitFor())
+	require.NoError(t, node2.WaitFor())
+
+	// 1. Drag Start node down and right with the mouse, verify dirty badge + undo/redo.
+	n1Rect := node1.Locator("rect.pd-node-card")
+	origX, err := n1Rect.GetAttribute("x")
+	require.NoError(t, err)
+	origY, err := n1Rect.GetAttribute("y")
+	require.NoError(t, err)
+
+	box1, err := node1.BoundingBox()
+	require.NoError(t, err)
+	require.NotNil(t, box1)
+	require.NoError(t, browser.Page.Mouse().Move(box1.X+box1.Width/2, box1.Y+box1.Height/2))
+	require.NoError(t, browser.Page.Mouse().Down())
+	require.NoError(t, browser.Page.Mouse().Move(box1.X+box1.Width/2+80, box1.Y+box1.Height/2+120, playwright.MouseMoveOptions{Steps: playwright.Int(6)}))
+	require.NoError(t, browser.Page.Mouse().Up())
+
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-dirty-badge"]`).WaitFor())
+	movedX, err := n1Rect.GetAttribute("x")
+	require.NoError(t, err)
+	movedY, err := n1Rect.GetAttribute("y")
+	require.NoError(t, err)
+	assert.NotEqual(t, origY, movedY, "dragging node should change SVG y coordinate")
+
+	// Undo restores original coordinate; Redo reapplies dragged coordinate.
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-undo-btn"]`).Click())
+	undoneY, err := n1Rect.GetAttribute("y")
+	require.NoError(t, err)
+	assert.Equal(t, origY, undoneY)
+
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-redo-btn"]`).Click())
+	redoneX, err := n1Rect.GetAttribute("x")
+	require.NoError(t, err)
+	redoneY, err := n1Rect.GetAttribute("y")
+	require.NoError(t, err)
+	assert.Equal(t, movedX, redoneX)
+	assert.Equal(t, movedY, redoneY)
+	_ = origX
+
+	// 2. Drag Done activity from the Activity Palette onto the SVG canvas.
+	paletteCard := browser.Page.Locator(fmt.Sprintf(`[data-testid="palette-activity-%s"]`, act3ID))
+	require.NoError(t, paletteCard.WaitFor())
+	svgBox, err := svg.BoundingBox()
+	require.NoError(t, err)
+	require.NotNil(t, svgBox)
+	require.NoError(t, paletteCard.DragTo(svg, playwright.LocatorDragToOptions{
+		TargetPosition: &playwright.Position{
+			X: svgBox.Width * 0.78,
+			Y: svgBox.Height * 0.45,
+		},
+	}))
+	require.NoError(t, node3.WaitFor())
+
+	// 3. Drag from Triage's connect handle to Done node to wire transition.
+	handle2 := browser.Page.Locator(fmt.Sprintf(`[data-testid="diagram-connect-handle-%s"]`, act2ID))
+	hBox, err := handle2.BoundingBox()
+	require.NoError(t, err)
+	box3, err := node3.BoundingBox()
+	require.NoError(t, err)
+	require.NoError(t, browser.Page.Mouse().Move(hBox.X+hBox.Width/2, hBox.Y+hBox.Height/2))
+	require.NoError(t, browser.Page.Mouse().Down())
+	require.NoError(t, browser.Page.Mouse().Move(box3.X+box3.Width/2, box3.Y+box3.Height/2, playwright.MouseMoveOptions{Steps: playwright.Int(8)}))
+	require.NoError(t, browser.Page.Mouse().Up())
+
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-connect-panel"]`).WaitFor())
+	_, err = browser.Page.Locator(`[data-testid="diagram-connect-transition"]`).SelectOption(playwright.SelectOptionValues{Values: &[]string{tr2ID}})
+	require.NoError(t, err)
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-connect-confirm"]`).Click())
+
+	edge2 := browser.Page.Locator(fmt.Sprintf(`[data-testid="diagram-edge-%s"]`, tr2ID))
+	require.NoError(t, edge2.WaitFor())
+
+	// 4. Save canvas, reload page, and confirm dragged position + 3 nodes + 2 edges persist.
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-save-btn"]`).Click())
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-dirty-badge"]`).WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateHidden,
+	}))
+
+	tracker.start()
+	resp, err = browser.Page.Goto(fmt.Sprintf("%s/admin/process-designer?tab=diagram&process=%s", browser.Config.BaseURL, procID), playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	jsErrs, http5xx = tracker.stop()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.Status())
+	assert.Empty(t, jsErrs)
+	assert.Empty(t, http5xx)
+
+	require.NoError(t, node1.WaitFor())
+	require.NoError(t, node3.WaitFor())
+	require.NoError(t, edge2.WaitFor())
+	persistedX, err := node1.Locator("rect.pd-node-card").GetAttribute("x")
+	require.NoError(t, err)
+	persistedY, err := node1.Locator("rect.pd-node-card").GetAttribute("y")
+	require.NoError(t, err)
+	assert.Equal(t, redoneX, persistedX)
+	assert.Equal(t, redoneY, persistedY)
+
+	// 5. Remove the edge via inspector and save again.
+	require.NoError(t, edge2.Click())
+	require.NoError(t, browser.Page.Locator(`[data-testid="inspector-remove-edge-btn"]`).Click())
+	require.NoError(t, edge2.WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateDetached,
+	}))
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-save-btn"]`).Click())
+	require.NoError(t, browser.Page.Locator(`[data-testid="diagram-dirty-badge"]`).WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateHidden,
+	}))
+
+	_, err = browser.Page.Goto(fmt.Sprintf("%s/admin/process-designer?tab=diagram&process=%s", browser.Config.BaseURL, procID), playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	require.NoError(t, err)
+	require.NoError(t, node1.WaitFor())
+	cnt, err := browser.Page.Locator(fmt.Sprintf(`[data-testid="diagram-edge-%s"]`, tr2ID)).Count()
+	require.NoError(t, err)
+	assert.Equal(t, 0, cnt, "removed edge should stay deleted after saving canvas")
+}

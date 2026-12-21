@@ -19,7 +19,7 @@ import (
 	"unsafe"
 )
 
-const pluginVersion = "1.0.0"
+const pluginVersion = "1.1.0"
 
 var validEntityIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -43,7 +43,7 @@ var idSeq int64
 var manifestJSON = `{
   "name": "process-designer",
   "version": "` + pluginVersion + `",
-  "description": "Process designer forms with server-side validation and read-only SVG workflow diagrams for OTRS pm_* definitions",
+  "description": "Visual drag-and-drop process designer, workflow forms with validation, and SVG diagrams for OTRS pm_* definitions",
   "author": "GoatFlow Team",
   "license": "Apache-2.0",
   "homepage": "https://goatflow.io",
@@ -64,6 +64,7 @@ var manifestJSON = `{
     {"method": "GET", "path": "/api/plugins/process-designer/processes", "handler": "api_list_processes", "middleware": ["auth", "admin"], "description": "List workflow processes"},
     {"method": "GET", "path": "/api/plugins/process-designer/processes/:entity_id", "handler": "api_get_process", "middleware": ["auth", "admin"], "description": "Get process definition"},
     {"method": "POST", "path": "/api/plugins/process-designer/processes", "handler": "api_save_process", "middleware": ["auth", "admin"], "description": "Create or update a workflow process"},
+    {"method": "POST", "path": "/api/plugins/process-designer/processes/:entity_id/canvas", "handler": "api_save_canvas", "middleware": ["auth", "admin"], "description": "Save visual canvas layout, start activity, and transition paths"},
     {"method": "DELETE", "path": "/api/plugins/process-designer/processes/:entity_id", "handler": "api_delete_process", "middleware": ["auth", "admin"], "description": "Delete a workflow process"},
     {"method": "GET", "path": "/api/plugins/process-designer/processes/:entity_id/diagram", "handler": "api_process_diagram", "middleware": ["auth", "admin"], "description": "Compute read-only process diagram graph"},
     {"method": "POST", "path": "/api/plugins/process-designer/activities", "handler": "api_save_activity", "middleware": ["auth", "admin"], "description": "Create or update a workflow activity"},
@@ -150,6 +151,8 @@ func gk_call(fnPtr, fnLen, argsPtr, argsLen uint32) uint64 {
 		result = handleGetProcess(args)
 	case "api_save_process":
 		result = handleSaveProcess(args)
+	case "api_save_canvas":
+		result = handleSaveCanvas(args)
 	case "api_delete_process":
 		result = handleDeleteProcess(args)
 	case "api_process_diagram":
@@ -1318,6 +1321,163 @@ func handleGetProcess(args map[string]any) string {
 	return errJSON(404, "Process not found")
 }
 
+func parseCoordInt(v any) (int, bool) {
+	if v == nil {
+		return 0, false
+	}
+	switch t := v.(type) {
+	case float64:
+		if t >= 0 {
+			return int(t + 0.5), true
+		}
+		return int(t - 0.5), true
+	case int:
+		return t, true
+	case int64:
+		return int(t), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(t))
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func validateAndBuildPaths(rawPaths []any, fieldErrs map[string]string) (map[string]any, map[string]bool, string) {
+	pathMap := map[string]any{}
+	seenEdges := map[string]bool{}
+	involvedActs := map[string]bool{}
+
+	for i, rp := range rawPaths {
+		pm := asMap(rp)
+		fromAct := strings.TrimSpace(asString(pm["from_activity"]))
+		trID := strings.TrimSpace(asString(pm["transition_entity_id"]))
+		toAct := strings.TrimSpace(asString(pm["to_activity"]))
+		actions := orderedIDList(pm["transition_actions"])
+
+		prefix := fmt.Sprintf("paths[%d]", i)
+		if fromAct == "" {
+			fieldErrs[prefix+".from_activity"] = "Source activity is required"
+		} else if exists, qErr := entityExists("pm_activity", fromAct); qErr != nil {
+			return nil, nil, qErr.Error()
+		} else if !exists {
+			fieldErrs[prefix+".from_activity"] = fmt.Sprintf("Activity %q does not exist", fromAct)
+		}
+		if trID == "" {
+			fieldErrs[prefix+".transition_entity_id"] = "Transition is required"
+		} else if exists, qErr := entityExists("pm_transition", trID); qErr != nil {
+			return nil, nil, qErr.Error()
+		} else if !exists {
+			fieldErrs[prefix+".transition_entity_id"] = fmt.Sprintf("Transition %q does not exist", trID)
+		}
+		if toAct == "" {
+			fieldErrs[prefix+".to_activity"] = "Target activity is required"
+		} else if exists, qErr := entityExists("pm_activity", toAct); qErr != nil {
+			return nil, nil, qErr.Error()
+		} else if !exists {
+			fieldErrs[prefix+".to_activity"] = fmt.Sprintf("Activity %q does not exist", toAct)
+		}
+		for _, aid := range actions {
+			if exists, qErr := entityExists("pm_transition_action", aid); qErr != nil {
+				return nil, nil, qErr.Error()
+			} else if !exists {
+				fieldErrs[prefix+".transition_actions"] = fmt.Sprintf("Transition action %q does not exist", aid)
+				break
+			}
+		}
+		edgeKey := fromAct + "->" + trID
+		if fromAct != "" && trID != "" {
+			if seenEdges[edgeKey] {
+				fieldErrs[prefix+".transition_entity_id"] = fmt.Sprintf("Duplicate transition %q on activity %q", trID, fromAct)
+			}
+			seenEdges[edgeKey] = true
+		}
+
+		if len(fieldErrs) == 0 {
+			involvedActs[fromAct] = true
+			involvedActs[toAct] = true
+			stepMap := asMap(pathMap[fromAct])
+			step := map[string]any{"ActivityEntityID": toAct}
+			if len(actions) > 0 {
+				step["TransitionAction"] = actions
+			}
+			stepMap[trID] = step
+			pathMap[fromAct] = stepMap
+		}
+	}
+	return pathMap, involvedActs, ""
+}
+
+func parseAndValidateLayout(rawLayout any, fieldErrs map[string]string) (map[string]any, bool, string) {
+	if rawLayout == nil {
+		return nil, false, ""
+	}
+	inMap, ok := rawLayout.(map[string]any)
+	if !ok {
+		fieldErrs["layout"] = "Layout must be an object keyed by activity entity ID"
+		return nil, true, ""
+	}
+	keys := make([]string, 0, len(inMap))
+	for k := range inMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make(map[string]any, len(keys))
+	for _, rawKey := range keys {
+		aid := strings.TrimSpace(rawKey)
+		if aid == "" {
+			fieldErrs["layout"] = "Layout activity entity ID cannot be empty"
+			continue
+		}
+		exists, qErr := entityExists("pm_activity", aid)
+		if qErr != nil {
+			return nil, true, qErr.Error()
+		}
+		if !exists {
+			fieldErrs["layout."+aid] = fmt.Sprintf("Layout activity %q does not exist", aid)
+			continue
+		}
+		pos := asMap(inMap[rawKey])
+		rawX, okX := lookupCI(pos, "Left", "x")
+		rawY, okY := lookupCI(pos, "Top", "y")
+		lx, parsedX := parseCoordInt(rawX)
+		ly, parsedY := parseCoordInt(rawY)
+		if !okX || !parsedX || !okY || !parsedY {
+			fieldErrs["layout."+aid] = fmt.Sprintf("Layout coordinates for %q must include numeric Left and Top values", aid)
+			continue
+		}
+		if lx < 0 || lx > 20000 || ly < 0 || ly > 20000 {
+			fieldErrs["layout."+aid] = fmt.Sprintf("Layout coordinates for %q must be between 0 and 20000", aid)
+			continue
+		}
+		out[aid] = map[string]any{
+			"Left": lx,
+			"Top":  ly,
+		}
+	}
+	return out, true, ""
+}
+
+func seedMissingLayout(layoutMap map[string]any, involvedActs map[string]bool) {
+	orderedActs := make([]string, 0, len(involvedActs))
+	for aid := range involvedActs {
+		orderedActs = append(orderedActs, aid)
+	}
+	sort.Strings(orderedActs)
+	for i, aid := range orderedActs {
+		if _, has := layoutMap[aid]; !has {
+			layoutMap[aid] = map[string]any{
+				"Left": 120 + i*260,
+				"Top":  140,
+			}
+		}
+	}
+}
+
 func handleSaveProcess(args map[string]any) string {
 	uid, ok := requireAdmin(args)
 	if !ok {
@@ -1365,71 +1525,18 @@ func handleSaveProcess(args map[string]any) string {
 		}
 	}
 
-	// Validate and construct Path map.
-	pathMap := map[string]any{}
-	seenEdges := map[string]bool{}
 	rawPaths, _ := args["paths"].([]any)
-	involvedActs := map[string]bool{}
+	pathMap, involvedActs, pErr := validateAndBuildPaths(rawPaths, fieldErrs)
+	if pErr != "" {
+		return errJSON(500, pErr)
+	}
 	if startAct != "" {
 		involvedActs[startAct] = true
 	}
 
-	for i, rp := range rawPaths {
-		pm := asMap(rp)
-		fromAct := strings.TrimSpace(asString(pm["from_activity"]))
-		trID := strings.TrimSpace(asString(pm["transition_entity_id"]))
-		toAct := strings.TrimSpace(asString(pm["to_activity"]))
-		actions := orderedIDList(pm["transition_actions"])
-
-		prefix := fmt.Sprintf("paths[%d]", i)
-		if fromAct == "" {
-			fieldErrs[prefix+".from_activity"] = "Source activity is required"
-		} else if exists, qErr := entityExists("pm_activity", fromAct); qErr != nil {
-			return errJSON(500, qErr.Error())
-		} else if !exists {
-			fieldErrs[prefix+".from_activity"] = fmt.Sprintf("Activity %q does not exist", fromAct)
-		}
-		if trID == "" {
-			fieldErrs[prefix+".transition_entity_id"] = "Transition is required"
-		} else if exists, qErr := entityExists("pm_transition", trID); qErr != nil {
-			return errJSON(500, qErr.Error())
-		} else if !exists {
-			fieldErrs[prefix+".transition_entity_id"] = fmt.Sprintf("Transition %q does not exist", trID)
-		}
-		if toAct == "" {
-			fieldErrs[prefix+".to_activity"] = "Target activity is required"
-		} else if exists, qErr := entityExists("pm_activity", toAct); qErr != nil {
-			return errJSON(500, qErr.Error())
-		} else if !exists {
-			fieldErrs[prefix+".to_activity"] = fmt.Sprintf("Activity %q does not exist", toAct)
-		}
-		for _, aid := range actions {
-			if exists, qErr := entityExists("pm_transition_action", aid); qErr != nil {
-				return errJSON(500, qErr.Error())
-			} else if !exists {
-				fieldErrs[prefix+".transition_actions"] = fmt.Sprintf("Transition action %q does not exist", aid)
-				break
-			}
-		}
-		edgeKey := fromAct + "->" + trID
-		if fromAct != "" && trID != "" {
-			if seenEdges[edgeKey] {
-				fieldErrs[prefix+".transition_entity_id"] = fmt.Sprintf("Duplicate transition %q on activity %q", trID, fromAct)
-			}
-			seenEdges[edgeKey] = true
-		}
-
-		if len(fieldErrs) == 0 {
-			involvedActs[fromAct] = true
-			involvedActs[toAct] = true
-			stepMap := asMap(pathMap[fromAct])
-			step := map[string]any{"ActivityEntityID": toAct}
-			if len(actions) > 0 {
-				step["TransitionAction"] = actions
-			}
-			stepMap[trID] = step
-			pathMap[fromAct] = stepMap
-		}
+	providedLayout, hasProvidedLayout, lErr := parseAndValidateLayout(args["layout"], fieldErrs)
+	if lErr != "" {
+		return errJSON(500, "Failed to validate layout: "+lErr)
 	}
 
 	if len(fieldErrs) > 0 {
@@ -1445,7 +1552,7 @@ func handleSaveProcess(args map[string]any) string {
 		cfg["StartActivityDialog"] = startDlg
 	}
 
-	// Preserve existing layout coordinates when present.
+	// Preserve existing layout coordinates when present, then merge any supplied layout.
 	rows, err := dbQuery(`SELECT id, layout FROM pm_process WHERE entity_id = ?`, entityID)
 	if err != nil {
 		return errJSON(500, "Failed to check existing process: "+err.Error())
@@ -1454,20 +1561,12 @@ func handleSaveProcess(args map[string]any) string {
 	if len(rows) > 0 {
 		layoutMap = decodeConfigMap(asString(rows[0]["layout"]))
 	}
-	// Seed default coordinates for activities missing layout entries.
-	orderedActs := make([]string, 0, len(involvedActs))
-	for aid := range involvedActs {
-		orderedActs = append(orderedActs, aid)
-	}
-	sort.Strings(orderedActs)
-	for i, aid := range orderedActs {
-		if _, has := layoutMap[aid]; !has {
-			layoutMap[aid] = map[string]any{
-				"Left": 120 + i*260,
-				"Top":  140,
-			}
+	if hasProvidedLayout {
+		for k, v := range providedLayout {
+			layoutMap[k] = v
 		}
 	}
+	seedMissingLayout(layoutMap, involvedActs)
 
 	cfgBytes := bytesArg(encodeCanonicalYAML(cfg))
 	layoutBytes := bytesArg(encodeCanonicalYAML(layoutMap))
@@ -1492,6 +1591,136 @@ func handleSaveProcess(args map[string]any) string {
 		return errJSON(500, "Failed to update entity sync: "+sErr.Error())
 	}
 	return jsonString(map[string]any{"success": true, "entity_id": entityID})
+}
+
+func handleSaveCanvas(args map[string]any) string {
+	uid, ok := requireAdmin(args)
+	if !ok {
+		return errJSON(403, "Admin access required")
+	}
+
+	entityID := strings.TrimSpace(asString(args["entity_id"]))
+	if entityID == "" {
+		return errJSON(400, "entity_id is required")
+	}
+
+	rows, err := dbQuery(`SELECT id, layout, config FROM pm_process WHERE entity_id = ?`, entityID)
+	if err != nil {
+		return errJSON(500, "Failed to load process: "+err.Error())
+	}
+	if len(rows) == 0 {
+		return errJSON(404, "Process not found")
+	}
+
+	existingCfg := decodeConfigMap(asString(rows[0]["config"]))
+	existingLayout := decodeConfigMap(asString(rows[0]["layout"]))
+	fieldErrs := map[string]string{}
+
+	startAct := strings.TrimSpace(asString(existingCfg["StartActivity"]))
+	if _, hasStart := args["start_activity"]; hasStart {
+		startAct = strings.TrimSpace(asString(args["start_activity"]))
+	}
+	if startAct == "" {
+		fieldErrs["start_activity"] = "Start Activity is required"
+	} else {
+		exists, qErr := entityExists("pm_activity", startAct)
+		if qErr != nil {
+			return errJSON(500, "Failed to validate start activity: "+qErr.Error())
+		}
+		if !exists {
+			fieldErrs["start_activity"] = fmt.Sprintf("Start Activity %q does not exist", startAct)
+		}
+	}
+
+	startDlg := strings.TrimSpace(asString(existingCfg["StartActivityDialog"]))
+	if _, hasDlg := args["start_activity_dialog"]; hasDlg {
+		startDlg = strings.TrimSpace(asString(args["start_activity_dialog"]))
+	}
+	if startDlg != "" {
+		exists, qErr := entityExists("pm_activity_dialog", startDlg)
+		if qErr != nil {
+			return errJSON(500, "Failed to validate start dialog: "+qErr.Error())
+		}
+		if !exists {
+			fieldErrs["start_activity_dialog"] = fmt.Sprintf("Start Activity Dialog %q does not exist", startDlg)
+		}
+	}
+
+	desc := strings.TrimSpace(asString(existingCfg["Description"]))
+	if _, hasDesc := args["description"]; hasDesc {
+		desc = strings.TrimSpace(asString(args["description"]))
+	}
+
+	var pathMap map[string]any
+	involvedActs := map[string]bool{}
+	if _, hasPaths := args["paths"]; hasPaths {
+		rawPaths, okPaths := args["paths"].([]any)
+		if !okPaths && args["paths"] != nil {
+			fieldErrs["paths"] = "paths must be an array"
+		} else {
+			var pErr string
+			pathMap, involvedActs, pErr = validateAndBuildPaths(rawPaths, fieldErrs)
+			if pErr != "" {
+				return errJSON(500, pErr)
+			}
+		}
+	} else {
+		pathMap = asMap(existingCfg["Path"])
+		for _, p := range extractPathItems(pathMap) {
+			if p.FromActivity != "" {
+				involvedActs[p.FromActivity] = true
+			}
+			if p.ToActivity != "" {
+				involvedActs[p.ToActivity] = true
+			}
+		}
+	}
+	if startAct != "" {
+		involvedActs[startAct] = true
+	}
+
+	parsedLayout, hasLayout, lErr := parseAndValidateLayout(args["layout"], fieldErrs)
+	if lErr != "" {
+		return errJSON(500, "Failed to validate layout: "+lErr)
+	}
+
+	if len(fieldErrs) > 0 {
+		return validationErrJSON("Canvas validation failed", fieldErrs)
+	}
+
+	layoutMap := existingLayout
+	if hasLayout {
+		layoutMap = parsedLayout
+	}
+	seedMissingLayout(layoutMap, involvedActs)
+
+	cfg := map[string]any{
+		"Description":   desc,
+		"StartActivity": startAct,
+		"Path":          pathMap,
+	}
+	if startDlg != "" {
+		cfg["StartActivityDialog"] = startDlg
+	}
+
+	cfgBytes := bytesArg(encodeCanonicalYAML(cfg))
+	layoutBytes := bytesArg(encodeCanonicalYAML(layoutMap))
+	nowStr := hostNow().UTC().Format("2006-01-02 15:04:05")
+	procDBID := asInt64(rows[0]["id"])
+	if _, err := dbExec(
+		`UPDATE pm_process SET layout = ?, config = ?, change_time = ?, change_by = ? WHERE id = ?`,
+		layoutBytes, cfgBytes, nowStr, uid, procDBID,
+	); err != nil {
+		return errJSON(500, "Failed to save canvas: "+err.Error())
+	}
+	if sErr := upsertEntitySync("Process", entityID, nowStr); sErr != nil {
+		return errJSON(500, "Failed to update entity sync: "+sErr.Error())
+	}
+	return handleProcessDiagram(map[string]any{
+		"entity_id": entityID,
+		"_user_id":  uid,
+		"_is_admin": true,
+	})
 }
 
 func handleDeleteProcess(args map[string]any) string {
@@ -2111,6 +2340,11 @@ func handleProcessDiagram(args map[string]any) string {
 			adj[e.FromActivity] = append(adj[e.FromActivity], e.ToActivity)
 		}
 	}
+	for aid := range layoutMap {
+		if actByID[aid] != nil {
+			involvedSet[aid] = true
+		}
+	}
 
 	// BFS topological layering from StartActivity.
 	layer := map[string]int{}
@@ -2161,25 +2395,32 @@ func handleProcessDiagram(args map[string]any) string {
 	const nodeW = 220
 	const nodeH = 88
 
-	// Compute coordinates from stored layout when distinct and non-overlapping, otherwise layered grid.
-	rowInLayer := map[int]int{}
-	useStoredLayout := len(layoutMap) >= len(actIDs) && len(actIDs) > 0
-	if useStoredLayout {
-		seenCoord := map[string]bool{}
-		for _, aid := range actIDs {
-			pos := asMap(layoutMap[aid])
-			lx, ly := asInt(pos["Left"]), asInt(pos["Top"])
-			if lx == 0 && ly == 0 {
-				useStoredLayout = false
-				break
-			}
-			key := fmt.Sprintf("%d:%d", lx, ly)
-			if seenCoord[key] {
-				useStoredLayout = false
-				break
-			}
-			seenCoord[key] = true
+	type rawPos struct {
+		x int
+		y int
+	}
+
+	// Resolve stored layout coordinates per node unless uninitialized/all-collapsed.
+	storedPositions := make(map[string]rawPos, len(actIDs))
+	distinctStored := map[string]bool{}
+	for _, aid := range actIDs {
+		rawEntry, hasEntry := layoutMap[aid]
+		if !hasEntry {
+			continue
 		}
+		pos := asMap(rawEntry)
+		vx, okX := lookupCI(pos, "Left", "x")
+		vy, okY := lookupCI(pos, "Top", "y")
+		lx, parsedX := parseCoordInt(vx)
+		ly, parsedY := parseCoordInt(vy)
+		if !okX || !parsedX || !okY || !parsedY || lx < 0 || ly < 0 || (lx == 0 && ly == 0) {
+			continue
+		}
+		storedPositions[aid] = rawPos{x: lx, y: ly}
+		distinctStored[fmt.Sprintf("%d:%d", lx, ly)] = true
+	}
+	if len(storedPositions) > 1 && len(distinctStored) <= 1 {
+		storedPositions = map[string]rawPos{}
 	}
 
 	nodes := make([]map[string]any, 0, len(actIDs))
@@ -2187,17 +2428,12 @@ func handleProcessDiagram(args map[string]any) string {
 	minX, minY := 1000000, 1000000
 	hasTerminal := false
 
-	type rawPos struct {
-		x int
-		y int
-	}
+	rowInLayer := map[int]int{}
 	rawPositions := make(map[string]rawPos, len(actIDs))
 	for _, aid := range actIDs {
 		var x, y int
-		if useStoredLayout {
-			pos := asMap(layoutMap[aid])
-			x = asInt(pos["Left"])
-			y = asInt(pos["Top"])
+		if sp, ok := storedPositions[aid]; ok {
+			x, y = sp.x, sp.y
 		} else {
 			l := layer[aid]
 			row := rowInLayer[l]
@@ -2215,24 +2451,24 @@ func handleProcessDiagram(args map[string]any) string {
 	}
 	offsetX, offsetY := 0, 0
 	if len(actIDs) > 0 {
-		if minX < 30 {
-			offsetX = 40 - minX
+		if minX < 0 {
+			offsetX = 20 - minX
 		}
-		if minY < 30 {
-			offsetY = 40 - minY
+		if minY < 0 {
+			offsetY = 20 - minY
 		}
 	}
 
-	maxX, maxY := 600, 320
+	maxX, maxY := 900, 520
 	for _, aid := range actIDs {
 		p := rawPositions[aid]
 		x := p.x + offsetX
 		y := p.y + offsetY
-		if x+nodeW+60 > maxX {
-			maxX = x + nodeW + 60
+		if x+nodeW+140 > maxX {
+			maxX = x + nodeW + 140
 		}
-		if y+nodeH+60 > maxY {
-			maxY = y + nodeH + 60
+		if y+nodeH+140 > maxY {
+			maxY = y + nodeH + 140
 		}
 
 		act := actByID[aid]
@@ -2351,9 +2587,12 @@ func handlePageDesigner(args map[string]any) string {
 	}
 
 	requestedProc := strings.TrimSpace(asString(args["process"]))
+	requestedTab := strings.TrimSpace(asString(args["tab"]))
 	var b strings.Builder
 	b.WriteString(`<div class="container mx-auto px-4 py-8 min-h-screen" data-testid="process-designer-root" data-initial-process="`)
 	b.WriteString(html.EscapeString(requestedProc))
+	b.WriteString(`" data-initial-tab="`)
+	b.WriteString(html.EscapeString(requestedTab))
 	b.WriteString(`">
   <header class="mb-6">
     <div class="sm:flex sm:items-center sm:justify-between gap-4">
@@ -2382,7 +2621,7 @@ func handlePageDesigner(args map[string]any) string {
   <!-- Navigation Tabs -->
   <nav class="flex flex-wrap gap-2 mb-6 border-b pb-3" style="border-color: var(--gk-border-subtle);" aria-label="Process Designer Sections">
     <button type="button" data-tab="processes" data-testid="designer-tab-processes" class="pd-tab-btn gk-btn-neon text-sm">Processes</button>
-    <button type="button" data-tab="diagram" data-testid="designer-tab-diagram" class="pd-tab-btn gk-btn-secondary text-sm">Diagram (Read-Only)</button>
+    <button type="button" data-tab="diagram" data-testid="designer-tab-diagram" class="pd-tab-btn gk-btn-secondary text-sm">Visual Designer</button>
     <button type="button" data-tab="activities" data-testid="designer-tab-activities" class="pd-tab-btn gk-btn-secondary text-sm">Activities</button>
     <button type="button" data-tab="dialogs" data-testid="designer-tab-dialogs" class="pd-tab-btn gk-btn-secondary text-sm">Activity Dialogs</button>
     <button type="button" data-tab="transitions" data-testid="designer-tab-transitions" class="pd-tab-btn gk-btn-secondary text-sm">Transitions</button>
@@ -2462,29 +2701,56 @@ func handlePageDesigner(args map[string]any) string {
     </div>
   </section>
 
-  <!-- Tab: Read-Only Diagram -->
+  <!-- Tab: Visual Diagram Designer -->
   <section id="tab-diagram" class="pd-tab-panel hidden space-y-4">
     <div class="gk-card-glow p-4 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-2.5">
         <label for="pdDiagramProcessSelect" class="form-label mb-0">Process:</label>
-        <select id="pdDiagramProcessSelect" data-testid="diagram-process-select" class="gk-select-neon text-sm w-64" onchange="pdLoadDiagram(this.value)"></select>
-        <span class="gk-badge-accent text-xs px-2.5 py-1 rounded" data-testid="diagram-readonly-badge">Read-Only Diagram</span>
+        <select id="pdDiagramProcessSelect" data-testid="diagram-process-select" class="gk-select-neon text-sm w-60" onchange="pdHandleDiagramProcessSelect(this.value)"></select>
+        <span class="gk-badge-accent text-xs px-2.5 py-1 rounded" data-testid="diagram-mode-badge">Visual Canvas</span>
+        <span id="pdDirtyBadge" data-testid="diagram-dirty-badge" class="hidden text-xs px-2.5 py-1 rounded font-medium" style="background: rgba(245, 158, 11, 0.16); border: 1px solid #f59e0b; color: var(--gk-text-primary);">Unsaved changes</span>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" id="pdUndoBtn" onclick="pdUndoCanvas()" class="gk-btn-secondary text-xs py-1 px-2.5" data-testid="diagram-undo-btn" disabled title="Undo (Ctrl+Z)">Undo</button>
+        <button type="button" id="pdRedoBtn" onclick="pdRedoCanvas()" class="gk-btn-secondary text-xs py-1 px-2.5" data-testid="diagram-redo-btn" disabled title="Redo (Ctrl+Y)">Redo</button>
+        <label class="inline-flex items-center gap-1.5 text-xs px-2 cursor-pointer" style="color: var(--gk-text-secondary);">
+          <input type="checkbox" id="pdSnapGrid" data-testid="diagram-snap-toggle" checked>
+          Snap 20px
+        </label>
+        <button type="button" onclick="pdAutoLayoutCanvas()" class="gk-btn-secondary text-xs py-1 px-2.5" data-testid="diagram-auto-layout-btn">Auto-Layout</button>
+        <span class="border-l h-5 mx-0.5" style="border-color: var(--gk-border-subtle);"></span>
         <button type="button" onclick="pdZoomDiagram(0.85)" class="gk-btn-secondary text-xs py-1 px-2.5" data-testid="diagram-zoom-out">-</button>
         <button type="button" onclick="pdResetZoom()" class="gk-btn-secondary text-xs py-1 px-2.5" data-testid="diagram-zoom-reset">100%</button>
         <button type="button" onclick="pdZoomDiagram(1.18)" class="gk-btn-secondary text-xs py-1 px-2.5" data-testid="diagram-zoom-in">+</button>
+        <span class="border-l h-5 mx-0.5" style="border-color: var(--gk-border-subtle);"></span>
+        <button type="button" id="pdDiscardCanvasBtn" onclick="pdDiscardCanvas()" class="gk-btn-secondary text-xs py-1 px-2.5" data-testid="diagram-discard-btn" disabled>Discard</button>
+        <button type="button" id="pdSaveCanvasBtn" onclick="pdSaveCanvas()" class="gk-btn-neon text-xs py-1 px-3" data-testid="diagram-save-btn">Save Canvas</button>
       </div>
     </div>
-    <div id="pdDiagramWarnings" class="hidden p-3 rounded text-xs"></div>
-    <div class="grid grid-cols-1 lg:grid-cols-4 gap-4">
-      <div class="lg:col-span-3 gk-card-glow p-3 overflow-auto" style="min-height: 440px;">
-        <svg id="processDiagramSVG" data-testid="process-diagram-svg" class="w-full" style="min-height: 420px; background: var(--gk-bg-subtle); border-radius: 0.5rem;"></svg>
+    <div id="pdDiagramWarnings" data-testid="diagram-warnings" class="hidden p-3 rounded text-xs"></div>
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <aside class="lg:col-span-2 gk-card-glow p-3 flex flex-col gap-2" data-testid="diagram-palette" style="max-height: 620px;">
+        <div class="flex items-center justify-between gap-2 pb-2 border-b" style="border-color: var(--gk-border-subtle);">
+          <h3 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--gk-text-muted);">Activity Palette</h3>
+          <button type="button" onclick="pdToggleQuickActivity()" class="gk-btn-secondary text-xs py-0.5 px-2" data-testid="palette-quick-create-toggle">+ New</button>
+        </div>
+        <div id="pdPaletteQuickBox" class="hidden p-2 rounded border space-y-1.5" style="border-color: var(--gk-border-subtle); background: var(--gk-bg-subtle);">
+          <input id="pdPaletteQuickName" type="text" class="gk-input-neon text-xs w-full" placeholder="Activity name" data-testid="palette-quick-create-name">
+          <div class="flex justify-end gap-1">
+            <button type="button" onclick="pdToggleQuickActivity(false)" class="gk-btn-secondary text-xs py-0.5 px-2">Cancel</button>
+            <button type="button" onclick="pdCreateQuickActivity()" class="gk-btn-neon text-xs py-0.5 px-2" data-testid="palette-quick-create-save">Create</button>
+          </div>
+        </div>
+        <p class="text-[11px]" style="color: var(--gk-text-muted);">Drag an activity onto the canvas or click + to add.</p>
+        <div id="pdPaletteList" class="overflow-y-auto space-y-1.5 pr-1 flex-1"></div>
+      </aside>
+      <div class="lg:col-span-7 gk-card-glow p-3 overflow-auto" data-testid="diagram-canvas-wrap" style="min-height: 520px; max-height: 620px;">
+        <svg id="processDiagramSVG" data-testid="process-diagram-svg" class="w-full select-none" style="min-height: 490px; background: var(--gk-bg-subtle); border-radius: 0.5rem;"></svg>
       </div>
-      <div class="gk-card-glow p-4">
+      <div class="lg:col-span-3 gk-card-glow p-4 overflow-y-auto" style="max-height: 620px;">
         <h3 class="text-sm font-semibold mb-2 uppercase tracking-wider" style="color: var(--gk-text-muted);">Inspector</h3>
-        <div id="diagramInspector" data-testid="diagram-inspector" class="text-xs space-y-2" style="color: var(--gk-text-secondary);">
-          Select an activity node or transition edge on the diagram to inspect its configuration.
+        <div id="diagramInspector" data-testid="diagram-inspector" class="text-xs space-y-3" style="color: var(--gk-text-secondary);">
+          Select an activity node or transition edge on the diagram, drag nodes to reposition, or drag from a node's output port to connect transitions.
         </div>
       </div>
     </div>
@@ -2805,7 +3071,18 @@ function pdSwitchTab(tabName) {
   });
   if (tabName === 'diagram') {
     const sel = document.getElementById('pdDiagramProcessSelect');
-    if (sel && sel.value) pdLoadDiagram(sel.value);
+    if (sel && sel.value) {
+      if (pdCanvas.processId === sel.value && pdCanvas.dirty) {
+        pdRenderPalette();
+        pdRenderSVGDiagram();
+        pdRenderInspector();
+      } else {
+        pdLoadDiagram(sel.value);
+      }
+    } else {
+      pdRenderPalette();
+      pdRenderInspector();
+    }
   }
 }
 
@@ -2840,6 +3117,7 @@ function pdRenderAll(preferredProcessId) {
   pdRenderTransitions();
   pdRenderActions();
   pdPopulateSelects(preferredProcessId);
+  pdRenderPalette();
 }
 
 function pdPopulateSelects(preferredProcessId) {
@@ -3358,20 +3636,422 @@ async function pdDeleteEntity(kind, entityID) {
   await pdLoadOverview();
 }
 
+const pdCanvas = {
+  processId: '',
+  processName: '',
+  startActivity: '',
+  nodes: [],
+  edges: [],
+  width: 900,
+  height: 520,
+  selected: null,
+  pendingConnect: null,
+  undoStack: [],
+  redoStack: [],
+  dirty: false,
+  serverError: '',
+  draggingPaletteActivity: '',
+  nodeDrag: null,
+  connectDrag: null,
+  suppressClick: false
+};
+
+function pdSnap(v) {
+  const snapEl = document.getElementById('pdSnapGrid');
+  const val = (!snapEl || snapEl.checked) ? Math.round(v / 20) * 20 : Math.round(v);
+  return Math.max(20, val);
+}
+
+function pdCloneNode(n) {
+  return {
+    entity_id: n.entity_id,
+    name: n.name,
+    x: Number(n.x) || 40,
+    y: Number(n.y) || 40,
+    width: Number(n.width) || 220,
+    height: Number(n.height) || 88,
+    is_start: Boolean(n.is_start),
+    is_terminal: Boolean(n.is_terminal),
+    reachable: n.reachable !== false,
+    dialogs: (n.dialogs || []).map(d => ({ entity_id: d.entity_id, name: d.name })),
+    sla_minutes: Number(n.sla_minutes) || 0
+  };
+}
+
+function pdCloneEdge(e) {
+  return {
+    id: e.id || (e.source + '::' + e.transition_entity_id + '::' + e.target),
+    source: e.source,
+    target: e.target,
+    transition_entity_id: e.transition_entity_id,
+    transition_name: e.transition_name || e.transition_entity_id,
+    has_conditions: Boolean(e.has_conditions),
+    condition_linking: e.condition_linking || '',
+    conditions: e.conditions || [],
+    action_count: Number(e.action_count) || 0,
+    actions: (e.actions || []).map(a => ({ entity_id: a.entity_id, name: a.name, module: a.module }))
+  };
+}
+
+function pdSnapshotCanvas() {
+  return {
+    startActivity: pdCanvas.startActivity,
+    nodes: pdCanvas.nodes.map(pdCloneNode),
+    edges: pdCanvas.edges.map(pdCloneEdge)
+  };
+}
+
+function pdRestoreSnapshot(snap) {
+  if (!snap) return;
+  pdCanvas.startActivity = snap.startActivity;
+  pdCanvas.nodes = snap.nodes.map(pdCloneNode);
+  pdCanvas.edges = snap.edges.map(pdCloneEdge);
+  pdCanvas.pendingConnect = null;
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderPalette();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
+function pdPushUndo() {
+  pdCanvas.undoStack.push(pdSnapshotCanvas());
+  if (pdCanvas.undoStack.length > 40) {
+    pdCanvas.undoStack.shift();
+  }
+  pdCanvas.redoStack = [];
+  pdSyncCanvasControls();
+}
+
+function pdUndoCanvas() {
+  if (pdCanvas.undoStack.length === 0) return;
+  pdCanvas.redoStack.push(pdSnapshotCanvas());
+  const prev = pdCanvas.undoStack.pop();
+  pdRestoreSnapshot(prev);
+}
+
+function pdRedoCanvas() {
+  if (pdCanvas.redoStack.length === 0) return;
+  pdCanvas.undoStack.push(pdSnapshotCanvas());
+  const nxt = pdCanvas.redoStack.pop();
+  pdRestoreSnapshot(nxt);
+}
+
+function pdSyncCanvasControls() {
+  const dirtyBadge = document.getElementById('pdDirtyBadge');
+  const discardBtn = document.getElementById('pdDiscardCanvasBtn');
+  const undoBtn = document.getElementById('pdUndoBtn');
+  const redoBtn = document.getElementById('pdRedoBtn');
+  if (dirtyBadge) dirtyBadge.classList.toggle('hidden', !pdCanvas.dirty);
+  if (discardBtn) discardBtn.disabled = !pdCanvas.dirty;
+  if (undoBtn) undoBtn.disabled = pdCanvas.undoStack.length === 0;
+  if (redoBtn) redoBtn.disabled = pdCanvas.redoStack.length === 0;
+}
+
+function pdRecomputeGraphMeta() {
+  const outgoing = {};
+  const adj = {};
+  pdCanvas.edges.forEach(e => {
+    e.id = e.source + '::' + e.transition_entity_id + '::' + e.target;
+    outgoing[e.source] = (outgoing[e.source] || 0) + 1;
+    if (!adj[e.source]) adj[e.source] = [];
+    adj[e.source].push(e.target);
+  });
+
+  const reachable = {};
+  if (pdCanvas.startActivity) {
+    const q = [pdCanvas.startActivity];
+    reachable[pdCanvas.startActivity] = true;
+    while (q.length > 0) {
+      const cur = q.shift();
+      (adj[cur] || []).forEach(nxt => {
+        if (!reachable[nxt]) {
+          reachable[nxt] = true;
+          q.push(nxt);
+        }
+      });
+    }
+  }
+
+  let hasTerminal = false;
+  let maxR = 900;
+  let maxB = 520;
+  pdCanvas.nodes.forEach(n => {
+    n.is_start = (n.entity_id === pdCanvas.startActivity);
+    n.is_terminal = ((outgoing[n.entity_id] || 0) === 0);
+    n.reachable = Boolean(reachable[n.entity_id]);
+    if (n.is_terminal) hasTerminal = true;
+    if (n.x + n.width + 140 > maxR) maxR = n.x + n.width + 140;
+    if (n.y + n.height + 140 > maxB) maxB = n.y + n.height + 140;
+  });
+  pdCanvas.width = maxR;
+  pdCanvas.height = maxB;
+
+  const warnings = [];
+  if (pdCanvas.nodes.length > 0) {
+    pdCanvas.nodes.forEach(n => {
+      if (!n.reachable) {
+        warnings.push('Activity "' + n.name + '" (' + n.entity_id + ') is unreachable from StartActivity');
+      }
+    });
+    if (!hasTerminal) {
+      warnings.push('Process has no terminal activity (every activity has outgoing transitions)');
+    }
+  }
+  pdCanvas.warnings = warnings;
+}
+
+function pdRenderPalette() {
+  const list = document.getElementById('pdPaletteList');
+  if (!list) return;
+  if (pdState.activities.length === 0) {
+    list.innerHTML = '<div class="text-xs py-3 text-center" style="color: var(--gk-text-muted);">No activities created yet.</div>';
+    return;
+  }
+  const onCanvasSet = new Set(pdCanvas.nodes.map(n => n.entity_id));
+  list.innerHTML = pdState.activities.map(a => {
+    const onCanvas = onCanvasSet.has(a.entity_id);
+    return (
+      '<div class="p-2 rounded border flex items-center justify-between gap-1.5 cursor-grab pd-palette-item" draggable="true" data-activity-id="' + escHtml(a.entity_id) + '" data-testid="palette-activity-' + escHtml(a.entity_id) + '" style="border-color: var(--gk-border-subtle); background: var(--gk-bg-subtle);">' +
+        '<div class="min-w-0 flex-1">' +
+          '<div class="text-xs font-medium truncate" style="color: var(--gk-text-primary);">' + escHtml(a.name) + '</div>' +
+          '<div class="text-[10px] truncate" style="color: var(--gk-text-muted);">' + escHtml(a.entity_id) + '</div>' +
+          (onCanvas ? '<span class="inline-block mt-0.5 text-[10px] px-1.5 py-0 rounded" style="background: var(--gk-success-subtle); color: var(--gk-success);">On canvas</span>' : '') +
+        '</div>' +
+        '<button type="button" onclick="pdAddActivityToCanvas(\'' + escHtml(a.entity_id) + '\')" class="gk-btn-secondary text-xs px-1.5 py-0.5 shrink-0" data-testid="palette-add-' + escHtml(a.entity_id) + '" title="Add to canvas">+</button>' +
+      '</div>'
+    );
+  }).join('');
+
+  list.querySelectorAll('.pd-palette-item').forEach(el => {
+    el.addEventListener('dragstart', ev => {
+      const aid = el.getAttribute('data-activity-id');
+      pdCanvas.draggingPaletteActivity = aid;
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = 'copy';
+        ev.dataTransfer.setData('application/x-goatflow-activity', aid);
+        ev.dataTransfer.setData('text/plain', aid);
+      }
+    });
+    el.addEventListener('dragend', () => {
+      pdCanvas.draggingPaletteActivity = '';
+    });
+  });
+}
+
+function pdToggleQuickActivity(forceState) {
+  const box = document.getElementById('pdPaletteQuickBox');
+  if (!box) return;
+  const shouldShow = (typeof forceState === 'boolean') ? forceState : box.classList.contains('hidden');
+  box.classList.toggle('hidden', !shouldShow);
+  if (shouldShow) {
+    const inp = document.getElementById('pdPaletteQuickName');
+    if (inp) {
+      inp.value = '';
+      inp.focus();
+    }
+  }
+}
+
+async function pdCreateQuickActivity() {
+  const inp = document.getElementById('pdPaletteQuickName');
+  const name = inp ? inp.value.trim() : '';
+  if (!name) {
+    showNotice('Activity name is required', true);
+    return;
+  }
+  const resp = await fetch('/api/plugins/process-designer/activities', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ name: name })
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.success) {
+    showNotice(data.error || 'Failed to create activity', true);
+    return;
+  }
+  pdToggleQuickActivity(false);
+  await pdLoadOverview(pdCanvas.processId);
+  if (pdCanvas.processId) {
+    pdAddActivityToCanvas(data.entity_id);
+  }
+  showNotice('Created activity ' + data.entity_id, false);
+}
+
+function pdBuildNodeFromCatalog(aid, x, y) {
+  const act = pdState.activities.find(a => a.entity_id === aid);
+  if (!act) return null;
+  const dlgsByID = {};
+  pdState.dialogs.forEach(d => { dlgsByID[d.entity_id] = d; });
+  const dlgs = (act.activity_dialogs || []).map(did => ({
+    entity_id: did,
+    name: dlgsByID[did] ? dlgsByID[did].name : did
+  }));
+  return {
+    entity_id: act.entity_id,
+    name: act.name,
+    x: pdSnap(x),
+    y: pdSnap(y),
+    width: 220,
+    height: 88,
+    is_start: act.entity_id === pdCanvas.startActivity,
+    is_terminal: true,
+    reachable: act.entity_id === pdCanvas.startActivity,
+    dialogs: dlgs,
+    sla_minutes: (act.sla && act.sla.deadline_minutes) ? Number(act.sla.deadline_minutes) : 0
+  };
+}
+
+function pdAddActivityToCanvas(aid, dropX, dropY) {
+  if (!pdCanvas.processId) {
+    showNotice('Select a process first before adding activities to the canvas.', true);
+    return;
+  }
+  const existing = pdCanvas.nodes.find(n => n.entity_id === aid);
+  if (existing) {
+    if (typeof dropX === 'number' && typeof dropY === 'number') {
+      pdPushUndo();
+      existing.x = pdSnap(dropX);
+      existing.y = pdSnap(dropY);
+      pdCanvas.dirty = true;
+    }
+    pdCanvas.selected = { kind: 'node', id: aid };
+    pdCanvas.pendingConnect = null;
+    pdRecomputeGraphMeta();
+    pdSyncCanvasControls();
+    pdRenderPalette();
+    pdRenderSVGDiagram();
+    pdRenderInspector();
+    return;
+  }
+  let x = (typeof dropX === 'number') ? dropX : (80 + (pdCanvas.nodes.length % 4) * 260);
+  let y = (typeof dropY === 'number') ? dropY : (80 + Math.floor(pdCanvas.nodes.length / 4) * 140);
+  const created = pdBuildNodeFromCatalog(aid, x, y);
+  if (!created) return;
+  pdPushUndo();
+  pdCanvas.nodes.push(created);
+  pdCanvas.selected = { kind: 'node', id: aid };
+  pdCanvas.pendingConnect = null;
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderPalette();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
+function pdAutoLayoutCanvas() {
+  if (!pdCanvas.processId || pdCanvas.nodes.length === 0) return;
+  pdPushUndo();
+  const adj = {};
+  pdCanvas.edges.forEach(e => {
+    if (!adj[e.source]) adj[e.source] = [];
+    adj[e.source].push(e.target);
+  });
+  const layer = {};
+  const seen = {};
+  if (pdCanvas.startActivity && pdCanvas.nodes.some(n => n.entity_id === pdCanvas.startActivity)) {
+    const q = [pdCanvas.startActivity];
+    seen[pdCanvas.startActivity] = true;
+    layer[pdCanvas.startActivity] = 0;
+    while (q.length > 0) {
+      const cur = q.shift();
+      (adj[cur] || []).forEach(nxt => {
+        if (!seen[nxt]) {
+          seen[nxt] = true;
+          layer[nxt] = layer[cur] + 1;
+          q.push(nxt);
+        }
+      });
+    }
+  }
+  let maxL = 0;
+  Object.values(layer).forEach(l => { if (l > maxL) maxL = l; });
+  pdCanvas.nodes.forEach(n => {
+    if (!seen[n.entity_id]) {
+      maxL += 1;
+      layer[n.entity_id] = maxL;
+    }
+  });
+  const rowCount = {};
+  pdCanvas.nodes.slice().sort((a, b) => {
+    const d = (layer[a.entity_id] || 0) - (layer[b.entity_id] || 0);
+    return d !== 0 ? d : a.entity_id.localeCompare(b.entity_id);
+  }).forEach(n => {
+    const l = layer[n.entity_id] || 0;
+    const row = rowCount[l] || 0;
+    rowCount[l] = row + 1;
+    n.x = pdSnap(40 + l * 280);
+    n.y = pdSnap(60 + row * 140);
+  });
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
 function pdOpenDiagram(entityID) {
   const sel = document.getElementById('pdDiagramProcessSelect');
   sel.value = entityID;
   pdSwitchTab('diagram');
 }
 
+function pdHandleDiagramProcessSelect(entityID) {
+  if (pdCanvas.dirty && pdCanvas.processId && pdCanvas.processId !== entityID) {
+    if (!window.confirm('Discard unsaved canvas changes for ' + pdCanvas.processId + '?')) {
+      document.getElementById('pdDiagramProcessSelect').value = pdCanvas.processId;
+      return;
+    }
+  }
+  pdLoadDiagram(entityID);
+}
+
+function pdDiscardCanvas() {
+  if (!pdCanvas.processId) return;
+  pdLoadDiagram(pdCanvas.processId);
+}
+
 function pdZoomDiagram(factor) {
   pdState.diagramZoom = Math.max(0.4, Math.min(2.2, pdState.diagramZoom * factor));
-  if (pdState.lastDiagram) pdRenderSVGDiagram(pdState.lastDiagram);
+  if (pdCanvas.processId) pdRenderSVGDiagram();
 }
 
 function pdResetZoom() {
   pdState.diagramZoom = 1;
-  if (pdState.lastDiagram) pdRenderSVGDiagram(pdState.lastDiagram);
+  if (pdCanvas.processId) pdRenderSVGDiagram();
+}
+
+function pdApplyDiagramPayload(data) {
+  pdState.lastDiagram = data;
+  pdCanvas.processId = (data.process && data.process.entity_id) || '';
+  pdCanvas.processName = (data.process && data.process.name) || pdCanvas.processId;
+  pdCanvas.startActivity = (data.process && data.process.start_activity) || '';
+  pdCanvas.nodes = (data.nodes || []).map(pdCloneNode);
+  pdCanvas.edges = (data.edges || []).map(pdCloneEdge);
+  pdCanvas.width = data.width || 900;
+  pdCanvas.height = data.height || 520;
+  pdCanvas.pendingConnect = null;
+  pdCanvas.undoStack = [];
+  pdCanvas.redoStack = [];
+  pdCanvas.dirty = false;
+  pdCanvas.serverError = '';
+  if (pdCanvas.selected) {
+    const stillExists = pdCanvas.selected.kind === 'node'
+      ? pdCanvas.nodes.some(n => n.entity_id === pdCanvas.selected.id)
+      : pdCanvas.edges.some(e => e.id === pdCanvas.selected.id);
+    if (!stillExists) pdCanvas.selected = null;
+  }
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderPalette();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
 }
 
 async function pdLoadDiagram(entityID) {
@@ -3384,13 +4064,85 @@ async function pdLoadDiagram(entityID) {
     showNotice(data.error || 'Failed to render process diagram', true);
     return;
   }
-  pdState.lastDiagram = data;
-  pdRenderSVGDiagram(data);
+  pdApplyDiagramPayload(data);
 }
 
-function pdRenderSVGDiagram(data) {
+async function pdSaveCanvas() {
+  if (!pdCanvas.processId) return;
+  const layout = {};
+  pdCanvas.nodes.forEach(n => {
+    layout[n.entity_id] = { Left: Math.round(n.x), Top: Math.round(n.y) };
+  });
+  const paths = pdCanvas.edges.map(e => ({
+    from_activity: e.source,
+    transition_entity_id: e.transition_entity_id,
+    to_activity: e.target,
+    transition_actions: (e.actions || []).map(a => a.entity_id)
+  }));
+  const payload = {
+    start_activity: pdCanvas.startActivity,
+    paths: paths,
+    layout: layout
+  };
+  const resp = await fetch('/api/plugins/process-designer/processes/' + encodeURIComponent(pdCanvas.processId) + '/canvas', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(payload)
+  });
+  const data = await resp.json();
+  if (!resp.ok || !data.success) {
+    let errMsg = data.error || 'Failed to save canvas';
+    if (data.field_errors && typeof data.field_errors === 'object') {
+      errMsg += ': ' + Object.entries(data.field_errors).map(([k, v]) => k + ': ' + v).join('; ');
+    }
+    pdCanvas.serverError = errMsg;
+    pdRenderDiagramMessages();
+    showNotice(data.error || 'Canvas validation failed', true);
+    return;
+  }
+  const savedProcID = pdCanvas.processId;
+  pdApplyDiagramPayload(data);
+  showNotice('Saved visual canvas for ' + savedProcID, false);
+  pdLoadOverview(savedProcID);
+}
+
+function pdClientToSvg(svg, clientX, clientY) {
+  const rect = svg.getBoundingClientRect();
+  const vbAttr = (svg.getAttribute('viewBox') || '0 0 900 520').split(/\s+/);
+  const vbW = parseFloat(vbAttr[2]) || pdCanvas.width || 900;
+  const vbH = parseFloat(vbAttr[3]) || pdCanvas.height || 520;
+  const scaleX = rect.width > 0 ? (vbW / rect.width) : 1;
+  const scaleY = rect.height > 0 ? (vbH / rect.height) : 1;
+  return {
+    x: (clientX - rect.left) * scaleX,
+    y: (clientY - rect.top) * scaleY
+  };
+}
+
+function pdFindNodeAtPoint(svgX, svgY, pad) {
+  const p = typeof pad === 'number' ? pad : 0;
+  for (let i = pdCanvas.nodes.length - 1; i >= 0; i--) {
+    const n = pdCanvas.nodes[i];
+    if (svgX >= n.x - p && svgX <= n.x + n.width + p && svgY >= n.y - p && svgY <= n.y + n.height + p) {
+      return n;
+    }
+  }
+  return null;
+}
+
+function pdRenderDiagramMessages() {
   const warnBox = document.getElementById('pdDiagramWarnings');
-  const warnings = data.warnings || [];
+  if (!warnBox) return;
+  if (pdCanvas.serverError) {
+    warnBox.innerHTML = '<div>' + escHtml(pdCanvas.serverError) + '</div>';
+    warnBox.style.background = 'rgba(var(--gk-error-rgb), 0.14)';
+    warnBox.style.border = '1px solid var(--gk-error)';
+    warnBox.style.color = 'var(--gk-error)';
+    warnBox.classList.remove('hidden');
+    return;
+  }
+  const warnings = pdCanvas.warnings || [];
   if (warnings.length > 0) {
     warnBox.innerHTML = warnings.map(w => '<div>' + escHtml(w) + '</div>').join('');
     warnBox.style.background = 'rgba(245, 158, 11, 0.14)';
@@ -3400,112 +4152,660 @@ function pdRenderSVGDiagram(data) {
   } else {
     warnBox.classList.add('hidden');
   }
+}
+
+function pdComputeEdgeGeometry(src, dst, offset, selfLoop) {
+  if (selfLoop) {
+    const sx = src.x + src.width / 2;
+    const sy = src.y;
+    return {
+      d: 'M ' + (sx - 20) + ' ' + sy + ' C ' + (sx - 44) + ' ' + (sy - 68) + ', ' + (sx + 44) + ' ' + (sy - 68) + ', ' + (sx + 20) + ' ' + sy,
+      lx: sx,
+      ly: sy - 56
+    };
+  }
+  const sxC = src.x + src.width / 2;
+  const syC = src.y + src.height / 2;
+  const txC = dst.x + dst.width / 2;
+  const tyC = dst.y + dst.height / 2;
+  const dxC = txC - sxC;
+  const dyC = tyC - syC;
+
+  if (Math.abs(dyC) > Math.abs(dxC) * 1.15) {
+    if (dyC >= 0) {
+      const sx = sxC + offset;
+      const sy = src.y + src.height;
+      const tx = txC + offset;
+      const ty = dst.y;
+      const cp = Math.max(48, Math.abs(ty - sy) * 0.45);
+      return {
+        d: 'M ' + sx + ' ' + sy + ' C ' + sx + ' ' + (sy + cp) + ', ' + tx + ' ' + (ty - cp) + ', ' + tx + ' ' + ty,
+        lx: (sx + tx) / 2 + offset * 0.4,
+        ly: (sy + ty) / 2
+      };
+    }
+    const sx = sxC + offset;
+    const sy = src.y;
+    const tx = txC + offset;
+    const ty = dst.y + dst.height;
+    const cp = Math.max(48, Math.abs(ty - sy) * 0.45);
+    return {
+      d: 'M ' + sx + ' ' + sy + ' C ' + sx + ' ' + (sy - cp) + ', ' + tx + ' ' + (ty + cp) + ', ' + tx + ' ' + ty,
+      lx: (sx + tx) / 2 + offset * 0.4,
+      ly: (sy + ty) / 2
+    };
+  }
+
+  if (dxC >= -40) {
+    const sx = src.x + src.width;
+    const sy = syC + offset;
+    const tx = dst.x;
+    const ty = tyC + offset;
+    const dx = Math.max(60, Math.abs(tx - sx) * 0.45);
+    return {
+      d: 'M ' + sx + ' ' + sy + ' C ' + (sx + dx) + ' ' + sy + ', ' + (tx - dx) + ' ' + ty + ', ' + tx + ' ' + ty,
+      lx: (sx + tx) / 2,
+      ly: (sy + ty) / 2 - 8 + offset * 0.4
+    };
+  }
+
+  const sx = src.x;
+  const sy = syC + offset;
+  const tx = dst.x + dst.width;
+  const ty = tyC + offset;
+  const dx = Math.max(60, Math.abs(tx - sx) * 0.45);
+  return {
+    d: 'M ' + sx + ' ' + sy + ' C ' + (sx - dx) + ' ' + sy + ', ' + (tx + dx) + ' ' + ty + ', ' + tx + ' ' + ty,
+    lx: (sx + tx) / 2,
+    ly: (sy + ty) / 2 - 8 + offset * 0.4
+  };
+}
+
+function pdRenderSVGDiagram() {
+  pdRenderDiagramMessages();
 
   const svg = document.getElementById('processDiagramSVG');
-  const w = data.width || 800;
-  const h = data.height || 420;
+  if (!svg) return;
+  const w = pdCanvas.width || 900;
+  const h = pdCanvas.height || 520;
   svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
   svg.style.width = Math.round(w * pdState.diagramZoom) + 'px';
   svg.style.height = Math.round(h * pdState.diagramZoom) + 'px';
 
   const nodeMap = {};
-  (data.nodes || []).forEach(n => { nodeMap[n.entity_id] = n; });
+  pdCanvas.nodes.forEach(n => { nodeMap[n.entity_id] = n; });
 
   const pairCounts = {};
-  (data.edges || []).forEach(e => {
+  pdCanvas.edges.forEach(e => {
     const k = e.source < e.target ? (e.source + '|' + e.target) : (e.target + '|' + e.source);
     pairCounts[k] = (pairCounts[k] || 0) + 1;
   });
 
   let out =
     '<defs>' +
+      '<pattern id="pdGrid" width="20" height="20" patternUnits="userSpaceOnUse">' +
+        '<path d="M 20 0 L 0 0 0 20" fill="none" stroke="rgba(148, 163, 184, 0.14)" stroke-width="1"></path>' +
+      '</pattern>' +
       '<marker id="pdArrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">' +
         '<polygon points="0 0, 10 3.5, 0 7" fill="var(--gk-primary)"></polygon>' +
       '</marker>' +
-    '</defs>';
+      '<marker id="pdArrowSel" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">' +
+        '<polygon points="0 0, 10 3.5, 0 7" fill="#f59e0b"></polygon>' +
+      '</marker>' +
+    '</defs>' +
+    '<rect id="pdCanvasBg" x="0" y="0" width="' + w + '" height="' + h + '" fill="url(#pdGrid)"></rect>';
 
   const pairSeen = {};
-  (data.edges || []).forEach((e, idx) => {
+  pdCanvas.edges.forEach((e, idx) => {
     const src = nodeMap[e.source];
     const dst = nodeMap[e.target];
     if (!src || !dst) return;
-    let dAttr = '';
-    let lx = 0, ly = 0;
-    if (e.source === e.target) {
-      const sx = src.x + src.width / 2;
-      const sy = src.y;
-      dAttr = 'M ' + (sx - 20) + ' ' + sy + ' C ' + (sx - 40) + ' ' + (sy - 65) + ', ' + (sx + 40) + ' ' + (sy - 65) + ', ' + (sx + 20) + ' ' + sy;
-      lx = sx;
-      ly = sy - 54;
-    } else {
-      const k = e.source < e.target ? (e.source + '|' + e.target) : (e.target + '|' + e.source);
-      const nth = pairSeen[k] || 0;
-      pairSeen[k] = nth + 1;
-      const offset = pairCounts[k] > 1 ? ((nth % 2 === 0 ? -1 : 1) * 26) : 0;
-      const sx = src.x + src.width;
-      const sy = src.y + src.height / 2 + offset;
-      const tx = dst.x;
-      const ty = dst.y + dst.height / 2 + offset;
-      const dx = Math.max(60, Math.abs(tx - sx) * 0.45);
-      dAttr = 'M ' + sx + ' ' + sy + ' C ' + (sx + dx) + ' ' + sy + ', ' + (tx - dx) + ' ' + ty + ', ' + tx + ' ' + ty;
-      lx = (sx + tx) / 2;
-      ly = (sy + ty) / 2 - 8 + offset * 0.4;
-    }
+    const k = e.source < e.target ? (e.source + '|' + e.target) : (e.target + '|' + e.source);
+    const nth = pairSeen[k] || 0;
+    pairSeen[k] = nth + 1;
+    const offset = pairCounts[k] > 1 ? ((nth % 2 === 0 ? -1 : 1) * 26) : 0;
+    const geom = pdComputeEdgeGeometry(src, dst, offset, e.source === e.target);
+    const isSel = pdCanvas.selected && pdCanvas.selected.kind === 'edge' && pdCanvas.selected.id === e.id;
+    const stroke = isSel ? '#f59e0b' : 'var(--gk-primary)';
+    const marker = isSel ? 'url(#pdArrowSel)' : 'url(#pdArrow)';
     const label = e.transition_name + (e.has_conditions ? ' ?' : '') + (e.action_count > 0 ? (' [' + e.action_count + ']') : '');
+    const pillW = Math.max(120, Math.min(220, label.length * 6.8 + 22));
     out +=
-      '<g class="pd-diagram-edge cursor-pointer" data-testid="diagram-edge-' + escHtml(e.transition_entity_id) + '" data-edge-index="' + idx + '">' +
-        '<path d="' + dAttr + '" fill="none" stroke="var(--gk-primary)" stroke-width="2" marker-end="url(#pdArrow)"></path>' +
-        '<rect x="' + (lx - 72) + '" y="' + (ly - 11) + '" width="144" height="20" rx="6" fill="var(--gk-bg-elevated)" stroke="var(--gk-border-subtle)"></rect>' +
-        '<text x="' + lx + '" y="' + (ly + 3) + '" text-anchor="middle" font-size="11" fill="var(--gk-text-primary)">' + escHtml(label) + '</text>' +
+      '<g class="pd-diagram-edge cursor-pointer" data-testid="diagram-edge-' + escHtml(e.transition_entity_id) + '" data-edge-index="' + idx + '" data-edge-id="' + escHtml(e.id) + '">' +
+        '<path d="' + geom.d + '" fill="none" stroke="transparent" stroke-width="14"></path>' +
+        '<path d="' + geom.d + '" fill="none" stroke="' + stroke + '" stroke-width="' + (isSel ? '3' : '2') + '" marker-end="' + marker + '"></path>' +
+        '<rect x="' + (geom.lx - pillW / 2) + '" y="' + (geom.ly - 11) + '" width="' + pillW + '" height="20" rx="6" fill="var(--gk-bg-elevated)" stroke="' + (isSel ? '#f59e0b' : 'var(--gk-border-subtle)') + '"></rect>' +
+        '<text x="' + geom.lx + '" y="' + (geom.ly + 3) + '" text-anchor="middle" font-size="11" fill="var(--gk-text-primary)">' + escHtml(label) + '</text>' +
       '</g>';
   });
 
-  (data.nodes || []).forEach((n, idx) => {
-    const stroke = n.is_start ? 'var(--gk-primary)' : (n.is_terminal ? 'var(--gk-success)' : 'var(--gk-border-strong)');
+  pdCanvas.nodes.forEach((n, idx) => {
+    const isSel = pdCanvas.selected && pdCanvas.selected.kind === 'node' && pdCanvas.selected.id === n.entity_id;
+    const isHover = pdCanvas.connectDrag && pdCanvas.connectDrag.hoverTargetId === n.entity_id;
+    const baseStroke = n.is_start ? 'var(--gk-primary)' : (n.is_terminal ? 'var(--gk-success)' : 'var(--gk-border-strong)');
+    const stroke = isHover ? '#22d3ee' : (isSel ? '#f59e0b' : baseStroke);
+    const strokeW = (isSel || isHover) ? '3' : '2';
     const roleTag = n.is_start ? 'START' : (n.is_terminal ? 'END' : 'STEP');
     const subInfo = ((n.dialogs || []).length) + ' dialog(s)' + (n.sla_minutes > 0 ? (' | SLA ' + n.sla_minutes + 'm') : '');
+    const portX = n.x + n.width;
+    const portY = n.y + n.height / 2;
     out +=
-      '<g class="pd-diagram-node cursor-pointer" data-testid="diagram-node-' + escHtml(n.entity_id) + '" data-node-index="' + idx + '">' +
-        '<rect x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="10" fill="var(--gk-bg-elevated)" stroke="' + stroke + '" stroke-width="2"></rect>' +
-        '<text x="' + (n.x + 12) + '" y="' + (n.y + 22) + '" font-size="10" font-weight="700" fill="' + stroke + '">' + roleTag + '</text>' +
+      '<g class="pd-diagram-node cursor-move" data-testid="diagram-node-' + escHtml(n.entity_id) + '" data-node-index="' + idx + '" data-entity-id="' + escHtml(n.entity_id) + '">' +
+        '<rect class="pd-node-card" x="' + n.x + '" y="' + n.y + '" width="' + n.width + '" height="' + n.height + '" rx="10" fill="var(--gk-bg-elevated)" stroke="' + stroke + '" stroke-width="' + strokeW + '"></rect>' +
+        '<text x="' + (n.x + 12) + '" y="' + (n.y + 22) + '" font-size="10" font-weight="700" fill="' + baseStroke + '">' + roleTag + '</text>' +
         '<text x="' + (n.x + 12) + '" y="' + (n.y + 44) + '" font-size="13" font-weight="600" fill="var(--gk-text-primary)">' + escHtml(n.name) + '</text>' +
         '<text x="' + (n.x + 12) + '" y="' + (n.y + 66) + '" font-size="11" fill="var(--gk-text-muted)">' + escHtml(subInfo) + '</text>' +
+        '<circle class="pd-connect-handle cursor-crosshair" data-testid="diagram-connect-handle-' + escHtml(n.entity_id) + '" data-source-id="' + escHtml(n.entity_id) + '" cx="' + portX + '" cy="' + portY + '" r="7" fill="var(--gk-primary)" stroke="var(--gk-bg-elevated)" stroke-width="2"></circle>' +
       '</g>';
   });
 
+  if (pdCanvas.connectDrag) {
+    const src = nodeMap[pdCanvas.connectDrag.sourceId];
+    if (src) {
+      const sx = src.x + src.width;
+      const sy = src.y + src.height / 2;
+      out += '<path id="pdTempWire" d="M ' + sx + ' ' + sy + ' L ' + pdCanvas.connectDrag.x + ' ' + pdCanvas.connectDrag.y + '" fill="none" stroke="#22d3ee" stroke-width="2" stroke-dasharray="6 4" pointer-events="none"></path>';
+    }
+  }
+
   svg.innerHTML = out;
+
+  svg.querySelectorAll('.pd-connect-handle').forEach(el => {
+    el.addEventListener('mousedown', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const sourceId = el.getAttribute('data-source-id');
+      const pt = pdClientToSvg(svg, ev.clientX, ev.clientY);
+      pdCanvas.connectDrag = { sourceId: sourceId, x: pt.x, y: pt.y, hoverTargetId: null };
+      pdRenderSVGDiagram();
+    });
+  });
+
   svg.querySelectorAll('.pd-diagram-node').forEach(el => {
-    el.addEventListener('click', () => {
-      const n = data.nodes[parseInt(el.getAttribute('data-node-index'), 10)];
+    el.addEventListener('mousedown', ev => {
+      if (ev.target && ev.target.classList && ev.target.classList.contains('pd-connect-handle')) return;
+      ev.preventDefault();
+      const entityId = el.getAttribute('data-entity-id');
+      const n = pdCanvas.nodes.find(item => item.entity_id === entityId);
       if (!n) return;
+      const pt = pdClientToSvg(svg, ev.clientX, ev.clientY);
+      pdCanvas.nodeDrag = {
+        entityId: entityId,
+        startSvgX: pt.x,
+        startSvgY: pt.y,
+        origX: n.x,
+        origY: n.y,
+        moved: false,
+        snapshotPushed: false
+      };
+    });
+    el.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (pdCanvas.suppressClick) {
+        pdCanvas.suppressClick = false;
+        return;
+      }
+      const entityId = el.getAttribute('data-entity-id');
+      pdCanvas.selected = { kind: 'node', id: entityId };
+      pdCanvas.pendingConnect = null;
+      pdRenderSVGDiagram();
+      pdRenderInspector();
+    });
+  });
+
+  svg.querySelectorAll('.pd-diagram-edge').forEach(el => {
+    el.addEventListener('click', ev => {
+      ev.stopPropagation();
+      const edgeId = el.getAttribute('data-edge-id');
+      pdCanvas.selected = { kind: 'edge', id: edgeId };
+      pdCanvas.pendingConnect = null;
+      pdRenderSVGDiagram();
+      pdRenderInspector();
+    });
+  });
+
+  const bg = document.getElementById('pdCanvasBg');
+  if (bg) {
+    bg.addEventListener('click', () => {
+      pdCanvas.selected = null;
+      pdCanvas.pendingConnect = null;
+      pdRenderSVGDiagram();
+      pdRenderInspector();
+    });
+  }
+}
+
+function pdRenderInspector() {
+  const insp = document.getElementById('diagramInspector');
+  if (!insp) return;
+
+  if (pdCanvas.pendingConnect) {
+    const pc = pdCanvas.pendingConnect;
+    const src = pdCanvas.nodes.find(n => n.entity_id === pc.sourceId);
+    const dst = pdCanvas.nodes.find(n => n.entity_id === pc.targetId);
+    const trOpts = pdState.transitions.map(t => '<option value="' + escHtml(t.entity_id) + '">' + escHtml(t.name) + ' (' + escHtml(t.entity_id) + ')</option>').join('') +
+      '<option value="__new__">-- Create New Transition --</option>';
+    const actOpts = pdState.actions.map(a => '<option value="' + escHtml(a.entity_id) + '">' + escHtml(a.name) + ' (' + escHtml(a.module) + ')</option>').join('');
+    insp.innerHTML =
+      '<div data-testid="diagram-connect-panel" class="space-y-2.5">' +
+        '<div class="font-semibold text-sm" style="color: var(--gk-text-primary);">Connect Transition</div>' +
+        '<div>From: <strong>' + escHtml(src ? src.name : pc.sourceId) + '</strong> <code>(' + escHtml(pc.sourceId) + ')</code></div>' +
+        '<div>To: <strong>' + escHtml(dst ? dst.name : pc.targetId) + '</strong> <code>(' + escHtml(pc.targetId) + ')</code></div>' +
+        '<div id="pdConnError" data-testid="diagram-connect-error" class="hidden p-2 rounded text-xs"></div>' +
+        '<div>' +
+          '<label for="pdConnTransition" class="form-label">Transition</label>' +
+          '<select id="pdConnTransition" data-testid="diagram-connect-transition" class="gk-select-neon text-xs w-full mt-1" onchange="pdToggleNewConnInput()">' + trOpts + '</select>' +
+        '</div>' +
+        '<div id="pdConnNewBox" class="' + (pdState.transitions.length === 0 ? '' : 'hidden') + '">' +
+          '<label for="pdConnNewName" class="form-label">New Transition Name</label>' +
+          '<input id="pdConnNewName" data-testid="diagram-connect-new-name" type="text" class="gk-input-neon text-xs w-full mt-1" placeholder="e.g. Approve Ticket">' +
+        '</div>' +
+        '<div>' +
+          '<label for="pdConnActions" class="form-label">Transition Actions</label>' +
+          '<select id="pdConnActions" data-testid="diagram-connect-actions" multiple class="gk-select-neon text-xs w-full mt-1" style="min-height: 60px;">' + actOpts + '</select>' +
+        '</div>' +
+        '<div class="flex justify-end gap-2 pt-1">' +
+          '<button type="button" onclick="pdCancelConnect()" class="gk-btn-secondary text-xs py-1 px-2.5">Cancel</button>' +
+          '<button type="button" onclick="pdConfirmConnect()" data-testid="diagram-connect-confirm" class="gk-btn-neon text-xs py-1 px-2.5">Connect</button>' +
+        '</div>' +
+      '</div>';
+    if (pdState.transitions.length === 0) {
+      const sel = document.getElementById('pdConnTransition');
+      if (sel) sel.value = '__new__';
+    }
+    return;
+  }
+
+  if (pdCanvas.selected && pdCanvas.selected.kind === 'node') {
+    const n = pdCanvas.nodes.find(item => item.entity_id === pdCanvas.selected.id);
+    if (n) {
       const dlgs = (n.dialogs || []).map(d => '<li>' + escHtml(d.name) + ' <code>(' + escHtml(d.entity_id) + ')</code></li>').join('');
-      document.getElementById('diagramInspector').innerHTML =
+      const isStart = n.entity_id === pdCanvas.startActivity;
+      insp.innerHTML =
         '<div class="font-semibold text-sm" style="color: var(--gk-text-primary);">' + escHtml(n.name) + '</div>' +
         '<div><code>' + escHtml(n.entity_id) + '</code></div>' +
         '<div>Role: ' + (n.is_start ? 'Start Activity' : (n.is_terminal ? 'Terminal Activity' : 'Intermediate Step')) + '</div>' +
         '<div>SLA Deadline: ' + (n.sla_minutes > 0 ? (n.sla_minutes + ' min') : 'None') + '</div>' +
-        '<div>Dialogs:<ul class="list-disc pl-4 mt-1">' + (dlgs || '<li>None</li>') + '</ul></div>';
-    });
-  });
-  svg.querySelectorAll('.pd-diagram-edge').forEach(el => {
-    el.addEventListener('click', () => {
-      const e = data.edges[parseInt(el.getAttribute('data-edge-index'), 10)];
-      if (!e) return;
+        '<div>Dialogs:<ul class="list-disc pl-4 mt-1">' + (dlgs || '<li>None</li>') + '</ul></div>' +
+        '<div class="grid grid-cols-2 gap-2 pt-2 border-t" style="border-color: var(--gk-border-subtle);">' +
+          '<div><label class="form-label">X</label><input id="pdNodeXInput" data-testid="inspector-node-x" type="number" min="0" value="' + Math.round(n.x) + '" onchange="pdSetSelectedNodePos()" class="gk-input-neon text-xs w-full mt-0.5"></div>' +
+          '<div><label class="form-label">Y</label><input id="pdNodeYInput" data-testid="inspector-node-y" type="number" min="0" value="' + Math.round(n.y) + '" onchange="pdSetSelectedNodePos()" class="gk-input-neon text-xs w-full mt-0.5"></div>' +
+        '</div>' +
+        '<div class="flex flex-col gap-1.5 pt-2">' +
+          '<button type="button" onclick="pdStartConnectFromNode(\'' + escHtml(n.entity_id) + '\')" data-testid="inspector-connect-btn" class="gk-btn-secondary text-xs py-1 px-2 text-left">Connect Transition &rarr;</button>' +
+          (isStart ? '' : '<button type="button" onclick="pdSetStartActivity(\'' + escHtml(n.entity_id) + '\')" data-testid="inspector-set-start-btn" class="gk-btn-secondary text-xs py-1 px-2 text-left">Set as Start Activity</button>') +
+          '<button type="button" onclick="pdJumpEditActivity(\'' + escHtml(n.entity_id) + '\')" data-testid="inspector-edit-activity-btn" class="gk-btn-secondary text-xs py-1 px-2 text-left">Edit Activity Settings</button>' +
+          '<button type="button" onclick="pdRemoveNodeFromCanvas(\'' + escHtml(n.entity_id) + '\')" data-testid="inspector-remove-node-btn" class="gk-btn-danger-outline text-xs py-1 px-2 text-left"' + (isStart ? ' disabled title="Change Start Activity before removing"' : '') + '>Remove from Canvas</button>' +
+        '</div>';
+      return;
+    }
+  }
+
+  if (pdCanvas.selected && pdCanvas.selected.kind === 'edge') {
+    const e = pdCanvas.edges.find(item => item.id === pdCanvas.selected.id);
+    if (e) {
       const acts = (e.actions || []).map(a => '<li>' + escHtml(a.name) + ' <code>(' + escHtml(a.module) + ')</code></li>').join('');
-      document.getElementById('diagramInspector').innerHTML =
+      const trOpts = pdState.transitions.map(t => '<option value="' + escHtml(t.entity_id) + '"' + (t.entity_id === e.transition_entity_id ? ' selected' : '') + '>' + escHtml(t.name) + '</option>').join('');
+      const targetOpts = pdCanvas.nodes.map(n => '<option value="' + escHtml(n.entity_id) + '"' + (n.entity_id === e.target ? ' selected' : '') + '>' + escHtml(n.name) + '</option>').join('');
+      const chosenActions = new Set((e.actions || []).map(a => a.entity_id));
+      const actionOpts = pdState.actions.map(a => '<option value="' + escHtml(a.entity_id) + '"' + (chosenActions.has(a.entity_id) ? ' selected' : '') + '>' + escHtml(a.name) + '</option>').join('');
+      insp.innerHTML =
         '<div class="font-semibold text-sm" style="color: var(--gk-text-primary);">' + escHtml(e.transition_name) + '</div>' +
         '<div><code>' + escHtml(e.transition_entity_id) + '</code></div>' +
         '<div>Path: <code>' + escHtml(e.source) + '</code> &rarr; <code>' + escHtml(e.target) + '</code></div>' +
         '<div>Conditions: ' + (e.has_conditions ? ('Yes (' + escHtml(e.condition_linking) + ')') : 'Unconditional') + '</div>' +
-        '<div>Actions:<ul class="list-disc pl-4 mt-1">' + (acts || '<li>None</li>') + '</ul></div>';
+        '<div>Actions:<ul class="list-disc pl-4 mt-1">' + (acts || '<li>None</li>') + '</ul></div>' +
+        '<div id="pdEdgeInspectErr" class="hidden p-2 rounded text-xs"></div>' +
+        '<div class="space-y-2 pt-2 border-t" style="border-color: var(--gk-border-subtle);">' +
+          '<div><label class="form-label">Transition</label><select id="pdEdgeTransitionSel" data-testid="inspector-edge-transition" class="gk-select-neon text-xs w-full mt-0.5">' + trOpts + '</select></div>' +
+          '<div><label class="form-label">Target Activity</label><select id="pdEdgeTargetSel" data-testid="inspector-edge-target" class="gk-select-neon text-xs w-full mt-0.5">' + targetOpts + '</select></div>' +
+          '<div><label class="form-label">Actions</label><select id="pdEdgeActionsSel" data-testid="inspector-edge-actions" multiple class="gk-select-neon text-xs w-full mt-0.5" style="min-height: 54px;">' + actionOpts + '</select></div>' +
+          '<div class="flex flex-col gap-1.5">' +
+            '<button type="button" onclick="pdApplyEdgeChanges(\'' + escHtml(e.id) + '\')" data-testid="inspector-edge-apply-btn" class="gk-btn-neon text-xs py-1 px-2">Apply Edge Changes</button>' +
+            '<button type="button" onclick="pdJumpEditTransition(\'' + escHtml(e.transition_entity_id) + '\')" class="gk-btn-secondary text-xs py-1 px-2">Edit Transition Conditions</button>' +
+            '<button type="button" onclick="pdRemoveEdgeFromCanvas(\'' + escHtml(e.id) + '\')" data-testid="inspector-remove-edge-btn" class="gk-btn-danger-outline text-xs py-1 px-2">Remove Edge</button>' +
+          '</div>' +
+        '</div>';
+      return;
+    }
+  }
+
+  insp.innerHTML =
+    (pdCanvas.processId
+      ? ('<div class="font-semibold text-sm" style="color: var(--gk-text-primary);">' + escHtml(pdCanvas.processName) + '</div>' +
+         '<div><code>' + escHtml(pdCanvas.processId) + '</code></div>' +
+         '<div>Nodes: ' + pdCanvas.nodes.length + ' | Transitions: ' + pdCanvas.edges.length + '</div>')
+      : '') +
+    '<div class="pt-2 border-t space-y-1" style="border-color: var(--gk-border-subtle);">' +
+      '<div>Select an activity node or transition edge to inspect or edit it.</div>' +
+      '<div>Drag activities from the palette onto the canvas, drag nodes to reposition, or drag from the right circular port to wire transitions.</div>' +
+    '</div>';
+}
+
+function pdToggleNewConnInput() {
+  const sel = document.getElementById('pdConnTransition');
+  const box = document.getElementById('pdConnNewBox');
+  if (sel && box) {
+    box.classList.toggle('hidden', sel.value !== '__new__');
+  }
+}
+
+function pdStartConnectFromNode(sourceId) {
+  const others = pdCanvas.nodes.filter(n => n.entity_id !== sourceId);
+  const targetId = others.length > 0 ? others[0].entity_id : sourceId;
+  pdCanvas.pendingConnect = { sourceId: sourceId, targetId: targetId };
+  pdRenderInspector();
+}
+
+function pdCancelConnect() {
+  pdCanvas.pendingConnect = null;
+  pdRenderInspector();
+}
+
+async function pdConfirmConnect() {
+  const pc = pdCanvas.pendingConnect;
+  if (!pc) return;
+  const errEl = document.getElementById('pdConnError');
+  const showConnErr = msg => {
+    if (!errEl) return;
+    errEl.textContent = msg;
+    errEl.style.background = 'rgba(var(--gk-error-rgb), 0.12)';
+    errEl.style.border = '1px solid var(--gk-error)';
+    errEl.style.color = 'var(--gk-error)';
+    errEl.classList.remove('hidden');
+  };
+
+  let trId = document.getElementById('pdConnTransition').value;
+  if (trId === '__new__') {
+    const newName = (document.getElementById('pdConnNewName').value || '').trim();
+    if (!newName) {
+      showConnErr('Enter a name for the new transition');
+      return;
+    }
+    const resp = await fetch('/api/plugins/process-designer/transitions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ name: newName, condition_linking: 'and', conditions: [] })
     });
+    const created = await resp.json();
+    if (!resp.ok || !created.success) {
+      showConnErr(created.error || 'Failed to create transition');
+      return;
+    }
+    trId = created.entity_id;
+    await pdLoadOverview(pdCanvas.processId);
+  }
+
+  if (pdCanvas.edges.some(e => e.source === pc.sourceId && e.transition_entity_id === trId)) {
+    showConnErr('Transition "' + trId + '" is already used on "' + pc.sourceId + '"');
+    return;
+  }
+
+  const trObj = pdState.transitions.find(t => t.entity_id === trId) || { entity_id: trId, name: trId };
+  const selectedActionIds = Array.from(document.getElementById('pdConnActions').selectedOptions).map(o => o.value);
+  const actionObjs = selectedActionIds.map(aid => {
+    const found = pdState.actions.find(a => a.entity_id === aid);
+    return found ? { entity_id: found.entity_id, name: found.name, module: found.module } : { entity_id: aid, name: aid, module: '' };
+  });
+
+  pdPushUndo();
+  const edgeId = pc.sourceId + '::' + trId + '::' + pc.targetId;
+  pdCanvas.edges.push({
+    id: edgeId,
+    source: pc.sourceId,
+    target: pc.targetId,
+    transition_entity_id: trId,
+    transition_name: trObj.name,
+    has_conditions: Boolean(trObj.has_conditions),
+    condition_linking: trObj.condition_linking || '',
+    conditions: trObj.conditions || [],
+    action_count: actionObjs.length,
+    actions: actionObjs
+  });
+  pdCanvas.pendingConnect = null;
+  pdCanvas.selected = { kind: 'edge', id: edgeId };
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
+function pdSetSelectedNodePos() {
+  if (!pdCanvas.selected || pdCanvas.selected.kind !== 'node') return;
+  const n = pdCanvas.nodes.find(item => item.entity_id === pdCanvas.selected.id);
+  if (!n) return;
+  const nx = pdSnap(parseInt(document.getElementById('pdNodeXInput').value, 10) || 20);
+  const ny = pdSnap(parseInt(document.getElementById('pdNodeYInput').value, 10) || 20);
+  pdPushUndo();
+  n.x = nx;
+  n.y = ny;
+  pdCanvas.dirty = true;
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderSVGDiagram();
+}
+
+function pdSetStartActivity(aid) {
+  if (!pdCanvas.nodes.some(n => n.entity_id === aid)) return;
+  pdPushUndo();
+  pdCanvas.startActivity = aid;
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
+function pdRemoveNodeFromCanvas(aid) {
+  if (aid === pdCanvas.startActivity) return;
+  pdPushUndo();
+  pdCanvas.nodes = pdCanvas.nodes.filter(n => n.entity_id !== aid);
+  pdCanvas.edges = pdCanvas.edges.filter(e => e.source !== aid && e.target !== aid);
+  pdCanvas.selected = null;
+  pdCanvas.pendingConnect = null;
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderPalette();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
+function pdApplyEdgeChanges(edgeId) {
+  const e = pdCanvas.edges.find(item => item.id === edgeId);
+  if (!e) return;
+  const newTr = document.getElementById('pdEdgeTransitionSel').value;
+  const newTarget = document.getElementById('pdEdgeTargetSel').value;
+  if (newTr !== e.transition_entity_id && pdCanvas.edges.some(other => other.id !== edgeId && other.source === e.source && other.transition_entity_id === newTr)) {
+    const errEl = document.getElementById('pdEdgeInspectErr');
+    if (errEl) {
+      errEl.textContent = 'Transition "' + newTr + '" already exists on "' + e.source + '"';
+      errEl.style.background = 'rgba(var(--gk-error-rgb), 0.12)';
+      errEl.style.border = '1px solid var(--gk-error)';
+      errEl.style.color = 'var(--gk-error)';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  const trObj = pdState.transitions.find(t => t.entity_id === newTr) || { entity_id: newTr, name: newTr };
+  const actIds = Array.from(document.getElementById('pdEdgeActionsSel').selectedOptions).map(o => o.value);
+  const actionObjs = actIds.map(aid => {
+    const found = pdState.actions.find(a => a.entity_id === aid);
+    return found ? { entity_id: found.entity_id, name: found.name, module: found.module } : { entity_id: aid, name: aid, module: '' };
+  });
+
+  pdPushUndo();
+  e.transition_entity_id = newTr;
+  e.transition_name = trObj.name;
+  e.has_conditions = Boolean(trObj.has_conditions);
+  e.condition_linking = trObj.condition_linking || '';
+  e.conditions = trObj.conditions || [];
+  e.target = newTarget;
+  e.actions = actionObjs;
+  e.action_count = actionObjs.length;
+  e.id = e.source + '::' + e.transition_entity_id + '::' + e.target;
+  pdCanvas.selected = { kind: 'edge', id: e.id };
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
+function pdRemoveEdgeFromCanvas(edgeId) {
+  pdPushUndo();
+  pdCanvas.edges = pdCanvas.edges.filter(e => e.id !== edgeId);
+  pdCanvas.selected = null;
+  pdCanvas.dirty = true;
+  pdCanvas.serverError = '';
+  pdRecomputeGraphMeta();
+  pdSyncCanvasControls();
+  pdRenderSVGDiagram();
+  pdRenderInspector();
+}
+
+function pdJumpEditActivity(aid) {
+  pdSwitchTab('activities');
+  pdEditActivity(aid);
+}
+
+function pdJumpEditTransition(trID) {
+  pdSwitchTab('transitions');
+  pdEditTransition(trID);
+}
+
+function initCanvasListeners() {
+  const svg = document.getElementById('processDiagramSVG');
+  if (svg) {
+    svg.addEventListener('dragover', ev => {
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+    });
+    svg.addEventListener('drop', ev => {
+      ev.preventDefault();
+      let aid = '';
+      if (ev.dataTransfer) {
+        aid = ev.dataTransfer.getData('application/x-goatflow-activity') || ev.dataTransfer.getData('text/plain') || '';
+      }
+      if (!aid) aid = pdCanvas.draggingPaletteActivity || '';
+      pdCanvas.draggingPaletteActivity = '';
+      if (!aid) return;
+      const pt = pdClientToSvg(svg, ev.clientX, ev.clientY);
+      pdAddActivityToCanvas(aid, pt.x - 110, pt.y - 44);
+    });
+  }
+
+  window.addEventListener('mousemove', ev => {
+    if (!svg) return;
+    if (pdCanvas.nodeDrag) {
+      const d = pdCanvas.nodeDrag;
+      const pt = pdClientToSvg(svg, ev.clientX, ev.clientY);
+      const dx = pt.x - d.startSvgX;
+      const dy = pt.y - d.startSvgY;
+      if (!d.moved && (dx * dx + dy * dy) <= 16) return;
+      if (!d.snapshotPushed) {
+        pdPushUndo();
+        d.snapshotPushed = true;
+      }
+      d.moved = true;
+      const n = pdCanvas.nodes.find(item => item.entity_id === d.entityId);
+      if (!n) return;
+      n.x = pdSnap(d.origX + dx);
+      n.y = pdSnap(d.origY + dy);
+      pdCanvas.dirty = true;
+      pdCanvas.serverError = '';
+      pdRecomputeGraphMeta();
+      pdSyncCanvasControls();
+      pdRenderSVGDiagram();
+      const xIn = document.getElementById('pdNodeXInput');
+      const yIn = document.getElementById('pdNodeYInput');
+      if (pdCanvas.selected && pdCanvas.selected.kind === 'node' && pdCanvas.selected.id === n.entity_id) {
+        if (xIn) xIn.value = String(Math.round(n.x));
+        if (yIn) yIn.value = String(Math.round(n.y));
+      }
+      return;
+    }
+
+    if (pdCanvas.connectDrag) {
+      const pt = pdClientToSvg(svg, ev.clientX, ev.clientY);
+      pdCanvas.connectDrag.x = pt.x;
+      pdCanvas.connectDrag.y = pt.y;
+      const targetNode = pdFindNodeAtPoint(pt.x, pt.y, 12);
+      const nextHover = targetNode ? targetNode.entity_id : null;
+      if (nextHover !== pdCanvas.connectDrag.hoverTargetId) {
+        pdCanvas.connectDrag.hoverTargetId = nextHover;
+        pdRenderSVGDiagram();
+        return;
+      }
+      const wire = document.getElementById('pdTempWire');
+      const src = pdCanvas.nodes.find(n => n.entity_id === pdCanvas.connectDrag.sourceId);
+      if (wire && src) {
+        const sx = src.x + src.width;
+        const sy = src.y + src.height / 2;
+        wire.setAttribute('d', 'M ' + sx + ' ' + sy + ' L ' + pt.x + ' ' + pt.y);
+      }
+    }
+  });
+
+  window.addEventListener('mouseup', ev => {
+    if (pdCanvas.nodeDrag) {
+      const d = pdCanvas.nodeDrag;
+      pdCanvas.nodeDrag = null;
+      if (d.moved) {
+        pdCanvas.suppressClick = true;
+        pdCanvas.selected = { kind: 'node', id: d.entityId };
+        pdCanvas.pendingConnect = null;
+        pdRenderSVGDiagram();
+        pdRenderInspector();
+      }
+      return;
+    }
+
+    if (pdCanvas.connectDrag && svg) {
+      const cd = pdCanvas.connectDrag;
+      pdCanvas.connectDrag = null;
+      const pt = pdClientToSvg(svg, ev.clientX, ev.clientY);
+      const targetNode = pdFindNodeAtPoint(pt.x, pt.y, 12);
+      if (targetNode) {
+        pdCanvas.pendingConnect = { sourceId: cd.sourceId, targetId: targetNode.entity_id };
+        pdRenderSVGDiagram();
+        pdRenderInspector();
+      } else {
+        pdRenderSVGDiagram();
+      }
+    }
+  });
+
+  window.addEventListener('keydown', ev => {
+    if (pdState.activeTab !== 'diagram') return;
+    const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
+      ev.preventDefault();
+      if (ev.shiftKey) pdRedoCanvas();
+      else pdUndoCanvas();
+    } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
+      ev.preventDefault();
+      pdRedoCanvas();
+    }
   });
 }
 
-(function initDesigner() {
+(async function initDesigner() {
+  initCanvasListeners();
   const root = document.querySelector('[data-testid="process-designer-root"]');
   const initialProc = root ? root.getAttribute('data-initial-process') : '';
-  pdLoadOverview(initialProc);
+  const initialTab = root ? root.getAttribute('data-initial-tab') : '';
+  await pdLoadOverview(initialProc);
+  if (initialTab && document.getElementById('tab-' + initialTab)) {
+    pdSwitchTab(initialTab);
+  }
 })();
 </script>
 `)

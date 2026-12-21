@@ -286,3 +286,222 @@ func TestProcessDesignerPlugin_CRUDValidationDiagramAndCoreInterop(t *testing.T)
 	require.NoError(t, db.QueryRow(database.ConvertPlaceholders(`SELECT title FROM ticket WHERE id = ?`), ticketID).Scan(&updatedTitle))
 	assert.Equal(t, "Designer Approved "+sfx, updatedTitle)
 }
+
+func TestProcessDesignerPlugin_VisualCanvasSaveAndCoreInterop(t *testing.T) {
+	e := loadProcessDesignerPlugin(t)
+	db, err := database.GetDB()
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	// Verify canvas save endpoint is registered with admin middleware.
+	p, ok := e.mgr.Get("process-designer")
+	require.True(t, ok)
+	foundCanvasRoute := false
+	for _, r := range p.GKRegister().Routes {
+		if r.Path == "/api/plugins/process-designer/processes/:entity_id/canvas" && r.Method == "POST" {
+			foundCanvasRoute = true
+			assert.Contains(t, r.Middleware, "admin")
+			assert.Contains(t, r.Middleware, "auth")
+		}
+	}
+	assert.True(t, foundCanvasRoute, "expected POST /api/plugins/process-designer/processes/:entity_id/canvas route")
+
+	sfx := fmt.Sprintf("pdc%d", time.Now().UnixNano()%100000000)
+	act1ID := "Activity-Canvas-1-" + sfx
+	act2ID := "Activity-Canvas-2-" + sfx
+	act3ID := "Activity-Canvas-3-" + sfx
+	tr1ID := "Transition-Canvas-1-" + sfx
+	tr2ID := "Transition-Canvas-2-" + sfx
+	actnID := "TransitionAction-Canvas-" + sfx
+	procID := "Process-Canvas-" + sfx
+
+	var ticketID int
+	t.Cleanup(func() {
+		if ticketID > 0 {
+			_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM dynamic_field_value WHERE object_id = ?`), ticketID)
+			_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM ticket_history WHERE ticket_id = ?`), ticketID)
+			_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM article_data_mime WHERE article_id IN (SELECT id FROM article WHERE ticket_id = ?)`), ticketID)
+			_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM article WHERE ticket_id = ?`), ticketID)
+			_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM ticket WHERE id = ?`), ticketID)
+		}
+		_ = e.callMap("api_delete_process", map[string]any{"entity_id": procID})
+		_ = e.callMap("api_delete_activity", map[string]any{"entity_id": act1ID})
+		_ = e.callMap("api_delete_activity", map[string]any{"entity_id": act2ID})
+		_ = e.callMap("api_delete_activity", map[string]any{"entity_id": act3ID})
+		_ = e.callMap("api_delete_transition", map[string]any{"entity_id": tr1ID})
+		_ = e.callMap("api_delete_transition", map[string]any{"entity_id": tr2ID})
+		_ = e.callMap("api_delete_transition_action", map[string]any{"entity_id": actnID})
+	})
+
+	require.Equal(t, true, e.callMap("api_save_activity", map[string]any{"entity_id": act1ID, "name": "Start " + sfx})["success"])
+	require.Equal(t, true, e.callMap("api_save_activity", map[string]any{"entity_id": act2ID, "name": "Triage " + sfx})["success"])
+	require.Equal(t, true, e.callMap("api_save_activity", map[string]any{"entity_id": act3ID, "name": "Done " + sfx})["success"])
+	require.Equal(t, true, e.callMap("api_save_transition", map[string]any{"entity_id": tr1ID, "name": "To Triage"})["success"])
+	require.Equal(t, true, e.callMap("api_save_transition", map[string]any{
+		"entity_id":         tr2ID,
+		"name":              "Finish",
+		"condition_linking": "and",
+		"conditions": []map[string]any{
+			{
+				"type": "and",
+				"matchers": []map[string]any{
+					{"field": "PriorityID", "type": "String", "match": "4"},
+				},
+			},
+		},
+	})["success"])
+	require.Equal(t, true, e.callMap("api_save_transition_action", map[string]any{
+		"entity_id": actnID,
+		"name":      "Canvas Finalize " + sfx,
+		"module":    "TicketTitleSet",
+		"params":    []map[string]string{{"key": "Title", "value": "Canvas Done " + sfx}},
+	})["success"])
+
+	require.Equal(t, true, e.callMap("api_save_process", map[string]any{
+		"entity_id":       procID,
+		"name":            "Canvas Flow " + sfx,
+		"state_entity_id": "S1",
+		"start_activity":  act1ID,
+		"paths": []map[string]any{
+			{
+				"from_activity":        act1ID,
+				"transition_entity_id": tr1ID,
+				"to_activity":          act2ID,
+			},
+		},
+	})["success"])
+
+	// 1. Reposition nodes and add standalone 3rd activity via api_save_canvas.
+	canvasSave := e.callMap("api_save_canvas", map[string]any{
+		"entity_id":      procID,
+		"start_activity": act1ID,
+		"paths": []map[string]any{
+			{
+				"from_activity":        act1ID,
+				"transition_entity_id": tr1ID,
+				"to_activity":          act2ID,
+			},
+		},
+		"layout": map[string]any{
+			act1ID: map[string]any{"Left": 80, "Top": 100},
+			act2ID: map[string]any{"Left": 380, "Top": 100},
+			act3ID: map[string]any{"Left": 680, "Top": 240},
+		},
+	})
+	require.Equal(t, true, canvasSave["success"], canvasSave)
+
+	nodes, _ := canvasSave["nodes"].([]any)
+	require.Len(t, nodes, 3)
+	coordsByID := map[string][2]int{}
+	for _, rn := range nodes {
+		nm := rn.(map[string]any)
+		coordsByID[nm["entity_id"].(string)] = [2]int{int(nm["x"].(float64)), int(nm["y"].(float64))}
+	}
+	assert.Equal(t, [2]int{80, 100}, coordsByID[act1ID])
+	assert.Equal(t, [2]int{380, 100}, coordsByID[act2ID])
+	assert.Equal(t, [2]int{680, 240}, coordsByID[act3ID])
+	warnings, _ := canvasSave["warnings"].([]any)
+	assert.NotEmpty(t, warnings, "unlinked standalone canvas activity should trigger unreachable warning")
+
+	// 2. Reject invalid layout activity ID and duplicate transition edge.
+	badLayout := e.callMap("api_save_canvas", map[string]any{
+		"entity_id":      procID,
+		"start_activity": act1ID,
+		"paths":          []any{},
+		"layout": map[string]any{
+			"Activity-Missing-" + sfx: map[string]any{"Left": 40, "Top": 40},
+		},
+	})
+	assert.EqualValues(t, 422, badLayout["status"])
+	assert.NotEmpty(t, badLayout["field_errors"])
+
+	dupEdge := e.callMap("api_save_canvas", map[string]any{
+		"entity_id":      procID,
+		"start_activity": act1ID,
+		"paths": []map[string]any{
+			{"from_activity": act1ID, "transition_entity_id": tr1ID, "to_activity": act2ID},
+			{"from_activity": act1ID, "transition_entity_id": tr1ID, "to_activity": act3ID},
+		},
+	})
+	assert.EqualValues(t, 422, dupEdge["status"])
+	assert.NotEmpty(t, dupEdge["field_errors"])
+
+	// 3. Connect Act2 -> Act3 with transition action via canvas save.
+	wired := e.callMap("api_save_canvas", map[string]any{
+		"entity_id":      procID,
+		"start_activity": act1ID,
+		"paths": []map[string]any{
+			{
+				"from_activity":        act1ID,
+				"transition_entity_id": tr1ID,
+				"to_activity":          act2ID,
+			},
+			{
+				"from_activity":        act2ID,
+				"transition_entity_id": tr2ID,
+				"to_activity":          act3ID,
+				"transition_actions":   []string{actnID},
+			},
+		},
+		"layout": map[string]any{
+			act1ID: map[string]any{"Left": 100, "Top": 120},
+			act2ID: map[string]any{"Left": 400, "Top": 120},
+			act3ID: map[string]any{"Left": 700, "Top": 120},
+		},
+	})
+	require.Equal(t, true, wired["success"], wired)
+	require.Len(t, wired["nodes"].([]any), 3)
+	require.Len(t, wired["edges"].([]any), 2)
+	assert.Empty(t, wired["warnings"])
+
+	// 4. Verify core process engine reads exact layout coordinates and executes the canvas-wired workflow.
+	procSvc := process.NewService(db)
+	loaded, err := procSvc.LoadProcess(ctx, procID)
+	require.NoError(t, err)
+	assert.Equal(t, process.FlexInt(100), loaded.Process.Layout[act1ID].Left)
+	assert.Equal(t, process.FlexInt(120), loaded.Process.Layout[act1ID].Top)
+	assert.Equal(t, process.FlexInt(400), loaded.Process.Layout[act2ID].Left)
+	assert.Equal(t, process.FlexInt(700), loaded.Process.Layout[act3ID].Left)
+
+	if genName, _ := repository.TicketNumberGeneratorInfo(); genName == "" {
+		gen, gErr := ticketnumber.Resolve("DateChecksum", "10", nil)
+		require.NoError(t, gErr)
+		repository.SetTicketNumberGenerator(gen, ticketnumber.NewDBStore(db, "10"))
+	}
+	now := time.Now().UTC()
+	ownerID := 1
+	typeID := 1
+	tkt := &models.Ticket{
+		Title:             "Before Canvas " + sfx,
+		QueueID:           1,
+		TypeID:            &typeID,
+		TicketLockID:      1,
+		TicketStateID:     1,
+		TicketPriorityID:  4,
+		UserID:            &ownerID,
+		ResponsibleUserID: &ownerID,
+		CreateBy:          1,
+		ChangeBy:          1,
+		CreateTime:        now,
+		ChangeTime:        now,
+	}
+	require.NoError(t, repository.NewTicketRepository(db).Create(tkt))
+	ticketID = tkt.ID
+
+	_, err = procSvc.StartProcess(ctx, ticketID, procID, 1)
+	require.NoError(t, err)
+
+	step1, err := procSvc.StepProcess(ctx, ticketID, tr1ID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, act2ID, step1.ActivityEntityID)
+
+	step2, err := procSvc.EvaluateAndAdvance(ctx, ticketID, 1)
+	require.NoError(t, err)
+	assert.True(t, step2.Stepped)
+	assert.Equal(t, act3ID, step2.Status.ActivityEntityID)
+	assert.True(t, step2.Status.IsComplete)
+
+	var finalTitle string
+	require.NoError(t, db.QueryRow(database.ConvertPlaceholders(`SELECT title FROM ticket WHERE id = ?`), ticketID).Scan(&finalTitle))
+	assert.Equal(t, "Canvas Done "+sfx, finalTitle)
+}

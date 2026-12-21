@@ -348,7 +348,7 @@ A first-party open source plugin.
 
 #### 0.20.0 - Process designer plugin, visual
 
-- Drag-and-drop editing on the process diagram
+- [x] Drag-and-drop editing on the process diagram — interactive SVG visual designer in `plugins/process-designer` (`v1.1.0`) with draggable activity palette and quick-create, free node repositioning with 20px grid snapping, drag-to-connect transition handles with inline wire preview, dynamic edge routing, node/edge inspector editing, BFS auto-layout, undo/redo, canonical YAML `pm_process.layout` + `pm_process.config` persistence via `POST /api/plugins/process-designer/processes/:entity_id/canvas`, plus core process engine interop and Playwright E2E coverage ([plugins/process-designer/main.go](plugins/process-designer/main.go), [plugins/process-designer/README.md](plugins/process-designer/README.md), [internal/process/process_designer_plugin_integration_test.go](internal/process/process_designer_plugin_integration_test.go), [tests/e2e/playwright/process_designer_plugin_test.go](tests/e2e/playwright/process_designer_plugin_test.go))
 
 #### 1.0.0-rc - Release candidate
 
