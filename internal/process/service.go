@@ -175,9 +175,20 @@ func (s *Service) GetTicketProcessForInterface(ctx context.Context, ticketID int
 		activityID = def.Process.Config.StartActivity
 	}
 
-	outgoing := buildAvailableTransitions(def, activityID)
+	var ticket *models.Ticket
+	if s.ticketRepo != nil {
+		if t, tErr := s.ticketRepo.GetByID(uint(ticketID)); tErr == nil {
+			ticket = t
+		}
+	}
+
+	outgoing, err := buildEvaluatedTransitions(ctx, s, def, activityID, ticket)
+	if err != nil {
+		return nil, err
+	}
 	dialogs := buildAvailableDialogs(def, activityID, iface)
 	canStep := (def.Process.StateEntityID == StateActive || def.Process.StateEntityID == StateFadeAway) && len(outgoing) > 0
+	isComplete := len(outgoing) == 0
 
 	return &TicketProcessStatus{
 		TicketID:             ticketID,
@@ -189,8 +200,9 @@ func (s *Service) GetTicketProcessForInterface(ctx context.Context, ticketID int
 		ActivityName:         activityDisplayName(def, activityID),
 		AvailableDialogs:     dialogs,
 		AvailableTransitions: outgoing,
+		Pipeline:             s.buildPipelineProgress(ctx, def, ticketID, activityID, isComplete),
 		CanStep:              canStep,
-		IsComplete:           len(outgoing) == 0,
+		IsComplete:           isComplete,
 	}, nil
 }
 
@@ -237,23 +249,45 @@ func (s *Service) StepProcess(ctx context.Context, ticketID int, transitionEntit
 		currentActivityID = def.Process.Config.StartActivity
 	}
 
+	status, _, err := s.stepProcessInternal(ctx, ticket, def, currentActivityID, transitionEntityID, userID)
+	return status, err
+}
+
+func (s *Service) stepProcessInternal(
+	ctx context.Context,
+	ticket *models.Ticket,
+	def *ProcessDefinition,
+	currentActivityID string,
+	transitionEntityID string,
+	userID int,
+) (*TicketProcessStatus, []string, error) {
 	transitionEntityID = strings.TrimSpace(transitionEntityID)
 	stepMap, ok := def.Process.Config.Path[currentActivityID]
 	if !ok {
-		return nil, fmt.Errorf("%w: activity %s has no outgoing transitions", ErrInvalidTransition, currentActivityID)
+		return nil, nil, fmt.Errorf("%w: activity %s has no outgoing transitions", ErrInvalidTransition, currentActivityID)
 	}
 	step, ok := stepMap[transitionEntityID]
 	if !ok {
-		return nil, fmt.Errorf("%w: %s from activity %s", ErrInvalidTransition, transitionEntityID, currentActivityID)
+		return nil, nil, fmt.Errorf("%w: %s from activity %s", ErrInvalidTransition, transitionEntityID, currentActivityID)
 	}
 
 	nextActivityID := strings.TrimSpace(step.ActivityEntityID)
 	if nextActivityID == "" {
-		return nil, fmt.Errorf("%w: transition %s has empty target activity", ErrInvalidTransition, transitionEntityID)
+		return nil, nil, fmt.Errorf("%w: transition %s has empty target activity", ErrInvalidTransition, transitionEntityID)
 	}
 
-	if err := s.repo.SetTicketProcessFields(ctx, ticketID, def.Process.EntityID, nextActivityID, userID); err != nil {
-		return nil, err
+	if tr := def.Transitions[transitionEntityID]; tr != nil && len(tr.Config.Condition) > 0 {
+		snap, snapErr := s.loadTicketSnapshot(ctx, ticket)
+		if snapErr != nil {
+			return nil, nil, snapErr
+		}
+		if hasCond, matched := evaluateTransition(tr, snap); hasCond && !matched {
+			return nil, nil, fmt.Errorf("%w: transition %s from %s", ErrTransitionConditionNotMet, transitionEntityID, currentActivityID)
+		}
+	}
+
+	if err := s.repo.SetTicketProcessFields(ctx, ticket.ID, def.Process.EntityID, nextActivityID, userID); err != nil {
+		return nil, nil, err
 	}
 
 	prevActivityName := activityDisplayName(def, currentActivityID)
@@ -263,15 +297,21 @@ func (s *Service) StepProcess(ctx context.Context, ticketID int, transitionEntit
 
 	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
 		formatDynamicFieldHistoryName(FieldActivityID, nextActivityID, currentActivityID)); err != nil {
-		return nil, fmt.Errorf("record activity field history: %w", err)
+		return nil, nil, fmt.Errorf("record activity field history: %w", err)
 	}
 
 	stepMsg := fmt.Sprintf("Process %q: %s -> %s (via %s)", def.Process.Name, prevActivityName, nextActivityName, transitionName)
 	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeProcessStep, stepMsg); err != nil {
-		return nil, fmt.Errorf("record process step history: %w", err)
+		return nil, nil, fmt.Errorf("record process step history: %w", err)
 	}
 
-	return s.GetTicketProcess(ctx, ticketID)
+	executed, err := s.executeTransitionActions(ctx, ticket, def, step.TransitionAction, userID)
+	if err != nil {
+		return nil, executed, err
+	}
+
+	status, err := s.GetTicketProcessForInterface(ctx, ticket.ID, InterfaceAgent)
+	return status, executed, err
 }
 
 func (s *Service) recordHistory(

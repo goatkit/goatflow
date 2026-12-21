@@ -391,6 +391,34 @@ func (r *Repository) GetProcessPreferences(ctx context.Context, processEntityID 
 	return prefs, rows.Err()
 }
 
+// SetProcessPreference upserts a single preference key/value pair in pm_process_preferences.
+func (r *Repository) SetProcessPreference(ctx context.Context, processEntityID, key, value string) error {
+	ctx, _, err := r.ensureReady(ctx)
+	if err != nil {
+		return err
+	}
+	processEntityID = strings.TrimSpace(processEntityID)
+	key = strings.TrimSpace(key)
+	if processEntityID == "" || key == "" {
+		return nil
+	}
+
+	if _, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		DELETE FROM pm_process_preferences
+		WHERE process_entity_id = ? AND preferences_key = ?
+	`), processEntityID, key); err != nil {
+		return fmt.Errorf("clear process preference %s.%s: %w", processEntityID, key, err)
+	}
+
+	if _, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		INSERT INTO pm_process_preferences (process_entity_id, preferences_key, preferences_value)
+		VALUES (?, ?, ?)
+	`), processEntityID, key, value); err != nil {
+		return fmt.Errorf("save process preference %s.%s: %w", processEntityID, key, err)
+	}
+	return nil
+}
+
 // UpsertProcess inserts or updates a pm_process row using canonical YAML for layout and config.
 func (r *Repository) UpsertProcess(ctx context.Context, p *Process, userID int) error {
 	ctx, defaultUser, err := r.ensureReady(ctx)

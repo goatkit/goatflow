@@ -372,3 +372,117 @@ Process:
 	require.Equal(t, http.StatusOK, wCustPost.Code, wCustPost.Body.String())
 	assert.Contains(t, wCustPost.Body.String(), doneActID)
 }
+
+func TestAPIProcessTransitionsActionsAndPipeline(t *testing.T) {
+	f := newAuthzFixture(t)
+	suffix := fmt.Sprintf("pp%d", time.Now().UnixNano()%100000000)
+	procID := "Process-APIPipe-" + suffix
+
+	t.Cleanup(func() {
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM article_data_mime WHERE article_id IN (SELECT id FROM article WHERE ticket_id = ?)`), f.ticketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM article WHERE ticket_id = ?`), f.ticketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM ticket_history WHERE ticket_id = ?`), f.ticketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM dynamic_field_value WHERE object_id = ?`), f.ticketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_process_preferences WHERE process_entity_id = ?`), procID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_process WHERE entity_id = ?`), procID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_entity_sync WHERE entity_id LIKE ?`), "%"+suffix+"%")
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_activity WHERE entity_id LIKE ?`), "%"+suffix+"%")
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_transition WHERE entity_id LIKE ?`), "%"+suffix+"%")
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_transition_action WHERE entity_id LIKE ?`), "%"+suffix+"%")
+	})
+
+	adminTok := testSessionToken(t, 1, "root@localhost", "root@localhost", "Admin", true, 0)
+	sendJSON := func(method, target string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			require.NoError(t, err)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, target, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		req.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		return w
+	}
+
+	pipePayload := process.PipelineCreateRequest{
+		EntityID: procID,
+		Name:     "API Pipeline " + suffix,
+		Stages: []process.PipelineStageInput{
+			{
+				ID:   "Stage-1-" + suffix,
+				Name: "Intake",
+				Transitions: []process.PipelineTransitionInput{
+					{
+						ID:            "Tr-Cond-" + suffix,
+						Name:          "High Priority Fast-Track",
+						TargetStageID: "Stage-2-" + suffix,
+						Condition: &process.PipelineConditionInput{
+							Linking: "and",
+							Fields: map[string]process.PipelineFieldMatch{
+								"Priority": {Type: "String", Match: "4"},
+							},
+						},
+						Actions: []process.PipelineActionInput{
+							{
+								Name:   "Set Title",
+								Module: "TicketTitleSet",
+								Config: map[string]any{"Title": "Escalated Pipeline Ticket " + suffix},
+							},
+						},
+					},
+				},
+			},
+			{
+				ID:   "Stage-2-" + suffix,
+				Name: "Escalated",
+			},
+			{
+				ID:   "Stage-3-" + suffix,
+				Name: "Done",
+			},
+		},
+	}
+
+	// Create pipeline via API.
+	wCreate := sendJSON(http.MethodPost, "/api/v1/processes/pipelines", pipePayload)
+	require.Equal(t, http.StatusOK, wCreate.Code, wCreate.Body.String())
+
+	// Start pipeline on fixture ticket (priority is not 4).
+	_, err := f.db.Exec(database.ConvertPlaceholders(`UPDATE ticket SET ticket_priority_id = 3 WHERE id = ?`), f.ticketID)
+	require.NoError(t, err)
+	wStart := sendJSON(http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/process/start", f.ticketID), map[string]any{"process_entity_id": procID})
+	require.Equal(t, http.StatusOK, wStart.Code, wStart.Body.String())
+
+	// Manual step on unmet condition returns 409 Conflict.
+	wBlocked := sendJSON(http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/process/step", f.ticketID), map[string]any{"transition_entity_id": "Tr-Cond-" + suffix})
+	assert.Equal(t, http.StatusConflict, wBlocked.Code)
+
+	// Set priority to 4 and evaluate -> advances and executes TicketTitleSet action.
+	_, err = f.db.Exec(database.ConvertPlaceholders(`UPDATE ticket SET ticket_priority_id = 4 WHERE id = ?`), f.ticketID)
+	require.NoError(t, err)
+	wEval := sendJSON(http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/process/evaluate", f.ticketID), nil)
+	require.Equal(t, http.StatusOK, wEval.Code, wEval.Body.String())
+	assert.Contains(t, wEval.Body.String(), "Stage-2-"+suffix)
+
+	var updatedTitle string
+	require.NoError(t, f.db.QueryRow(database.ConvertPlaceholders(`SELECT title FROM ticket WHERE id = ?`), f.ticketID).Scan(&updatedTitle))
+	assert.Equal(t, "Escalated Pipeline Ticket "+suffix, updatedTitle)
+
+	// Ticket pipeline progress endpoint reports stage completion.
+	wProg := sendJSON(http.MethodGet, fmt.Sprintf("/api/v1/tickets/%d/process/pipeline", f.ticketID), nil)
+	require.Equal(t, http.StatusOK, wProg.Code, wProg.Body.String())
+	assert.Contains(t, wProg.Body.String(), `"percent_complete":33`)
+
+	// Process pipeline board groups ticket into Stage-2.
+	wBoard := sendJSON(http.MethodGet, "/api/v1/processes/"+procID+"/pipeline", nil)
+	require.Equal(t, http.StatusOK, wBoard.Code, wBoard.Body.String())
+	assert.Contains(t, wBoard.Body.String(), `"total_tickets":1`)
+}

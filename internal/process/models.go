@@ -49,28 +49,36 @@ const (
 	EntityTypeTransitionAction = "TransitionAction"
 )
 
-// Ticket history type names recorded on process start, dialog submit, and step transitions.
+// Ticket history type names recorded on process start, dialog submit, actions, and step transitions.
 const (
 	HistoryTypeProcessStart       = "ProcessStart"
 	HistoryTypeProcessStep        = "ProcessStep"
 	HistoryTypeDialogSubmit       = "ProcessDialogSubmit"
+	HistoryTypeTransitionAction   = "ProcessTransitionAction"
 	HistoryTypeDynamicFieldUpdate = "TicketDynamicFieldUpdate"
+)
+
+// Process preference keys stored in pm_process_preferences for multi-stage pipelines.
+const (
+	PrefPipelineMode       = "pipeline_mode"
+	PrefPipelineStageOrder = "pipeline_stage_order"
 )
 
 // Sentinel errors returned by process engine operations.
 var (
-	ErrProcessNotFound        = errors.New("process not found")
-	ErrProcessExists          = errors.New("process already exists")
-	ErrProcessNotActive       = errors.New("process is not active for new assignments")
-	ErrProcessInactive        = errors.New("process is inactive and cannot step tickets")
-	ErrTicketAlreadyInProcess = errors.New("ticket is already enrolled in a process")
-	ErrTicketNotInProcess     = errors.New("ticket is not enrolled in a process")
-	ErrInvalidTransition      = errors.New("transition is not valid from current activity")
-	ErrTicketNotFound         = errors.New("ticket not found")
-	ErrInvalidProcessExport   = errors.New("invalid process export")
-	ErrDialogNotFound         = errors.New("activity dialog not available for current activity")
-	ErrDialogForbidden        = errors.New("activity dialog is not permitted on this interface")
-	ErrDialogValidation       = errors.New("activity dialog validation failed")
+	ErrProcessNotFound           = errors.New("process not found")
+	ErrProcessExists             = errors.New("process already exists")
+	ErrProcessNotActive          = errors.New("process is not active for new assignments")
+	ErrProcessInactive           = errors.New("process is inactive and cannot step tickets")
+	ErrTicketAlreadyInProcess    = errors.New("ticket is already enrolled in a process")
+	ErrTicketNotInProcess        = errors.New("ticket is not enrolled in a process")
+	ErrInvalidTransition         = errors.New("transition is not valid from current activity")
+	ErrTransitionConditionNotMet = errors.New("transition conditions are not met")
+	ErrTicketNotFound            = errors.New("ticket not found")
+	ErrInvalidProcessExport      = errors.New("invalid process export")
+	ErrDialogNotFound            = errors.New("activity dialog not available for current activity")
+	ErrDialogForbidden           = errors.New("activity dialog is not permitted on this interface")
+	ErrDialogValidation          = errors.New("activity dialog validation failed")
 )
 
 // DialogValidationError holds per-field validation messages for an activity dialog submission.
@@ -448,6 +456,9 @@ type AvailableTransition struct {
 	TransitionName         string `json:"transition_name"`
 	TargetActivityEntityID string `json:"target_activity_entity_id"`
 	TargetActivityName     string `json:"target_activity_name"`
+	HasConditions          bool   `json:"has_conditions"`
+	Matched                bool   `json:"matched"`
+	ActionCount            int    `json:"action_count"`
 }
 
 // DialogSummary describes an activity dialog available to execute on the current activity.
@@ -528,6 +539,115 @@ type DialogSubmitResult struct {
 	UpdatedFields      []string             `json:"updated_fields,omitempty"`
 }
 
+// PipelineStage represents a single stage within a ticket's pipeline progress tracker.
+type PipelineStage struct {
+	EntityID    string     `json:"entity_id"`
+	Name        string     `json:"name"`
+	Order       int        `json:"order"`
+	Status      string     `json:"status"`
+	EnteredAt   *time.Time `json:"entered_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	IsTerminal  bool       `json:"is_terminal"`
+}
+
+// PipelineProgress summarizes ordered multi-stage progress for a ticket in a process/pipeline.
+type PipelineProgress struct {
+	ProcessEntityID   string          `json:"process_entity_id"`
+	ProcessName       string          `json:"process_name"`
+	TotalStages       int             `json:"total_stages"`
+	CompletedStages   int             `json:"completed_stages"`
+	CurrentStageIndex int             `json:"current_stage_index"`
+	PercentComplete   int             `json:"percent_complete"`
+	Stages            []PipelineStage `json:"stages"`
+}
+
+// PipelineBoardTicket summarizes an enrolled ticket inside a pipeline stage column.
+type PipelineBoardTicket struct {
+	TicketID     int       `json:"ticket_id"`
+	TicketNumber string    `json:"ticket_number"`
+	Title        string    `json:"title"`
+	StateName    string    `json:"state_name"`
+	PriorityName string    `json:"priority_name"`
+	OwnerLogin   string    `json:"owner_login,omitempty"`
+	ChangeTime   time.Time `json:"change_time"`
+}
+
+// PipelineBoardStage summarizes one column of an admin process pipeline board.
+type PipelineBoardStage struct {
+	EntityID   string                `json:"entity_id"`
+	Name       string                `json:"name"`
+	Order      int                   `json:"order"`
+	IsTerminal bool                  `json:"is_terminal"`
+	TicketCount int                  `json:"ticket_count"`
+	Tickets    []PipelineBoardTicket `json:"tickets"`
+}
+
+// PipelineBoard aggregates all stages and enrolled tickets for a process.
+type PipelineBoard struct {
+	ProcessEntityID   string               `json:"process_entity_id"`
+	ProcessName       string               `json:"process_name"`
+	StateEntityID     string               `json:"state_entity_id"`
+	StateLabel        string               `json:"state_label"`
+	Description       string               `json:"description,omitempty"`
+	TotalTickets      int                  `json:"total_tickets"`
+	CompletedTickets  int                  `json:"completed_tickets"`
+	CompletionPercent int                  `json:"completion_percent"`
+	Stages            []PipelineBoardStage `json:"stages"`
+}
+
+// PipelineFieldMatch defines one field condition matcher in a pipeline transition.
+type PipelineFieldMatch struct {
+	Type  string `json:"type"`
+	Match string `json:"match"`
+}
+
+// PipelineConditionInput defines transition condition groups for CreatePipeline.
+type PipelineConditionInput struct {
+	Linking string                        `json:"linking,omitempty"`
+	Fields  map[string]PipelineFieldMatch `json:"fields"`
+}
+
+// PipelineActionInput defines an automated action triggered when a pipeline transition fires.
+type PipelineActionInput struct {
+	Name   string         `json:"name,omitempty"`
+	Module string         `json:"module"`
+	Config map[string]any `json:"config"`
+}
+
+// PipelineTransitionInput defines a transition out of a pipeline stage.
+type PipelineTransitionInput struct {
+	ID            string                  `json:"id,omitempty"`
+	Name          string                  `json:"name"`
+	TargetStageID string                  `json:"target_stage_id,omitempty"`
+	Condition     *PipelineConditionInput `json:"condition,omitempty"`
+	Actions       []PipelineActionInput   `json:"actions,omitempty"`
+}
+
+// PipelineStageInput defines a stage in CreatePipeline.
+type PipelineStageInput struct {
+	ID          string                    `json:"id,omitempty"`
+	Name        string                    `json:"name"`
+	Transitions []PipelineTransitionInput `json:"transitions,omitempty"`
+}
+
+// PipelineCreateRequest compiles a multi-stage workflow pipeline into OTRS pm_* rows.
+type PipelineCreateRequest struct {
+	EntityID      string               `json:"entity_id"`
+	Name          string               `json:"name"`
+	Description   string               `json:"description,omitempty"`
+	StateEntityID string               `json:"state_entity_id,omitempty"`
+	Overwrite     bool                 `json:"overwrite,omitempty"`
+	Stages        []PipelineStageInput `json:"stages"`
+}
+
+// EvaluateResult reports the result of evaluating conditional transitions on a ticket.
+type EvaluateResult struct {
+	Status             *TicketProcessStatus `json:"status"`
+	Stepped            bool                 `json:"stepped"`
+	TransitionEntityID string               `json:"transition_entity_id,omitempty"`
+	ExecutedActions    []string             `json:"executed_actions,omitempty"`
+}
+
 // TicketProcessStatus represents a ticket's current position in an enrolled process.
 type TicketProcessStatus struct {
 	TicketID             int                   `json:"ticket_id"`
@@ -539,6 +659,7 @@ type TicketProcessStatus struct {
 	ActivityName         string                `json:"activity_name"`
 	AvailableDialogs     []DialogSummary       `json:"available_dialogs,omitempty"`
 	AvailableTransitions []AvailableTransition `json:"available_transitions"`
+	Pipeline             *PipelineProgress     `json:"pipeline,omitempty"`
 	CanStep              bool                  `json:"can_step"`
 	IsComplete           bool                  `json:"is_complete"`
 }

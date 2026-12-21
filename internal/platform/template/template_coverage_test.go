@@ -113,6 +113,7 @@ var AllPageTemplates = map[string]bool{
 	"pages/admin/plugin_uis.pongo2":                    true,
 	"pages/admin/processes.pongo2":                     true,
 	"pages/admin/process_import.pongo2":                true,
+	"pages/admin/process_pipeline.pongo2":              true,
 	"pages/plugin_wrapper.pongo2":                      true,
 
 	// Agent templates
@@ -1228,6 +1229,52 @@ func TestAllAdminTemplatesRender(t *testing.T) {
 			name:     "admin/process_import",
 			template: "pages/admin/process_import.pongo2",
 			ctx:      adminContext(),
+		},
+		{
+			name:     "admin/process_pipeline",
+			template: "pages/admin/process_pipeline.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := adminContext()
+				ctx["Board"] = map[string]interface{}{
+					"ProcessEntityID":   "Process-Test1",
+					"ProcessName":       "Incident Triage",
+					"StateEntityID":     "S1",
+					"StateLabel":        "Active",
+					"Description":       "Standard triage pipeline",
+					"TotalTickets":      3,
+					"CompletedTickets":  1,
+					"CompletionPercent": 33,
+					"Stages": []map[string]interface{}{
+						{
+							"EntityID":    "Activity-Stage1",
+							"Name":        "Triage",
+							"Order":       1,
+							"IsTerminal":  false,
+							"TicketCount": 2,
+							"Tickets": []map[string]interface{}{
+								{
+									"TicketID":     101,
+									"TicketNumber": "20261221001",
+									"Title":        "Sample stage ticket",
+									"StateName":    "open",
+									"PriorityName": "3 normal",
+									"OwnerLogin":   "admin",
+									"ChangeTime":   "2026-12-21T10:00:00Z",
+								},
+							},
+						},
+						{
+							"EntityID":    "Activity-Stage2",
+							"Name":        "Done",
+							"Order":       2,
+							"IsTerminal":  true,
+							"TicketCount": 1,
+							"Tickets":     []map[string]interface{}{},
+						},
+					},
+				}
+				return ctx
+			}(),
 		},
 		{
 			name:     "admin/webhooks",

@@ -173,6 +173,10 @@ func (s *Service) GetActivityDialog(ctx context.Context, ticketID int, dialogEnt
 		return nil, err
 	}
 
+	transitions, err := buildEvaluatedTransitions(ctx, s, def, actID, ticket)
+	if err != nil {
+		return nil, err
+	}
 	entries := orderedDialogFields(dlg)
 	spec := &DialogSpec{
 		TicketID:             ticket.ID,
@@ -188,9 +192,15 @@ func (s *Service) GetActivityDialog(ctx context.Context, ticketID int, dialogEnt
 		SubmitButtonText:     dlg.Config.SubmitButtonText,
 		Interface:            iface,
 		Fields:               make([]DialogFieldSpec, 0, len(entries)),
-		AvailableTransitions: buildAvailableTransitions(def, actID),
+		AvailableTransitions: transitions,
 	}
-	if len(spec.AvailableTransitions) == 1 {
+	for _, tr := range transitions {
+		if tr.HasConditions && tr.Matched {
+			spec.AutoAdvanceTransitionID = tr.TransitionEntityID
+			break
+		}
+	}
+	if spec.AutoAdvanceTransitionID == "" && len(spec.AvailableTransitions) == 1 && !spec.AvailableTransitions[0].HasConditions {
 		spec.AutoAdvanceTransitionID = spec.AvailableTransitions[0].TransitionEntityID
 	}
 
@@ -247,8 +257,6 @@ func (s *Service) SubmitActivityDialog(ctx context.Context, req DialogSubmitRequ
 		if !found {
 			return nil, fmt.Errorf("%w: %s from activity %s", ErrInvalidTransition, chosenTransID, actID)
 		}
-	} else if (req.Advance == nil || *req.Advance) && len(outgoing) == 1 {
-		chosenTransID = outgoing[0].TransitionEntityID
 	}
 
 	fieldErrors := make(map[string]string)
@@ -305,10 +313,31 @@ func (s *Service) SubmitActivityDialog(ctx context.Context, req DialogSubmitRequ
 
 	stepped := false
 	var nextStatus *TicketProcessStatus
+	if chosenTransID == "" && (req.Advance == nil || *req.Advance) {
+		evaluated, evalErr := buildEvaluatedTransitions(ctx, s, def, actID, ticket)
+		if evalErr != nil {
+			return nil, evalErr
+		}
+		for _, tr := range evaluated {
+			if tr.HasConditions && tr.Matched {
+				chosenTransID = tr.TransitionEntityID
+				break
+			}
+		}
+		if chosenTransID == "" && len(evaluated) == 1 && !evaluated[0].HasConditions {
+			chosenTransID = evaluated[0].TransitionEntityID
+		}
+	}
 	if chosenTransID != "" {
-		nextStatus, err = s.StepProcess(ctx, ticket.ID, chosenTransID, userID)
+		nextStatus, _, err = s.stepProcessInternal(ctx, ticket, def, actID, chosenTransID, userID)
 		if err != nil {
 			return nil, err
+		}
+		if iface == InterfaceCustomer {
+			nextStatus, err = s.GetTicketProcessForInterface(ctx, ticket.ID, iface)
+			if err != nil {
+				return nil, err
+			}
 		}
 		stepped = true
 	} else {

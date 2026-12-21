@@ -574,10 +574,20 @@ spec:
           middleware:
               - admin
           description: "Import or dry-run validate an OTRS process YAML export (admin only)"
+        - path: /processes/pipelines
+          method: POST
+          handler: HandleAPICreatePipeline
+          middleware:
+              - admin
+          description: "Create a multi-stage workflow pipeline with conditional transitions and actions (admin only)"
         - path: /processes/:entity_id
           method: GET
           handler: HandleAPIGetProcess
           description: "Get process definition graph by entity_id"
+        - path: /processes/:entity_id/pipeline
+          method: GET
+          handler: HandleAPIGetProcessPipeline
+          description: "Get pipeline stages and enrolled ticket progress board"
         - path: /processes/:entity_id
           method: DELETE
           handler: HandleAPIDeleteProcess
@@ -602,6 +612,18 @@ spec:
           middleware:
               - ticket_access_rw
           description: "Step a ticket along a process transition"
+        - path: /tickets/:id/process/evaluate
+          method: POST
+          handler: HandleAPIEvaluateTicketProcess
+          middleware:
+              - ticket_access_rw
+          description: "Evaluate conditional transitions on a ticket and execute matching transition actions"
+        - path: /tickets/:id/process/pipeline
+          method: GET
+          handler: HandleAPIGetTicketPipelineProgress
+          middleware:
+              - ticket_access_ro
+          description: "Get ticket's ordered multi-stage pipeline progress"
         - path: /tickets/:id/process/dialogs/:dialog_id
           method: GET
           handler: HandleAPIGetTicketProcessDialog

@@ -478,3 +478,229 @@ Process:
 	require.NoError(t, err)
 	assert.Equal(t, 0, cnt, "completed process at Done should have no remaining customer dialogs")
 }
+
+func TestProcessTransitionsActionsAndPipelinePlaywright(t *testing.T) {
+	browser := helpers.NewBrowserHelper(t)
+	require.NoError(t, browser.Setup())
+	defer browser.TearDown()
+
+	auth := helpers.NewAuthHelper(browser)
+	require.NoError(t, auth.LoginAsAdmin())
+
+	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1000000000)
+	procID := "Process-Pipe-" + sfx
+	procName := "E2E Pipeline " + sfx
+	stage1 := "Activity-Review-" + sfx
+	stage2 := "Activity-Fulfill-" + sfx
+	stage3 := "Activity-Done-" + sfx
+	trAuto := "Transition-AutoApprove-" + sfx
+	approvedTitle := "Approved Pipeline Ticket " + sfx
+	actionNoteBody := "Transition action executed " + sfx
+
+	// Registered after browser.TearDown() so LIFO cleanup executes while browser.Page is still open.
+	defer func() {
+		_, _ = browser.Page.Evaluate(fmt.Sprintf(`async () => {
+			await fetch('/admin/api/processes/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+		}`, procID))
+	}()
+
+	// 1. Create a 3-stage pipeline via /api/v1/processes/pipelines
+	_, err := browser.Page.Evaluate(fmt.Sprintf(`async () => {
+		const resp = await fetch('/api/v1/processes/pipelines', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+			credentials: 'same-origin',
+			body: JSON.stringify({
+				entity_id: '%s',
+				name: '%s',
+				description: 'Playwright pipeline E2E',
+				state_entity_id: 'S1',
+				overwrite: true,
+				stages: [
+					{
+						id: '%s',
+						name: 'Review',
+						transitions: [
+							{
+								id: '%s',
+								name: 'Auto Approve',
+								target_stage_id: '%s',
+								condition: {
+									linking: 'and',
+									fields: {
+										PriorityID: { type: 'String', match: '4' }
+									}
+								},
+								actions: [
+									{
+										name: 'Stamp Approved Title',
+										module: 'TicketTitleSet',
+										config: { Title: '%s' }
+									},
+									{
+										name: 'Add Approval Note',
+										module: 'TicketArticleCreate',
+										config: {
+											Subject: 'Pipeline Auto-Approved',
+											Body: '%s',
+											SenderType: 'agent',
+											IsVisibleForCustomer: '0'
+										}
+									}
+								]
+							}
+						]
+					},
+					{ id: '%s', name: 'Fulfillment' },
+					{ id: '%s', name: 'Done' }
+				]
+			})
+		});
+		if (!resp.ok) {
+			throw new Error('create pipeline failed: ' + resp.status + ' ' + await resp.text());
+		}
+		return await resp.json();
+	}`, procID, procName, stage1, trAuto, stage2, approvedTitle, actionNoteBody, stage2, stage3))
+	require.NoError(t, err)
+
+	// 2. Create a ticket with priority_id=3 (normal)
+	createdTicketIDVal, err := browser.Page.Evaluate(fmt.Sprintf(`async () => {
+		const resp = await fetch('/api/tickets', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+			credentials: 'same-origin',
+			body: JSON.stringify({
+				subject: 'Pipeline E2E Ticket %s',
+				title: 'Pipeline E2E Ticket %s',
+				queue_id: '1',
+				priority_id: '3',
+				state_id: '1',
+				body: 'Initial pipeline E2E ticket body',
+				customer_email: 'pipe-e2e-%s@example.com',
+				type_id: '1'
+			})
+		});
+		if (!resp.ok) {
+			throw new Error('create ticket failed: ' + resp.status + ' ' + await resp.text());
+		}
+		const payload = await resp.json();
+		const data = (payload && payload.data) ? payload.data : payload;
+		return String(data.id);
+	}`, sfx, sfx, sfx))
+	require.NoError(t, err)
+	ticketID := fmt.Sprintf("%v", createdTicketIDVal)
+	require.NotEmpty(t, ticketID)
+
+	// 3. Open /ticket/:id and enroll the ticket into the pipeline
+	_, err = browser.Page.Goto(browser.Config.BaseURL+"/ticket/"+ticketID, playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	require.NoError(t, err)
+	require.NoError(t, browser.Page.Locator("#ticket-process-card").WaitFor())
+	_, err = browser.Page.Locator("#startProcessSelect").SelectOption(playwright.SelectOptionValues{Values: &[]string{procID}})
+	require.NoError(t, err)
+	require.NoError(t, browser.Page.Locator("#startProcessBtn").Click())
+
+	// 4. Verify pipeline progress bar and disabled unmet conditional transition button
+	progressLoc := browser.Page.Locator(`[data-testid="process-pipeline-progress"]`)
+	require.NoError(t, progressLoc.WaitFor())
+
+	s1Status, err := browser.Page.Locator(fmt.Sprintf(`[data-testid="pipeline-stage-%s"]`, stage1)).GetAttribute("data-stage-status")
+	require.NoError(t, err)
+	assert.Equal(t, "current", s1Status)
+	s2Status, err := browser.Page.Locator(fmt.Sprintf(`[data-testid="pipeline-stage-%s"]`, stage2)).GetAttribute("data-stage-status")
+	require.NoError(t, err)
+	assert.Equal(t, "pending", s2Status)
+	s3Status, err := browser.Page.Locator(fmt.Sprintf(`[data-testid="pipeline-stage-%s"]`, stage3)).GetAttribute("data-stage-status")
+	require.NoError(t, err)
+	assert.Equal(t, "pending", s3Status)
+
+	trBtn := browser.Page.Locator(fmt.Sprintf(`button[data-transition-id="%s"]`, trAuto))
+	require.NoError(t, trBtn.WaitFor())
+	condMatched, err := trBtn.GetAttribute("data-condition-matched")
+	require.NoError(t, err)
+	assert.Equal(t, "false", condMatched)
+	isDisabled, err := trBtn.IsDisabled()
+	require.NoError(t, err)
+	assert.True(t, isDisabled, "unmet conditional transition button should be disabled")
+
+	// 5. Update priority_id to 4 and evaluate transitions -> advances to Fulfillment & runs actions
+	evalRaw, err := browser.Page.Evaluate(fmt.Sprintf(`async () => {
+		const upResp = await fetch('/api/v1/tickets/%s', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+			credentials: 'same-origin',
+			body: JSON.stringify({ priority_id: 4 })
+		});
+		if (!upResp.ok) {
+			throw new Error('update priority failed: ' + upResp.status + ' ' + await upResp.text());
+		}
+		const evalResp = await fetch('/agent/tickets/%s/process/evaluate', {
+			method: 'POST',
+			headers: { 'Accept': 'application/json' },
+			credentials: 'same-origin'
+		});
+		if (!evalResp.ok) {
+			throw new Error('evaluate process failed: ' + evalResp.status + ' ' + await evalResp.text());
+		}
+		return await evalResp.json();
+	}`, ticketID, ticketID))
+	require.NoError(t, err)
+	evalMap, ok := evalRaw.(map[string]any)
+	require.True(t, ok)
+	evaluation, ok := evalMap["evaluation"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, true, evaluation["stepped"])
+	assert.Equal(t, trAuto, evaluation["transition_entity_id"])
+
+	// 6. Reload ticket detail and verify stage advancement, updated title, and action note
+	_, err = browser.Page.Goto(browser.Config.BaseURL+"/ticket/"+ticketID, playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	require.NoError(t, err)
+	require.NoError(t, browser.Page.Locator(`[data-testid="process-current-activity"]`).Filter(playwright.LocatorFilterOptions{HasText: "Fulfillment"}).WaitFor())
+
+	s1Status, err = browser.Page.Locator(fmt.Sprintf(`[data-testid="pipeline-stage-%s"]`, stage1)).GetAttribute("data-stage-status")
+	require.NoError(t, err)
+	assert.Equal(t, "completed", s1Status)
+	s2Status, err = browser.Page.Locator(fmt.Sprintf(`[data-testid="pipeline-stage-%s"]`, stage2)).GetAttribute("data-stage-status")
+	require.NoError(t, err)
+	assert.Equal(t, "current", s2Status)
+
+	bodyText, err := browser.Page.Locator("body").TextContent()
+	require.NoError(t, err)
+	assert.Contains(t, bodyText, approvedTitle)
+	assert.Contains(t, bodyText, actionNoteBody)
+
+	// 7. Verify /admin/processes links to pipeline board and the board renders ticket in stage 2
+	tracker := attachNavTracker(browser.Page)
+	tracker.start()
+	resp, err := browser.Page.Goto(browser.Config.BaseURL+"/admin/processes", playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	jsErrs, http5xx := tracker.stop()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.Status())
+	assert.Empty(t, jsErrs)
+	assert.Empty(t, http5xx)
+
+	pipeLink := browser.Page.Locator(fmt.Sprintf(`a[href="/admin/processes/%s/pipeline"]`, procID))
+	require.NoError(t, pipeLink.WaitFor())
+
+	tracker.start()
+	resp, err = browser.Page.Goto(browser.Config.BaseURL+"/admin/processes/"+procID+"/pipeline", playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	jsErrs, http5xx = tracker.stop()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.Status())
+	assert.Empty(t, jsErrs, "JS errors on pipeline board: %v", jsErrs)
+	assert.Empty(t, http5xx, "HTTP 5xx on pipeline board: %v", http5xx)
+
+	boardTitle, err := browser.Page.Locator(`[data-testid="pipeline-board-title"]`).TextContent()
+	require.NoError(t, err)
+	assert.Contains(t, boardTitle, procName)
+	require.NoError(t, browser.Page.Locator(fmt.Sprintf(`[data-testid="pipeline-stage-column-%s"] [data-testid="pipeline-ticket-%s"]`, stage2, ticketID)).WaitFor())
+}

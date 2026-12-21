@@ -7302,6 +7302,123 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DialogValidationErrorResponse'
+  /api/v1/processes/pipelines:
+    post:
+      operationId: createProcessPipeline
+      summary: Create a multi-stage workflow pipeline (admin only)
+      description: Compiles a multi-stage pipeline with optional conditional transitions and automated actions into OTRS `pm_*` records.
+      tags:
+      - Processes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PipelineCreateRequest'
+      responses:
+        '200':
+          description: Created or updated pipeline summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/ProcessImportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/processes/{entity_id}/pipeline:
+    get:
+      operationId: getProcessPipeline
+      summary: Get a process pipeline board
+      description: Returns ordered stages and enrolled tickets grouped by stage for a process.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      responses:
+        '200':
+          description: Pipeline stage board
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/PipelineBoard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/tickets/{id}/process/evaluate:
+    post:
+      operationId: evaluateTicketProcess
+      summary: Evaluate conditional transitions on a ticket
+      description: Evaluates outgoing conditional transitions against live ticket data and executes matching transition actions.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/TicketIdPath'
+      responses:
+        '200':
+          description: Evaluation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/EvaluateResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/tickets/{id}/process/pipeline:
+    get:
+      operationId: getTicketPipelineProgress
+      summary: Get ticket multi-stage pipeline progress
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/TicketIdPath'
+      responses:
+        '200':
+          description: Ticket pipeline progress
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  enrolled:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/PipelineProgress'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 components:
   securitySchemes:
     bearerAuth:
@@ -9475,6 +9592,12 @@ components:
           type: string
         target_activity_name:
           type: string
+        has_conditions:
+          type: boolean
+        matched:
+          type: boolean
+        action_count:
+          type: integer
     TicketProcessStatus:
       type: object
       nullable: true
@@ -9501,6 +9624,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AvailableTransition'
+        pipeline:
+          $ref: '#/components/schemas/PipelineProgress'
         can_step:
           type: boolean
         is_complete:
@@ -9630,6 +9755,201 @@ components:
         field_errors:
           type: object
           additionalProperties:
+            type: string
+    PipelineStage:
+      type: object
+      properties:
+        entity_id:
+          type: string
+        name:
+          type: string
+        order:
+          type: integer
+        status:
+          type: string
+        entered_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        is_terminal:
+          type: boolean
+    PipelineProgress:
+      type: object
+      nullable: true
+      properties:
+        process_entity_id:
+          type: string
+        process_name:
+          type: string
+        total_stages:
+          type: integer
+        completed_stages:
+          type: integer
+        current_stage_index:
+          type: integer
+        percent_complete:
+          type: integer
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineStage'
+    PipelineBoardTicket:
+      type: object
+      properties:
+        ticket_id:
+          type: integer
+        ticket_number:
+          type: string
+        title:
+          type: string
+        state_name:
+          type: string
+        priority_name:
+          type: string
+        owner_login:
+          type: string
+        change_time:
+          type: string
+          format: date-time
+    PipelineBoardStage:
+      type: object
+      properties:
+        entity_id:
+          type: string
+        name:
+          type: string
+        order:
+          type: integer
+        is_terminal:
+          type: boolean
+        ticket_count:
+          type: integer
+        tickets:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineBoardTicket'
+    PipelineBoard:
+      type: object
+      properties:
+        process_entity_id:
+          type: string
+        process_name:
+          type: string
+        state_entity_id:
+          type: string
+        state_label:
+          type: string
+        description:
+          type: string
+        total_tickets:
+          type: integer
+        completed_tickets:
+          type: integer
+        completion_percent:
+          type: integer
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineBoardStage'
+    PipelineFieldMatch:
+      type: object
+      required:
+      - type
+      - match
+      properties:
+        type:
+          type: string
+        match:
+          type: string
+    PipelineConditionInput:
+      type: object
+      required:
+      - fields
+      properties:
+        linking:
+          type: string
+        fields:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/PipelineFieldMatch'
+    PipelineActionInput:
+      type: object
+      required:
+      - module
+      - config
+      properties:
+        name:
+          type: string
+        module:
+          type: string
+        config:
+          type: object
+          additionalProperties: true
+    PipelineTransitionInput:
+      type: object
+      required:
+      - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        target_stage_id:
+          type: string
+        condition:
+          $ref: '#/components/schemas/PipelineConditionInput'
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineActionInput'
+    PipelineStageInput:
+      type: object
+      required:
+      - name
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        transitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineTransitionInput'
+    PipelineCreateRequest:
+      type: object
+      required:
+      - entity_id
+      - name
+      - stages
+      properties:
+        entity_id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        state_entity_id:
+          type: string
+        overwrite:
+          type: boolean
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineStageInput'
+    EvaluateResult:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/TicketProcessStatus'
+        stepped:
+          type: boolean
+        transition_entity_id:
+          type: string
+        executed_actions:
+          type: array
+          items:
             type: string
   parameters:
     DialogEntityIdPath:

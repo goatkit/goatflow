@@ -67,6 +67,26 @@
                 <dd class="text-sm font-semibold mt-0.5" data-testid="process-current-activity" style="color: var(--gk-primary);">{{ TicketProcess.ActivityName }}</dd>
             </div>
         </dl>
+        {% if TicketProcess.Pipeline and TicketProcess.Pipeline.Stages|length > 0 %}
+        <div class="mb-4" data-testid="process-pipeline-progress">
+            <div class="flex items-center justify-between text-xs mb-1.5">
+                <span class="font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">{{ t("tickets.process.pipeline_progress")|default:"Pipeline Progress" }}</span>
+                <span class="font-mono" style="color: var(--gk-text-secondary);">{{ TicketProcess.Pipeline.CompletedStages }}/{{ TicketProcess.Pipeline.TotalStages }} ({{ TicketProcess.Pipeline.PercentComplete }}%)</span>
+            </div>
+            <div class="w-full h-2 rounded-full overflow-hidden mb-2" style="background: var(--gk-bg-subtle);">
+                <div class="h-full rounded-full transition-all" style="width: {{ TicketProcess.Pipeline.PercentComplete }}%; background: var(--gk-primary);"></div>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+                {% for st in TicketProcess.Pipeline.Stages %}
+                <span data-testid="pipeline-stage-{{ st.EntityID }}"
+                      data-stage-status="{{ st.Status }}"
+                      class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium {% if st.Status == 'completed' %}gk-badge-success{% elif st.Status == 'current' %}gk-badge-accent{% else %}gk-badge-neutral{% endif %}">
+                    {{ st.Name }}
+                </span>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
 
         {% if TicketProcess.ProcessState == "S2" %}
         <p class="text-xs p-2.5 rounded" style="background: var(--gk-bg-elevated); color: var(--gk-text-muted);">
@@ -95,13 +115,26 @@
         <div class="space-y-2">
             <div class="text-xs font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">{{ t("tickets.process.next_steps")|default:"Next Steps" }}</div>
             {% for tr in TicketProcess.AvailableTransitions %}
+            {% if tr.HasConditions and not tr.Matched %}
+            <button type="button"
+                    disabled
+                    data-transition-id="{{ tr.TransitionEntityID }}"
+                    data-condition-matched="false"
+                    title='{{ t("tickets.process.condition_unmet")|default:"Transition conditions not met" }}'
+                    class="w-full gk-btn-outline text-sm flex items-center justify-between opacity-50 cursor-not-allowed">
+                <span>{{ tr.TransitionName }}</span>
+                <span class="text-xs opacity-80 ml-2">&rarr; {{ tr.TargetActivityName }}</span>
+            </button>
+            {% else %}
             <button type="button"
                     data-transition-id="{{ tr.TransitionEntityID }}"
+                    data-condition-matched="true"
                     onclick="stepTicketProcess('{{ tr.TransitionEntityID }}')"
                     class="w-full gk-btn-outline text-sm flex items-center justify-between">
                 <span>{{ tr.TransitionName }}</span>
                 <span class="text-xs opacity-80 ml-2">&rarr; {{ tr.TargetActivityName }}</span>
             </button>
+            {% endif %}
             {% endfor %}
         </div>
         {% endif %}

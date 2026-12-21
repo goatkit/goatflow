@@ -69,6 +69,11 @@
                         <td class="text-sm" style="color: var(--gk-text-secondary);">{{ proc.ActivityCount }}</td>
                         <td class="text-sm" style="color: var(--gk-text-secondary);">{{ proc.TransitionCount }}</td>
                         <td class="text-right">
+                            <a href="/admin/processes/{{ proc.EntityID }}/pipeline"
+                               class="gk-btn-secondary text-xs py-1 px-2.5 mr-2">
+                                <i class="fa-solid fa-bars-progress mr-1" aria-hidden="true"></i>
+                                {{ t("admin.processes.pipeline_button")|default:"Pipeline" }}
+                            </a>
                             <button type="button"
                                     onclick="deleteProcess('{{ proc.EntityID }}', '{{ proc.Name }}')"
                                     class="gk-btn-danger-outline text-xs py-1 px-2.5">

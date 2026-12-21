@@ -330,9 +330,9 @@ Process management is part of core, using the OTRS data model whose tables (`pm_
 
 #### 0.17.0 - Transitions, actions and pipelines
 
-- Conditional transitions based on ticket data
-- Transition actions: set state, queue, owner or field, add a note
-- goatkit-workflows moves into core: its multi-stage pipelines and progress tracking become part of the process engine, and the enterprise plugin is retired. Its only user was the mothballed goatfictus vertical; goatkit-poo's design also references it
+- [x] Conditional transitions based on ticket data — OTRS `pm_transition.config` condition evaluator (`and`/`or`/`xor`, string/regex/in/contains/empty/numeric operators) enforced on manual stepping, dialog auto-advance, and `POST /agent/tickets/:id/process/evaluate` / `POST /api/v1/tickets/:id/process/evaluate` ([internal/process/transition.go](internal/process/transition.go), [internal/process/service.go](internal/process/service.go), [internal/process/transition_actions_test.go](internal/process/transition_actions_test.go))
+- [x] Transition actions: set state, queue, owner or field, add a note — automated `pm_transition_action` execution for ticket state, queue, owner, responsible, priority, type, title, service, SLA, dynamic/custom fields, and article notes with `<OTRS_TICKET_*>` token interpolation and history entries ([internal/process/actions.go](internal/process/actions.go), [internal/process/service.go](internal/process/service.go), [internal/process/transition_actions_test.go](internal/process/transition_actions_test.go))
+- [x] goatkit-workflows moves into core: its multi-stage pipelines and progress tracking become part of the process engine, and the enterprise plugin is retired — `CreatePipeline` compiling multi-stage pipelines into `pm_*` + `pm_process_preferences`, `PipelineProgress` tracking on agent/customer ticket views, admin pipeline board (`/admin/processes/:entity_id/pipeline`), REST v1 pipeline endpoints, OpenAPI specs, and Playwright E2E coverage ([internal/process/pipeline.go](internal/process/pipeline.go), [internal/api/process_handlers.go](internal/api/process_handlers.go), [templates/pages/admin/process_pipeline.pongo2](templates/pages/admin/process_pipeline.pongo2), [tests/e2e/playwright/process_engine_test.go](tests/e2e/playwright/process_engine_test.go))
 
 #### 0.18.0 - Process SLAs and templates
 

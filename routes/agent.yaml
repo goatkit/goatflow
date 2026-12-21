@@ -115,6 +115,14 @@ spec:
               - ticket_access_rw # Require read-write access
           description: "Advance ticket along a process transition"
 
+        - path: /tickets/:id/process/evaluate
+          method: POST
+          handler: handleAgentTicketProcessEvaluate
+          middleware:
+              - auth
+              - ticket_access_rw # Require read-write access
+          description: "Evaluate conditional transitions and execute matching transition actions"
+
         - path: /tickets/:id/process/dialogs/:dialog_id
           method: GET
           handler: handleAgentTicketProcessDialogGet

@@ -1462,3 +1462,9 @@ spec:
           method: DELETE
           handler: handleAdminProcessDelete
           description: "Delete a process definition"
+
+        - path: /processes/:entity_id/pipeline
+          method: GET
+          handler: handleAdminProcessPipelineBoard
+          template: pages/admin/process_pipeline.pongo2
+          description: "Display multi-stage process pipeline board"

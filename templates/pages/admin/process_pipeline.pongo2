@@ -1,0 +1,114 @@
+{% extends "layouts/base.pongo2" %}
+
+{% block title %}{{ Board.ProcessName }} - {{ t("admin.processes.pipeline_board_title")|default:"Pipeline Board" }}{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 min-h-screen">
+    <header class="mb-8">
+        <div class="sm:flex sm:items-center sm:justify-between gap-4">
+            <div class="flex items-center">
+                <a href="/admin/processes" class="gk-btn-secondary mr-4">
+                    <i class="fa-solid fa-arrow-left mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.pipeline_back")|default:"Back to Processes" }}
+                </a>
+                <div>
+                    <div class="flex items-center gap-3">
+                        <h1 class="text-3xl font-bold gk-heading" data-testid="pipeline-board-title">
+                            <span class="gk-text-gradient">{{ Board.ProcessName }}</span>
+                        </h1>
+                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium {% if Board.StateEntityID == 'S1' %}gk-badge-success{% else %}gk-badge-neutral{% endif %}">
+                            {{ Board.StateLabel }}
+                        </span>
+                    </div>
+                    <p class="mt-2 text-sm" style="color: var(--gk-text-muted);">
+                        {% if Board.Description %}{{ Board.Description }}{% else %}{{ t("admin.processes.pipeline_subtitle")|default:"Track active tickets across workflow stages" }}{% endif %}
+                    </p>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8" data-testid="pipeline-board-summary">
+        <div class="gk-card-glow p-5">
+            <div class="text-xs font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">
+                {{ t("admin.processes.pipeline_total_tickets")|default:"Total Tickets" }}
+            </div>
+            <div class="text-2xl font-bold mt-1" data-testid="pipeline-total-tickets" style="color: var(--gk-text-primary);">
+                {{ Board.TotalTickets }}
+            </div>
+        </div>
+        <div class="gk-card-glow p-5">
+            <div class="text-xs font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">
+                {{ t("admin.processes.pipeline_completed_tickets")|default:"Completed" }}
+            </div>
+            <div class="text-2xl font-bold mt-1" data-testid="pipeline-completed-tickets" style="color: var(--gk-success);">
+                {{ Board.CompletedTickets }}
+            </div>
+        </div>
+        <div class="gk-card-glow p-5">
+            <div class="text-xs font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">
+                {{ t("admin.processes.pipeline_completion_rate")|default:"Completion Rate" }}
+            </div>
+            <div class="flex items-center gap-3 mt-1">
+                <span class="text-2xl font-bold" data-testid="pipeline-completion-percent" style="color: var(--gk-primary);">{{ Board.CompletionPercent }}%</span>
+                <div class="flex-1 h-2 rounded-full overflow-hidden" style="background: var(--gk-bg-subtle);">
+                    <div class="h-full rounded-full" style="width: {{ Board.CompletionPercent }}%; background: var(--gk-primary);"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {% if Board.Stages and Board.Stages|length > 0 %}
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5" data-testid="pipeline-stages-grid">
+        {% for stage in Board.Stages %}
+        <div class="gk-card-glow flex flex-col" data-testid="pipeline-stage-column-{{ stage.EntityID }}">
+            <div class="p-4 border-b flex items-center justify-between gap-2" style="border-color: var(--gk-border-subtle);">
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                        <span class="text-xs font-mono px-1.5 py-0.5 rounded" style="background: var(--gk-bg-subtle); color: var(--gk-text-muted);">{{ stage.Order }}</span>
+                        <h2 class="text-sm font-semibold truncate" style="color: var(--gk-text-primary);">{{ stage.Name }}</h2>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    {% if stage.IsTerminal %}
+                    <span class="gk-badge-success text-xs px-2 py-0.5 rounded">{{ t("admin.processes.pipeline_stage_terminal")|default:"Terminal" }}</span>
+                    {% endif %}
+                    <span class="gk-badge-accent text-xs px-2 py-0.5 rounded font-mono" data-testid="pipeline-stage-count-{{ stage.EntityID }}">{{ stage.TicketCount }}</span>
+                </div>
+            </div>
+            <div class="p-4 space-y-3 flex-1">
+                {% if stage.Tickets and stage.Tickets|length > 0 %}
+                    {% for t in stage.Tickets %}
+                    <a href="/ticket/{{ t.TicketID }}"
+                       data-testid="pipeline-ticket-{{ t.TicketID }}"
+                       class="block p-3 rounded-lg transition-colors border"
+                       style="background: var(--gk-bg-subtle); border-color: var(--gk-border-subtle);">
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <span class="text-xs font-mono font-semibold" style="color: var(--gk-primary);">#{{ t.TicketNumber }}</span>
+                            <span class="text-xs px-1.5 py-0.5 rounded gk-badge-neutral">{{ t.PriorityName }}</span>
+                        </div>
+                        <div class="text-sm font-medium line-clamp-2 mb-2" style="color: var(--gk-text-primary);">{{ t.Title }}</div>
+                        <div class="flex items-center justify-between text-xs" style="color: var(--gk-text-muted);">
+                            <span>{{ t.StateName }}</span>
+                            {% if t.OwnerLogin %}
+                            <span>{{ t.OwnerLogin }}</span>
+                            {% endif %}
+                        </div>
+                    </a>
+                    {% endfor %}
+                {% else %}
+                    <div class="text-xs py-6 text-center" style="color: var(--gk-text-muted);">
+                        {{ t("admin.processes.pipeline_empty_stage")|default:"No tickets in this stage" }}
+                    </div>
+                {% endif %}
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="gk-card-glow p-10 text-center" style="color: var(--gk-text-muted);">
+        {{ t("admin.processes.pipeline_no_stages")|default:"No stages configured for this process." }}
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

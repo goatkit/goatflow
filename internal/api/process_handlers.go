@@ -22,8 +22,10 @@ func init() {
 	routing.RegisterHandler("handleAdminProcessImportPage", handleAdminProcessImportPage)
 	routing.RegisterHandler("handleAdminProcessImport", handleAdminProcessImport)
 	routing.RegisterHandler("handleAdminProcessDelete", handleAdminProcessDelete)
+	routing.RegisterHandler("handleAdminProcessPipelineBoard", handleAdminProcessPipelineBoard)
 	routing.RegisterHandler("handleAgentTicketProcessStart", handleAgentTicketProcessStart)
 	routing.RegisterHandler("handleAgentTicketProcessStep", handleAgentTicketProcessStep)
+	routing.RegisterHandler("handleAgentTicketProcessEvaluate", handleAgentTicketProcessEvaluate)
 	routing.RegisterHandler("handleAgentTicketProcessDialogGet", handleAgentTicketProcessDialogGet)
 	routing.RegisterHandler("handleAgentTicketProcessDialogSubmit", handleAgentTicketProcessDialogSubmit)
 	routing.RegisterHandler("handleCustomerTicketProcessDialogGet", handleCustomerTicketProcessDialogGet)
@@ -32,9 +34,13 @@ func init() {
 	routing.RegisterHandler("HandleAPIGetProcess", HandleAPIGetProcess)
 	routing.RegisterHandler("HandleAPIImportProcess", HandleAPIImportProcess)
 	routing.RegisterHandler("HandleAPIDeleteProcess", HandleAPIDeleteProcess)
+	routing.RegisterHandler("HandleAPICreatePipeline", HandleAPICreatePipeline)
+	routing.RegisterHandler("HandleAPIGetProcessPipeline", HandleAPIGetProcessPipeline)
 	routing.RegisterHandler("HandleAPIGetTicketProcess", HandleAPIGetTicketProcess)
 	routing.RegisterHandler("HandleAPIStartTicketProcess", HandleAPIStartTicketProcess)
 	routing.RegisterHandler("HandleAPIStepTicketProcess", HandleAPIStepTicketProcess)
+	routing.RegisterHandler("HandleAPIEvaluateTicketProcess", HandleAPIEvaluateTicketProcess)
+	routing.RegisterHandler("HandleAPIGetTicketPipelineProgress", HandleAPIGetTicketPipelineProgress)
 	routing.RegisterHandler("HandleAPIGetTicketProcessDialog", HandleAPIGetTicketProcessDialog)
 	routing.RegisterHandler("HandleAPISubmitTicketProcessDialog", HandleAPISubmitTicketProcessDialog)
 }
@@ -61,7 +67,8 @@ func processErrorStatus(err error) int {
 		errors.Is(err, process.ErrProcessNotActive),
 		errors.Is(err, process.ErrProcessInactive),
 		errors.Is(err, process.ErrTicketAlreadyInProcess),
-		errors.Is(err, process.ErrTicketNotInProcess):
+		errors.Is(err, process.ErrTicketNotInProcess),
+		errors.Is(err, process.ErrTransitionConditionNotMet):
 		return http.StatusConflict
 	default:
 		return http.StatusInternalServerError
@@ -704,4 +711,113 @@ func handleCustomerTicketProcessDialogSubmit(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "result": res})
+}
+
+// handleAdminProcessPipelineBoard renders GET /admin/processes/:entity_id/pipeline.
+func handleAdminProcessPipelineBoard(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		sendErrorResponse(c, http.StatusInternalServerError, "Database connection failed")
+		return
+	}
+
+	board, err := svc.GetProcessPipelineBoard(c.Request.Context(), c.Param("entity_id"))
+	if err != nil {
+		if errors.Is(err, process.ErrProcessNotFound) {
+			sendErrorResponse(c, http.StatusNotFound, "Process not found")
+			return
+		}
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load pipeline board")
+		return
+	}
+
+	getPongo2Renderer().HTML(c, http.StatusOK, "pages/admin/process_pipeline.pongo2", pongo2.Context{
+		"Board":      board,
+		"User":       getUserMapForTemplate(c),
+		"ActivePage": "admin",
+	})
+}
+
+// handleAgentTicketProcessEvaluate handles POST /agent/tickets/:id/process/evaluate.
+func handleAgentTicketProcessEvaluate(c *gin.Context) {
+	svc, ticketID, ok := resolveProcessTicketAndService(c)
+	if !ok {
+		return
+	}
+	res, err := svc.EvaluateAndAdvance(c.Request.Context(), ticketID, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "evaluation": res})
+}
+
+// HandleAPICreatePipeline handles POST /api/v1/processes/pipelines.
+func HandleAPICreatePipeline(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+
+	var req process.PipelineCreateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+
+	res, err := svc.CreatePipeline(c.Request.Context(), req, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
+}
+
+// HandleAPIGetProcessPipeline handles GET /api/v1/processes/:entity_id/pipeline.
+func HandleAPIGetProcessPipeline(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+
+	board, err := svc.GetProcessPipelineBoard(c.Request.Context(), c.Param("entity_id"))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": board})
+}
+
+// HandleAPIEvaluateTicketProcess handles POST /api/v1/tickets/:id/process/evaluate.
+func HandleAPIEvaluateTicketProcess(c *gin.Context) {
+	svc, ticketID, ok := resolveProcessTicketAndService(c)
+	if !ok {
+		return
+	}
+	res, err := svc.EvaluateAndAdvance(c.Request.Context(), ticketID, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
+}
+
+// HandleAPIGetTicketPipelineProgress handles GET /api/v1/tickets/:id/process/pipeline.
+func HandleAPIGetTicketPipelineProgress(c *gin.Context) {
+	svc, ticketID, ok := resolveProcessTicketAndService(c)
+	if !ok {
+		return
+	}
+	status, err := svc.GetTicketProcessForInterface(c.Request.Context(), ticketID, process.InterfaceAgent)
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	if status == nil || status.Pipeline == nil {
+		c.JSON(http.StatusOK, gin.H{"success": true, "enrolled": false, "data": nil})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "enrolled": true, "data": status.Pipeline})
 }

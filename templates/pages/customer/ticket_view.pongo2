@@ -196,6 +196,32 @@
         </div>
     </div>
 
+    {% if CustomerTicketProcess and CustomerTicketProcess.Pipeline and CustomerTicketProcess.Pipeline.Stages|length > 0 %}
+    <div id="customer-process-progress" class="gk-card-glow mb-6" data-testid="customer-pipeline-progress">
+        <div class="p-6">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-base font-semibold gk-heading" style="color: var(--gk-text-primary);">
+                    <i class="fa-solid fa-bars-progress mr-2" style="color: var(--gk-primary);" aria-hidden="true"></i>
+                    {{ t("customer.process.progress_title")|default:"Workflow Progress" }}
+                </h2>
+                <span class="text-xs font-mono" style="color: var(--gk-text-muted);">{{ CustomerTicketProcess.Pipeline.CompletedStages }}/{{ CustomerTicketProcess.Pipeline.TotalStages }} {{ t("customer.process.stages_completed")|default:"stages completed" }} ({{ CustomerTicketProcess.Pipeline.PercentComplete }}%)</span>
+            </div>
+            <div class="w-full h-2 rounded-full overflow-hidden mb-3" style="background: var(--gk-bg-subtle);">
+                <div class="h-full rounded-full transition-all" style="width: {{ CustomerTicketProcess.Pipeline.PercentComplete }}%; background: var(--gk-primary);"></div>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                {% for st in CustomerTicketProcess.Pipeline.Stages %}
+                <span data-testid="customer-pipeline-stage-{{ st.EntityID }}"
+                      data-stage-status="{{ st.Status }}"
+                      class="inline-flex items-center px-2.5 py-1 rounded text-xs font-medium {% if st.Status == 'completed' %}gk-badge-success{% elif st.Status == 'current' %}gk-badge-accent{% else %}gk-badge-neutral{% endif %}">
+                    {{ st.Name }}
+                </span>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- Reply Form -->
     {% if CustomerTicketProcess and CustomerTicketProcess.AvailableDialogs and CustomerTicketProcess.AvailableDialogs|length > 0 and not Ticket.is_closed %}
     <div id="customer-process-card" class="gk-card-glow mb-6">
