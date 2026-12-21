@@ -1451,6 +1451,7 @@
       "confirm_delete": "Delete this process definition?",
       "delete_failed": "Failed to delete process.",
       "description": "Manage OTRS-compatible workflow process definitions stored in pm_process.",
+      "designer_button": "Process Designer",
       "dry_run_label": "Dry run (validate only)",
       "dry_run_success": "Validation passed (dry run)",
       "empty_description": "Import an OTRS process YAML export to start running structured ticket workflows.",

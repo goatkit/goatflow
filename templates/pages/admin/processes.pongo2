@@ -22,6 +22,10 @@
                     <i class="fa-solid fa-file-lines mr-2" aria-hidden="true"></i>
                     {{ t("admin.processes.templates_button")|default:"Templates" }}
                 </a>
+                <a href="/admin/process-designer" class="gk-btn-secondary">
+                    <i class="fa-solid fa-diagram-project mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.designer_button")|default:"Process Designer" }}
+                </a>
                 <a href="/admin/processes/import" class="gk-btn-neon">
                     <i class="fa-solid fa-file-import mr-2" aria-hidden="true"></i>
                     {{ t("admin.processes.import_button")|default:"Import OTRS YAML" }}

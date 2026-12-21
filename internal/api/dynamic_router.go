@@ -129,7 +129,11 @@ func RebuildDynamicEngine() {
 								code = c
 							}
 						}
-						c.JSON(code, gin.H{"error": errMsg})
+						payload := gin.H{"error": errMsg}
+						if fe, ok := response["field_errors"]; ok && fe != nil {
+							payload["field_errors"] = fe
+						}
+						c.JSON(code, payload)
 						return
 					}
 					if redirect, ok := response["redirect"].(string); ok && redirect != "" {

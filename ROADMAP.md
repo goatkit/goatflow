@@ -343,8 +343,8 @@ Process management is part of core, using the OTRS data model whose tables (`pm_
 
 A first-party open source plugin.
 
-- Admin screens to list, create and edit processes, activities, dialogs and transitions as forms, with validation
-- Read-only process diagram drawn from the definition
+- [x] Admin screens to list, create and edit processes, activities, dialogs and transitions as forms, with validation — Apache-2.0 TinyGo WASM plugin (`plugins/process-designer`) mounted at `/admin/process-designer` with scoped `pm_*` DB access, canonical YAML persistence (`_bytes_b64` binary args in `hostcall.go`), `422` `field_errors` validation and `409` delete guards for processes, activities (dialogs + step SLA), dialogs, transitions, and transition actions, plus Playwright E2E and core process engine interop tests ([plugins/process-designer/main.go](plugins/process-designer/main.go), [internal/platform/plugin/hostcall.go](internal/platform/plugin/hostcall.go), [internal/api/dynamic_router.go](internal/api/dynamic_router.go), [internal/process/process_designer_plugin_integration_test.go](internal/process/process_designer_plugin_integration_test.go), [tests/e2e/playwright/process_designer_plugin_test.go](tests/e2e/playwright/process_designer_plugin_test.go))
+- [x] Read-only process diagram drawn from the definition — `api_process_diagram` layout engine (stored `pm_process.layout` with BFS topological fallback and non-blocking warnings) rendered in an interactive SVG viewer with zoom controls and node/edge inspector ([plugins/process-designer/main.go](plugins/process-designer/main.go), [templates/pages/admin/processes.pongo2](templates/pages/admin/processes.pongo2))
 
 #### 0.20.0 - Process designer plugin, visual
 

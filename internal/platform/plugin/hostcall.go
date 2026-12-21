@@ -2,9 +2,32 @@ package plugin
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"time"
 )
+
+func decodeDBArgs(args []any) ([]any, error) {
+	if len(args) == 0 {
+		return args, nil
+	}
+	out := make([]any, len(args))
+	for i, arg := range args {
+		if m, ok := arg.(map[string]any); ok && len(m) == 1 {
+			if b64, has := m["_bytes_b64"].(string); has {
+				raw, err := base64.StdEncoding.DecodeString(b64)
+				if err != nil {
+					return nil, fmt.Errorf("invalid _bytes_b64 arg %d: %w", i, err)
+				}
+				out[i] = raw
+				continue
+			}
+		}
+		out[i] = arg
+	}
+	return out, nil
+}
 
 // UnknownHostMethodError is returned when a plugin calls a host method name
 // the dispatcher does not know.
@@ -31,7 +54,11 @@ func DispatchHostCall(ctx context.Context, host HostAPI, method string, args jso
 		if err := json.Unmarshal(args, &req); err != nil {
 			return nil, err
 		}
-		rows, err := host.DBQuery(ctx, req.Query, req.Args...)
+		decodedArgs, err := decodeDBArgs(req.Args)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := host.DBQuery(ctx, req.Query, decodedArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -45,7 +72,11 @@ func DispatchHostCall(ctx context.Context, host HostAPI, method string, args jso
 		if err := json.Unmarshal(args, &req); err != nil {
 			return nil, err
 		}
-		affected, err := host.DBExec(ctx, req.Query, req.Args...)
+		decodedArgs, err := decodeDBArgs(req.Args)
+		if err != nil {
+			return nil, err
+		}
+		affected, err := host.DBExec(ctx, req.Query, decodedArgs...)
 		if err != nil {
 			return nil, err
 		}
