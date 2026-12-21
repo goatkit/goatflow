@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -13,6 +16,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/routing"
 	"github.com/goatkit/goatflow/internal/process"
+	"github.com/goatkit/goatflow/internal/services"
 )
 
 const maxProcessImportBytes = 2 << 20 // 2 MiB limit for YAML/JSON uploads
@@ -23,9 +27,15 @@ func init() {
 	routing.RegisterHandler("handleAdminProcessImport", handleAdminProcessImport)
 	routing.RegisterHandler("handleAdminProcessDelete", handleAdminProcessDelete)
 	routing.RegisterHandler("handleAdminProcessPipelineBoard", handleAdminProcessPipelineBoard)
+	routing.RegisterHandler("handleAdminProcessSLAPage", handleAdminProcessSLAPage)
+	routing.RegisterHandler("handleAdminProcessSLASave", handleAdminProcessSLASave)
+	routing.RegisterHandler("handleAdminProcessTemplatesPage", handleAdminProcessTemplatesPage)
+	routing.RegisterHandler("handleAdminProcessTemplateSave", handleAdminProcessTemplateSave)
+	routing.RegisterHandler("handleAdminProcessTemplateDelete", handleAdminProcessTemplateDelete)
 	routing.RegisterHandler("handleAgentTicketProcessStart", handleAgentTicketProcessStart)
 	routing.RegisterHandler("handleAgentTicketProcessStep", handleAgentTicketProcessStep)
 	routing.RegisterHandler("handleAgentTicketProcessEvaluate", handleAgentTicketProcessEvaluate)
+	routing.RegisterHandler("handleAgentInstantiateProcessTemplate", handleAgentInstantiateProcessTemplate)
 	routing.RegisterHandler("handleAgentTicketProcessDialogGet", handleAgentTicketProcessDialogGet)
 	routing.RegisterHandler("handleAgentTicketProcessDialogSubmit", handleAgentTicketProcessDialogSubmit)
 	routing.RegisterHandler("handleCustomerTicketProcessDialogGet", handleCustomerTicketProcessDialogGet)
@@ -36,6 +46,14 @@ func init() {
 	routing.RegisterHandler("HandleAPIDeleteProcess", HandleAPIDeleteProcess)
 	routing.RegisterHandler("HandleAPICreatePipeline", HandleAPICreatePipeline)
 	routing.RegisterHandler("HandleAPIGetProcessPipeline", HandleAPIGetProcessPipeline)
+	routing.RegisterHandler("HandleAPIGetProcessSLAs", HandleAPIGetProcessSLAs)
+	routing.RegisterHandler("HandleAPIUpdateProcessSLAs", HandleAPIUpdateProcessSLAs)
+	routing.RegisterHandler("HandleAPIListProcessTemplates", HandleAPIListProcessTemplates)
+	routing.RegisterHandler("HandleAPICreateProcessTemplate", HandleAPICreateProcessTemplate)
+	routing.RegisterHandler("HandleAPIGetProcessTemplate", HandleAPIGetProcessTemplate)
+	routing.RegisterHandler("HandleAPIUpdateProcessTemplate", HandleAPIUpdateProcessTemplate)
+	routing.RegisterHandler("HandleAPIDeleteProcessTemplate", HandleAPIDeleteProcessTemplate)
+	routing.RegisterHandler("HandleAPIInstantiateProcessTemplate", HandleAPIInstantiateProcessTemplate)
 	routing.RegisterHandler("HandleAPIGetTicketProcess", HandleAPIGetTicketProcess)
 	routing.RegisterHandler("HandleAPIStartTicketProcess", HandleAPIStartTicketProcess)
 	routing.RegisterHandler("HandleAPIStepTicketProcess", HandleAPIStepTicketProcess)
@@ -55,7 +73,10 @@ func getProcessService() (*process.Service, error) {
 
 func processErrorStatus(err error) int {
 	switch {
-	case errors.Is(err, process.ErrProcessNotFound), errors.Is(err, process.ErrTicketNotFound), errors.Is(err, process.ErrDialogNotFound):
+	case errors.Is(err, process.ErrProcessNotFound),
+		errors.Is(err, process.ErrTicketNotFound),
+		errors.Is(err, process.ErrDialogNotFound),
+		errors.Is(err, process.ErrTemplateNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, process.ErrDialogForbidden):
 		return http.StatusForbidden
@@ -64,6 +85,7 @@ func processErrorStatus(err error) int {
 	case errors.Is(err, process.ErrInvalidProcessExport), errors.Is(err, process.ErrInvalidTransition):
 		return http.StatusBadRequest
 	case errors.Is(err, process.ErrProcessExists),
+		errors.Is(err, process.ErrTemplateExists),
 		errors.Is(err, process.ErrProcessNotActive),
 		errors.Is(err, process.ErrProcessInactive),
 		errors.Is(err, process.ErrTicketAlreadyInProcess),
@@ -820,4 +842,343 @@ func HandleAPIGetTicketPipelineProgress(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "enrolled": true, "data": status.Pipeline})
+}
+
+type lookupOption struct {
+	ID   int
+	Name string
+}
+
+func loadProcessLookupOptions(ctx context.Context, db *sql.DB, table string) []lookupOption {
+	if db == nil {
+		return nil
+	}
+	var query string
+	switch table {
+	case "sla":
+		query = `SELECT id, name FROM sla WHERE valid_id = 1 ORDER BY name, id`
+	case "queue":
+		query = `SELECT id, name FROM queue WHERE valid_id = 1 ORDER BY name, id`
+	case "ticket_priority":
+		query = `SELECT id, name FROM ticket_priority WHERE valid_id = 1 ORDER BY id`
+	case "service":
+		query = `SELECT id, name FROM service WHERE valid_id = 1 ORDER BY name, id`
+	default:
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, database.ConvertPlaceholders(query))
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []lookupOption
+	for rows.Next() {
+		var opt lookupOption
+		if err := rows.Scan(&opt.ID, &opt.Name); err == nil {
+			out = append(out, opt)
+		}
+	}
+	return out
+}
+
+// handleAdminProcessSLAPage renders GET /admin/processes/:entity_id/sla.
+func handleAdminProcessSLAPage(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		sendErrorResponse(c, http.StatusInternalServerError, "Database connection failed")
+		return
+	}
+	def, err := svc.LoadProcess(c.Request.Context(), c.Param("entity_id"))
+	if err != nil {
+		if errors.Is(err, process.ErrProcessNotFound) {
+			sendErrorResponse(c, http.StatusNotFound, "Process not found")
+			return
+		}
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load process")
+		return
+	}
+	steps, err := svc.GetProcessStepSLAs(c.Request.Context(), def.Process.EntityID)
+	if err != nil {
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load step SLAs")
+		return
+	}
+	db, _ := database.GetDB()
+	getPongo2Renderer().HTML(c, http.StatusOK, "pages/admin/process_sla.pongo2", pongo2.Context{
+		"Process":    def.Process,
+		"Steps":      steps,
+		"SLAs":       loadProcessLookupOptions(c.Request.Context(), db, "sla"),
+		"User":       getUserMapForTemplate(c),
+		"ActivePage": "admin",
+	})
+}
+
+// handleAdminProcessSLASave saves per-step SLAs from POST /admin/processes/:entity_id/sla.
+func handleAdminProcessSLASave(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	var req process.ProcessStepSLAUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+	steps, err := svc.SetProcessStepSLAs(c.Request.Context(), c.Param("entity_id"), req.Steps, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "steps": steps})
+}
+
+// handleAdminProcessTemplatesPage renders GET /admin/processes/templates.
+func handleAdminProcessTemplatesPage(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		sendErrorResponse(c, http.StatusInternalServerError, "Database connection failed")
+		return
+	}
+	ctx := c.Request.Context()
+	templates, err := svc.ListProcessTemplates(ctx, "", false)
+	if err != nil {
+		log.Printf("handleAdminProcessTemplatesPage: list failed: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load process templates")
+		return
+	}
+	processes, err := svc.ListProcesses(ctx, false)
+	if err != nil {
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load processes")
+		return
+	}
+	db, _ := database.GetDB()
+	getPongo2Renderer().HTML(c, http.StatusOK, "pages/admin/process_templates.pongo2", pongo2.Context{
+		"Templates":  templates,
+		"Processes":  processes,
+		"Queues":     loadProcessLookupOptions(ctx, db, "queue"),
+		"Priorities": loadProcessLookupOptions(ctx, db, "ticket_priority"),
+		"Services":   loadProcessLookupOptions(ctx, db, "service"),
+		"SLAs":       loadProcessLookupOptions(ctx, db, "sla"),
+		"User":       getUserMapForTemplate(c),
+		"ActivePage": "admin",
+	})
+}
+
+// handleAdminProcessTemplateSave creates or updates a process template via POST /admin/api/processes/templates.
+func handleAdminProcessTemplateSave(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	var req process.ProcessTemplateUpsertRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+	tmpl, err := svc.SaveProcessTemplate(c.Request.Context(), req, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "template": tmpl})
+}
+
+// handleAdminProcessTemplateDelete deletes a process template via DELETE /admin/api/processes/templates/:entity_id.
+func handleAdminProcessTemplateDelete(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	if err := svc.DeleteProcessTemplate(c.Request.Context(), c.Param("entity_id")); err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true})
+}
+
+func instantiateTemplateHTTP(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	var req process.InstantiateTemplateRequest
+	if c.Request != nil && c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+			return
+		}
+	}
+	tmpl, err := svc.GetProcessTemplate(c.Request.Context(), c.Param("entity_id"))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	targetQueueID := req.QueueID
+	if targetQueueID <= 0 {
+		targetQueueID = tmpl.Config.QueueID
+	}
+	if targetQueueID <= 0 {
+		targetQueueID = 1
+	}
+	userID := GetUserIDFromCtx(c, 1)
+	if db, dbErr := database.GetDB(); dbErr == nil && db != nil {
+		permSvc := services.NewPermissionService(db)
+		allowed, pErr := permSvc.CanCreate(userID, targetQueueID)
+		if pErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to verify queue permissions"})
+			return
+		}
+		if !allowed {
+			c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "No create permission on target queue"})
+			return
+		}
+	}
+
+	res, err := svc.InstantiateTemplate(c.Request.Context(), c.Param("entity_id"), req, userID)
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success":      true,
+		"data":         res,
+		"redirect_url": fmt.Sprintf("/ticket/%d", res.TicketID),
+	})
+}
+
+// handleAgentInstantiateProcessTemplate handles POST /agent/processes/templates/:entity_id/instantiate.
+func handleAgentInstantiateProcessTemplate(c *gin.Context) {
+	instantiateTemplateHTTP(c)
+}
+
+// HandleAPIGetProcessSLAs handles GET /api/v1/processes/:entity_id/sla.
+func HandleAPIGetProcessSLAs(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	steps, err := svc.GetProcessStepSLAs(c.Request.Context(), c.Param("entity_id"))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": steps})
+}
+
+// HandleAPIUpdateProcessSLAs handles PUT /api/v1/processes/:entity_id/sla.
+func HandleAPIUpdateProcessSLAs(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	var req process.ProcessStepSLAUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+	steps, err := svc.SetProcessStepSLAs(c.Request.Context(), c.Param("entity_id"), req.Steps, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": steps})
+}
+
+// HandleAPIListProcessTemplates handles GET /api/v1/processes/templates.
+func HandleAPIListProcessTemplates(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	templates, err := svc.ListProcessTemplates(
+		c.Request.Context(),
+		c.Query("process_entity_id"),
+		boolParamTrue(c.Query("valid_only")),
+	)
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": templates})
+}
+
+// HandleAPICreateProcessTemplate handles POST /api/v1/processes/templates.
+func HandleAPICreateProcessTemplate(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	var req process.ProcessTemplateUpsertRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+	tmpl, err := svc.SaveProcessTemplate(c.Request.Context(), req, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": tmpl})
+}
+
+// HandleAPIGetProcessTemplate handles GET /api/v1/processes/templates/:entity_id.
+func HandleAPIGetProcessTemplate(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	tmpl, err := svc.GetProcessTemplate(c.Request.Context(), c.Param("entity_id"))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": tmpl})
+}
+
+// HandleAPIUpdateProcessTemplate handles PUT /api/v1/processes/templates/:entity_id.
+func HandleAPIUpdateProcessTemplate(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	var req process.ProcessTemplateUpsertRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+	req.EntityID = c.Param("entity_id")
+	tmpl, err := svc.SaveProcessTemplate(c.Request.Context(), req, GetUserIDFromCtx(c, 1))
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": tmpl})
+}
+
+// HandleAPIDeleteProcessTemplate handles DELETE /api/v1/processes/templates/:entity_id.
+func HandleAPIDeleteProcessTemplate(c *gin.Context) {
+	svc, err := getProcessService()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	if err := svc.DeleteProcessTemplate(c.Request.Context(), c.Param("entity_id")); err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true})
+}
+
+// HandleAPIInstantiateProcessTemplate handles POST /api/v1/processes/templates/:entity_id/instantiate.
+func HandleAPIInstantiateProcessTemplate(c *gin.Context) {
+	instantiateTemplateHTTP(c)
 }

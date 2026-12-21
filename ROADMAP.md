@@ -336,8 +336,8 @@ Process management is part of core, using the OTRS data model whose tables (`pm_
 
 #### 0.18.0 - Process SLAs and templates
 
-- Per-step deadlines tied to ticket escalation
-- Process ticket templates with pre-filled data
+- [x] Per-step deadlines tied to ticket escalation — `StepSLAConfig` / `StepSLAStatus` stored per activity (`pm_activity.config` & `pm_process_preferences`), synchronized into `ticket.escalation_time` via `internal/services/escalation` (`ProcessStep`, `EscalationStepTimeStart`/`NotifyBefore`/`Stop` history, webhook & notification events), admin SLA editor (`/admin/processes/:entity_id/sla`), REST v1 `/api/v1/processes/:entity_id/sla`, and ticket sidebar/board badges ([internal/process/sla.go](internal/process/sla.go), [internal/services/escalation/service.go](internal/services/escalation/service.go), [templates/pages/admin/process_sla.pongo2](templates/pages/admin/process_sla.pongo2))
+- [x] Process ticket templates with pre-filled data — `pm_process_template` migration (`000037`) with canonical YAML storage, CRUD & `InstantiateTemplate` supporting `{{variable}}` interpolation, pre-filled ticket/article/dynamic/custom fields and auto-enrollment, admin UI (`/admin/process-templates`), `/tickets/new` launcher, REST v1 `/api/v1/process-templates*`, OpenAPI specs, and Playwright E2E coverage ([internal/process/templates.go](internal/process/templates.go), [internal/api/process_handlers.go](internal/api/process_handlers.go), [templates/pages/admin/process_templates.pongo2](templates/pages/admin/process_templates.pongo2), [tests/e2e/playwright/process_engine_test.go](tests/e2e/playwright/process_engine_test.go))
 
 #### 0.19.0 - Process designer plugin, basic
 

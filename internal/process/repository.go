@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -680,6 +681,10 @@ func (r *Repository) DeleteProcess(ctx context.Context, entityID string) error {
 		return fmt.Errorf("delete process preferences: %w", err)
 	}
 
+	if err := r.DeleteProcessTemplatesByProcess(ctx, entityID); err != nil {
+		return err
+	}
+
 	if _, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
 		DELETE FROM pm_entity_sync WHERE entity_type = ? AND entity_id = ?
 	`), EntityTypeProcess, entityID); err != nil {
@@ -844,4 +849,336 @@ func sortedProcessTransitionIDs(stepMap map[string]PathStep) []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// DeleteProcessPreference removes a single key from pm_process_preferences.
+func (r *Repository) DeleteProcessPreference(ctx context.Context, processEntityID, key string) error {
+	ctx, _, err := r.ensureReady(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		DELETE FROM pm_process_preferences WHERE process_entity_id = ? AND preferences_key = ?
+	`), strings.TrimSpace(processEntityID), strings.TrimSpace(key))
+	if err != nil {
+		return fmt.Errorf("delete process preference %s/%s: %w", processEntityID, key, err)
+	}
+	return nil
+}
+
+// TicketStepSLAFields stores the persisted dynamic field values for a ticket's current step deadline.
+type TicketStepSLAFields struct {
+	EnteredAtUnix int64
+	DeadlineUnix  int64
+	NotifyAtUnix  int64
+	Calendar      string
+}
+
+func (r *Repository) ensureStepSLADynamicFields(ctx context.Context, userID int) (enteredID, deadlineID, notifyID, calID int, err error) {
+	ctx, defaultUser, err := r.ensureReady(ctx)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if userID <= 0 {
+		userID = defaultUser
+	}
+	if enteredID, err = r.ensureInternalTicketField(ctx, FieldStepEnteredAt, "Process Step Entered At", userID); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if deadlineID, err = r.ensureInternalTicketField(ctx, FieldStepDeadline, "Process Step Deadline", userID); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if notifyID, err = r.ensureInternalTicketField(ctx, FieldStepNotifyAt, "Process Step Notify At", userID); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	if calID, err = r.ensureInternalTicketField(ctx, FieldStepCalendar, "Process Step Calendar", userID); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	return enteredID, deadlineID, notifyID, calID, nil
+}
+
+// SetTicketStepSLAFields stores or clears the internal dynamic fields backing process step SLAs.
+func (r *Repository) SetTicketStepSLAFields(
+	ctx context.Context,
+	ticketID int,
+	enteredAtUnix, deadlineUnix, notifyAtUnix int64,
+	calendar string,
+	userID int,
+) error {
+	enteredID, deadlineID, notifyID, calID, err := r.ensureStepSLADynamicFields(ctx, userID)
+	if err != nil {
+		return err
+	}
+	enteredVal := ""
+	if enteredAtUnix > 0 {
+		enteredVal = strconv.FormatInt(enteredAtUnix, 10)
+	}
+	deadlineVal := ""
+	if deadlineUnix > 0 {
+		deadlineVal = strconv.FormatInt(deadlineUnix, 10)
+	}
+	notifyVal := ""
+	if notifyAtUnix > 0 {
+		notifyVal = strconv.FormatInt(notifyAtUnix, 10)
+	}
+
+	if err := r.upsertDynamicFieldText(ctx, enteredID, ticketID, enteredVal); err != nil {
+		return err
+	}
+	if err := r.upsertDynamicFieldText(ctx, deadlineID, ticketID, deadlineVal); err != nil {
+		return err
+	}
+	if err := r.upsertDynamicFieldText(ctx, notifyID, ticketID, notifyVal); err != nil {
+		return err
+	}
+	return r.upsertDynamicFieldText(ctx, calID, ticketID, strings.TrimSpace(calendar))
+}
+
+// GetTicketStepSLAFields reads the persisted step SLA dynamic fields for a ticket.
+func (r *Repository) GetTicketStepSLAFields(ctx context.Context, ticketID int) (TicketStepSLAFields, error) {
+	var out TicketStepSLAFields
+	ctx, _, err := r.ensureReady(ctx)
+	if err != nil {
+		return out, err
+	}
+	rows, err := r.db.QueryContext(ctx, database.ConvertPlaceholders(`
+		SELECT df.name, COALESCE(dfv.value_text, '')
+		FROM dynamic_field_value dfv
+		INNER JOIN dynamic_field df ON df.id = dfv.field_id
+		WHERE dfv.object_id = ?
+		  AND df.object_type = 'Ticket'
+		  AND df.name IN (
+			'ProcessManagementStepEnteredAt',
+			'ProcessManagementStepDeadline',
+			'ProcessManagementStepNotifyAt',
+			'ProcessManagementStepCalendar'
+		  )
+	`), ticketID)
+	if err != nil {
+		return out, fmt.Errorf("query ticket step SLA dynamic fields: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var name, val string
+		if err := rows.Scan(&name, &val); err != nil {
+			return out, fmt.Errorf("scan ticket step SLA field: %w", err)
+		}
+		val = strings.TrimSpace(val)
+		switch name {
+		case FieldStepEnteredAt:
+			if n, convErr := strconv.ParseInt(val, 10, 64); convErr == nil && n > 0 {
+				out.EnteredAtUnix = n
+			}
+		case FieldStepDeadline:
+			if n, convErr := strconv.ParseInt(val, 10, 64); convErr == nil && n > 0 {
+				out.DeadlineUnix = n
+			}
+		case FieldStepNotifyAt:
+			if n, convErr := strconv.ParseInt(val, 10, 64); convErr == nil && n > 0 {
+				out.NotifyAtUnix = n
+			}
+		case FieldStepCalendar:
+			out.Calendar = val
+		}
+	}
+	return out, rows.Err()
+}
+
+// ListProcessTemplates lists process ticket templates with optional filters.
+func (r *Repository) ListProcessTemplates(ctx context.Context, processEntityID string, validOnly bool) ([]ProcessTemplate, error) {
+	ctx, _, err := r.ensureReady(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	procFilter := strings.TrimSpace(processEntityID)
+	var rows *sql.Rows
+	switch {
+	case procFilter != "" && validOnly:
+		rows, err = r.db.QueryContext(ctx, database.ConvertPlaceholders(`
+			SELECT pt.id, pt.entity_id, pt.process_entity_id, COALESCE(p.name, pt.process_entity_id),
+			       pt.name, COALESCE(pt.description, ''), pt.config, pt.valid_id, pt.create_time, pt.change_time
+			FROM pm_process_template pt
+			LEFT JOIN pm_process p ON p.entity_id = pt.process_entity_id
+			WHERE pt.process_entity_id = ? AND pt.valid_id = 1
+			ORDER BY pt.name, pt.id
+		`), procFilter)
+	case procFilter != "":
+		rows, err = r.db.QueryContext(ctx, database.ConvertPlaceholders(`
+			SELECT pt.id, pt.entity_id, pt.process_entity_id, COALESCE(p.name, pt.process_entity_id),
+			       pt.name, COALESCE(pt.description, ''), pt.config, pt.valid_id, pt.create_time, pt.change_time
+			FROM pm_process_template pt
+			LEFT JOIN pm_process p ON p.entity_id = pt.process_entity_id
+			WHERE pt.process_entity_id = ?
+			ORDER BY pt.name, pt.id
+		`), procFilter)
+	case validOnly:
+		rows, err = r.db.QueryContext(ctx, database.ConvertPlaceholders(`
+			SELECT pt.id, pt.entity_id, pt.process_entity_id, COALESCE(p.name, pt.process_entity_id),
+			       pt.name, COALESCE(pt.description, ''), pt.config, pt.valid_id, pt.create_time, pt.change_time
+			FROM pm_process_template pt
+			LEFT JOIN pm_process p ON p.entity_id = pt.process_entity_id
+			WHERE pt.valid_id = 1
+			ORDER BY pt.name, pt.id
+		`))
+	default:
+		rows, err = r.db.QueryContext(ctx, database.ConvertPlaceholders(`
+			SELECT pt.id, pt.entity_id, pt.process_entity_id, COALESCE(p.name, pt.process_entity_id),
+			       pt.name, COALESCE(pt.description, ''), pt.config, pt.valid_id, pt.create_time, pt.change_time
+			FROM pm_process_template pt
+			LEFT JOIN pm_process p ON p.entity_id = pt.process_entity_id
+			ORDER BY pt.name, pt.id
+		`))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list process templates: %w", err)
+	}
+	defer rows.Close()
+
+	var result []ProcessTemplate
+	for rows.Next() {
+		var (
+			t      ProcessTemplate
+			cfgRaw []byte
+		)
+		if scanErr := rows.Scan(
+			&t.ID, &t.EntityID, &t.ProcessEntityID, &t.ProcessName,
+			&t.Name, &t.Description, &cfgRaw, &t.ValidID, &t.CreateTime, &t.ChangeTime,
+		); scanErr != nil {
+			return nil, fmt.Errorf("scan process template: %w", scanErr)
+		}
+		if err := UnmarshalConfig(cfgRaw, &t.Config); err != nil {
+			return nil, fmt.Errorf("decode process template %s config: %w", t.EntityID, err)
+		}
+		t.Placeholders = extractTemplatePlaceholders(t.Config)
+		result = append(result, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate process templates: %w", err)
+	}
+	return result, nil
+}
+
+// GetProcessTemplate loads a single pm_process_template row by entity_id.
+func (r *Repository) GetProcessTemplate(ctx context.Context, entityID string) (*ProcessTemplate, error) {
+	ctx, _, err := r.ensureReady(ctx)
+	if err != nil {
+		return nil, err
+	}
+	entityID = strings.TrimSpace(entityID)
+	if entityID == "" {
+		return nil, ErrTemplateNotFound
+	}
+
+	var (
+		t      ProcessTemplate
+		cfgRaw []byte
+	)
+	err = r.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		SELECT pt.id, pt.entity_id, pt.process_entity_id, COALESCE(p.name, pt.process_entity_id),
+		       pt.name, COALESCE(pt.description, ''), pt.config, pt.valid_id, pt.create_time, pt.change_time
+		FROM pm_process_template pt
+		LEFT JOIN pm_process p ON p.entity_id = pt.process_entity_id
+		WHERE pt.entity_id = ?
+	`), entityID).Scan(
+		&t.ID, &t.EntityID, &t.ProcessEntityID, &t.ProcessName,
+		&t.Name, &t.Description, &cfgRaw, &t.ValidID, &t.CreateTime, &t.ChangeTime,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrTemplateNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load process template %s: %w", entityID, err)
+	}
+	if err := UnmarshalConfig(cfgRaw, &t.Config); err != nil {
+		return nil, fmt.Errorf("decode process template %s config: %w", entityID, err)
+	}
+	t.Placeholders = extractTemplatePlaceholders(t.Config)
+	return &t, nil
+}
+
+// SaveProcessTemplate inserts or updates a pm_process_template row with canonical YAML config.
+func (r *Repository) SaveProcessTemplate(ctx context.Context, t *ProcessTemplate, userID int) error {
+	ctx, defaultUser, err := r.ensureReady(ctx)
+	if err != nil {
+		return err
+	}
+	if userID <= 0 {
+		userID = defaultUser
+	}
+
+	cfgYAML, err := MarshalConfigYAML(t.Config)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+
+	var existingID int
+	err = r.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		SELECT id FROM pm_process_template WHERE entity_id = ?
+	`), t.EntityID).Scan(&existingID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	if existingID > 0 {
+		_, err = r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+			UPDATE pm_process_template
+			SET process_entity_id = ?, name = ?, description = ?, config = ?, valid_id = ?, change_time = ?, change_by = ?
+			WHERE id = ?
+		`), t.ProcessEntityID, t.Name, t.Description, cfgYAML, t.ValidID, now, userID, existingID)
+		t.ID = existingID
+		return err
+	}
+
+	_, err = r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		INSERT INTO pm_process_template (
+			entity_id, process_entity_id, name, description, config, valid_id,
+			create_time, create_by, change_time, change_by
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`), t.EntityID, t.ProcessEntityID, t.Name, t.Description, cfgYAML, t.ValidID, now, userID, now, userID)
+	return err
+}
+
+// DeleteProcessTemplate removes a process template by entity_id.
+func (r *Repository) DeleteProcessTemplate(ctx context.Context, entityID string) error {
+	ctx, _, err := r.ensureReady(ctx)
+	if err != nil {
+		return err
+	}
+	entityID = strings.TrimSpace(entityID)
+	if entityID == "" {
+		return ErrTemplateNotFound
+	}
+	_, _ = r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		DELETE FROM pm_entity_sync WHERE entity_type = ? AND entity_id = ?
+	`), EntityTypeProcessTemplate, entityID)
+
+	res, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		DELETE FROM pm_process_template WHERE entity_id = ?
+	`), entityID)
+	if err != nil {
+		return fmt.Errorf("delete process template %s: %w", entityID, err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrTemplateNotFound
+	}
+	return nil
+}
+
+// DeleteProcessTemplatesByProcess removes all templates attached to a process.
+func (r *Repository) DeleteProcessTemplatesByProcess(ctx context.Context, processEntityID string) error {
+	ctx, _, err := r.ensureReady(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		DELETE FROM pm_process_template WHERE process_entity_id = ?
+	`), strings.TrimSpace(processEntityID))
+	if err != nil {
+		return fmt.Errorf("delete templates for process %s: %w", processEntityID, err)
+	}
+	return nil
 }

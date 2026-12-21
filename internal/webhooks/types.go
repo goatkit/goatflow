@@ -57,6 +57,7 @@ var historyEvents = map[string]string{
 	"EscalationResponseTimeStart": EventTicketEscalated,
 	"EscalationUpdateTimeStart":   EventTicketEscalated,
 	"EscalationSolutionTimeStart": EventTicketEscalated,
+	"EscalationStepTimeStart":     EventTicketEscalated,
 	"TitleUpdate":                 EventTicketUpdated,
 	"CustomerUpdate":              EventTicketUpdated,
 	"TypeUpdate":                  EventTicketUpdated,

@@ -294,10 +294,15 @@ func (s *Service) CreatePipeline(ctx context.Context, req PipelineCreateRequest,
 	for i, st := range req.Stages {
 		sid := stageIDs[i]
 		layout[sid] = LayoutPosition{Left: FlexInt(100 + i*260), Top: FlexInt(120)}
+		actCfg := ActivityConfig{}
+		if st.SLA != nil {
+			cp := *st.SLA
+			actCfg.SLA = &cp
+		}
 		activities = append(activities, Activity{
 			EntityID: sid,
 			Name:     strings.TrimSpace(st.Name),
-			Config:   ActivityConfig{},
+			Config:   actCfg,
 		})
 
 		stageTransitions := st.Transitions
@@ -503,6 +508,7 @@ func (s *Service) GetProcessPipelineBoard(ctx context.Context, processEntityID s
 
 	total := 0
 	completed := 0
+	nowUnix := time.Now().UTC().Unix()
 	for rows.Next() {
 		var (
 			bt    PipelineBoardTicket
@@ -513,6 +519,15 @@ func (s *Service) GetProcessPipelineBoard(ctx context.Context, processEntityID s
 		}
 		if actID == "" {
 			actID = def.Process.Config.StartActivity
+		}
+		if slaFields, slaErr := s.repo.GetTicketStepSLAFields(ctx, bt.TicketID); slaErr == nil && slaFields.DeadlineUnix > 0 {
+			dt := time.Unix(slaFields.DeadlineUnix, 0).UTC()
+			bt.StepDeadlineAt = &dt
+			bt.StepDeadlineText = dt.Format("2006-01-02 15:04 UTC")
+			bt.StepSLABreached = nowUnix >= slaFields.DeadlineUnix
+			if !bt.StepSLABreached && slaFields.NotifyAtUnix > 0 && nowUnix >= slaFields.NotifyAtUnix {
+				bt.StepSLAWarning = true
+			}
 		}
 		total++
 		if idx, ok := stageIdx[actID]; ok {

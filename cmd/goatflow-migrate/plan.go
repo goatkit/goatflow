@@ -213,6 +213,7 @@ var importPlan = []tablePlan{
 	goatflowOnly("user_api_tokens"),
 	goatflowOnly("sysconfig_org"),
 	goatflowOnly("dynamic_field_screen_config"),
+	goatflowOnly("pm_process_template"),
 }
 
 func planFor(name string) (tablePlan, bool) {

@@ -134,6 +134,11 @@ func (s *Service) StartProcess(ctx context.Context, ticketID int, processEntityI
 		return nil, fmt.Errorf("record process start history: %w", err)
 	}
 
+	isTerminalStart := len(def.Process.Config.Path[startActID]) == 0
+	if err := s.applyStepSLA(ctx, ticket, def, startActID, isTerminalStart, now, userID); err != nil {
+		return nil, err
+	}
+
 	return s.GetTicketProcess(ctx, ticketID)
 }
 
@@ -201,6 +206,7 @@ func (s *Service) GetTicketProcessForInterface(ctx context.Context, ticketID int
 		AvailableDialogs:     dialogs,
 		AvailableTransitions: outgoing,
 		Pipeline:             s.buildPipelineProgress(ctx, def, ticketID, activityID, isComplete),
+		StepSLA:              s.buildStepSLAStatus(ctx, def, ticketID, activityID, isComplete),
 		CanStep:              canStep,
 		IsComplete:           isComplete,
 	}, nil
@@ -307,6 +313,11 @@ func (s *Service) stepProcessInternal(
 
 	executed, err := s.executeTransitionActions(ctx, ticket, def, step.TransitionAction, userID)
 	if err != nil {
+		return nil, executed, err
+	}
+
+	isTerminalNext := len(def.Process.Config.Path[nextActivityID]) == 0
+	if err := s.applyStepSLA(ctx, ticket, def, nextActivityID, isTerminalNext, now, userID); err != nil {
 		return nil, executed, err
 	}
 

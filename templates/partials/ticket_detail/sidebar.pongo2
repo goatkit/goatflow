@@ -87,6 +87,23 @@
             </div>
         </div>
         {% endif %}
+        {% if TicketProcess.StepSLA and TicketProcess.StepSLA.DeadlineText %}
+        <div class="mb-4 p-2.5 rounded text-xs" data-testid="process-step-sla" style="background: var(--gk-bg-subtle); border: 1px solid var(--gk-border-subtle);">
+            <div class="flex items-center justify-between mb-1">
+                <span class="font-medium uppercase tracking-wider" style="color: var(--gk-text-muted);">{{ t("tickets.process.step_sla_label")|default:"Step SLA" }}</span>
+                {% if TicketProcess.StepSLA.Breached %}
+                <span class="gk-badge-danger px-2 py-0.5 rounded" data-testid="process-step-sla-state">{{ t("tickets.process.step_sla_breached")|default:"Breached" }}</span>
+                {% elif TicketProcess.StepSLA.Warning %}
+                <span class="gk-badge-warning px-2 py-0.5 rounded" data-testid="process-step-sla-state">{{ t("tickets.process.step_sla_warning")|default:"Warning" }}</span>
+                {% else %}
+                <span class="gk-badge-success px-2 py-0.5 rounded" data-testid="process-step-sla-state">{{ t("tickets.process.step_sla_on_track")|default:"On Track" }}</span>
+                {% endif %}
+            </div>
+            <div class="font-mono" style="color: var(--gk-text-primary);">
+                {{ t("tickets.process.step_sla_deadline")|default:"Deadline" }}: {{ TicketProcess.StepSLA.DeadlineText }} ({{ TicketProcess.StepSLA.DeadlineMinutes }}m)
+            </div>
+        </div>
+        {% endif %}
 
         {% if TicketProcess.ProcessState == "S2" %}
         <p class="text-xs p-2.5 rounded" style="background: var(--gk-bg-elevated); color: var(--gk-text-muted);">

@@ -704,3 +704,127 @@ func TestProcessTransitionsActionsAndPipelinePlaywright(t *testing.T) {
 	assert.Contains(t, boardTitle, procName)
 	require.NoError(t, browser.Page.Locator(fmt.Sprintf(`[data-testid="pipeline-stage-column-%s"] [data-testid="pipeline-ticket-%s"]`, stage2, ticketID)).WaitFor())
 }
+
+func TestProcessSLAsAndTemplatesPlaywright(t *testing.T) {
+	browser := helpers.NewBrowserHelper(t)
+	require.NoError(t, browser.Setup())
+	defer browser.TearDown()
+
+	auth := helpers.NewAuthHelper(browser)
+	require.NoError(t, auth.LoginAsAdmin())
+
+	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1000000000)
+	procID := "Process-SLAE2E-" + sfx
+	procName := "E2E SLA Pipeline " + sfx
+	stage1 := "Activity-SLA-Review-" + sfx
+	stage2 := "Activity-SLA-Done-" + sfx
+	tplID := "Template-SLAE2E-" + sfx
+	tplName := "Onboarding Template " + sfx
+
+	// Registered after browser.TearDown() so LIFO cleanup executes while browser.Page is still open.
+	defer func() {
+		_, _ = browser.Page.Evaluate(fmt.Sprintf(`async () => {
+			await fetch('/admin/api/process-templates/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+			await fetch('/admin/api/processes/%s', { method: 'DELETE', credentials: 'same-origin' }).catch(() => {});
+		}`, tplID, procID))
+	}()
+
+	// 1. Create active 2-stage pipeline
+	_, err := browser.Page.Evaluate(fmt.Sprintf(`async () => {
+		const resp = await fetch('/api/v1/processes/pipelines', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+			credentials: 'same-origin',
+			body: JSON.stringify({
+				entity_id: '%s',
+				name: '%s',
+				state_entity_id: 'S1',
+				overwrite: true,
+				stages: [
+					{ id: '%s', name: 'Review' },
+					{ id: '%s', name: 'Done' }
+				]
+			})
+		});
+		if (!resp.ok) {
+			throw new Error('create pipeline failed: ' + resp.status + ' ' + await resp.text());
+		}
+		return await resp.json();
+	}`, procID, procName, stage1, stage2))
+	require.NoError(t, err)
+
+	// 2. Configure step SLA via /admin/processes/<procID>/sla and verify reload persistence
+	tracker := attachNavTracker(browser.Page)
+	tracker.start()
+	resp, err := browser.Page.Goto(browser.Config.BaseURL+"/admin/processes/"+procID+"/sla", playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	jsErrs, http5xx := tracker.stop()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.Status())
+	assert.Empty(t, jsErrs)
+	assert.Empty(t, http5xx)
+
+	require.NoError(t, browser.Page.Locator(fmt.Sprintf(`input[name="deadline_%s"]`, stage1)).Fill("30"))
+	require.NoError(t, browser.Page.Locator(fmt.Sprintf(`input[name="notify_%s"]`, stage1)).Fill("80"))
+	require.NoError(t, browser.Page.Locator("#saveProcessSLAsBtn").Click())
+	require.NoError(t, browser.Page.Locator("#processSLASuccess").WaitFor())
+
+	_, err = browser.Page.Goto(browser.Config.BaseURL+"/admin/processes/"+procID+"/sla", playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	require.NoError(t, err)
+	deadlineVal, err := browser.Page.Locator(fmt.Sprintf(`input[name="deadline_%s"]`, stage1)).InputValue()
+	require.NoError(t, err)
+	assert.Equal(t, "30", deadlineVal)
+	notifyVal, err := browser.Page.Locator(fmt.Sprintf(`input[name="notify_%s"]`, stage1)).InputValue()
+	require.NoError(t, err)
+	assert.Equal(t, "80", notifyVal)
+
+	// 3. Create a process ticket template on /admin/process-templates
+	tracker.start()
+	resp, err = browser.Page.Goto(browser.Config.BaseURL+"/admin/process-templates", playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	jsErrs, http5xx = tracker.stop()
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.Status())
+	assert.Empty(t, jsErrs)
+	assert.Empty(t, http5xx)
+
+	require.NoError(t, browser.Page.Locator("#tplName").Fill(tplName))
+	require.NoError(t, browser.Page.Locator("#tplEntityID").Fill(tplID))
+	_, err = browser.Page.Locator("#tplProcessID").SelectOption(playwright.SelectOptionValues{Values: &[]string{procID}})
+	require.NoError(t, err)
+	require.NoError(t, browser.Page.Locator("#tplTicketTitle").Fill("Onboard {{employee}}"))
+	require.NoError(t, browser.Page.Locator("#tplTicketBody").Fill("Welcome {{employee}} to GoatFlow"))
+	_, err = browser.Page.Locator("#tplQueueID").SelectOption(playwright.SelectOptionValues{Values: &[]string{"1"}})
+	require.NoError(t, err)
+	_, err = browser.Page.Locator("#tplPriorityID").SelectOption(playwright.SelectOptionValues{Values: &[]string{"4"}})
+	require.NoError(t, err)
+	require.NoError(t, browser.Page.Locator("#saveProcessTemplateBtn").Click())
+
+	rowLoc := browser.Page.Locator(fmt.Sprintf(`tr[data-template-id="%s"]`, tplID))
+	require.NoError(t, rowLoc.WaitFor())
+
+	// 4. Launch template with variable substitution -> redirects to created ticket
+	require.NoError(t, browser.Page.Locator(fmt.Sprintf(`[data-testid="launch-template-%s"]`, tplID)).Click())
+	require.NoError(t, browser.Page.Locator(`#launchTemplateVarsContainer [data-var-name="employee"]`).Fill("Ada Lovelace"))
+	require.NoError(t, browser.Page.Locator("#launchTemplateSubmitBtn").Click())
+	require.NoError(t, browser.Page.WaitForURL(regexp.MustCompile(`/ticket/\d+$`)))
+
+	// 5. Verify pre-filled ticket, auto-started workflow, and active Step SLA badge
+	require.NoError(t, browser.Page.Locator(`[data-testid="process-current-activity"]`).Filter(playwright.LocatorFilterOptions{HasText: "Review"}).WaitFor())
+	slaLoc := browser.Page.Locator(`[data-testid="process-step-sla"]`)
+	require.NoError(t, slaLoc.WaitFor())
+	slaText, err := slaLoc.TextContent()
+	require.NoError(t, err)
+	assert.Contains(t, slaText, "(30m)")
+
+	bodyText, err := browser.Page.Locator("body").TextContent()
+	require.NoError(t, err)
+	assert.Contains(t, bodyText, "Onboard Ada Lovelace")
+	assert.Contains(t, bodyText, "Welcome Ada Lovelace to GoatFlow")
+}

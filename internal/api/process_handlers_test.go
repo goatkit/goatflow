@@ -486,3 +486,152 @@ func TestAPIProcessTransitionsActionsAndPipeline(t *testing.T) {
 	require.Equal(t, http.StatusOK, wBoard.Code, wBoard.Body.String())
 	assert.Contains(t, wBoard.Body.String(), `"total_tickets":1`)
 }
+
+func TestAPIProcessSLAsAndTemplates(t *testing.T) {
+	f := newAuthzFixture(t)
+	suffix := fmt.Sprintf("st%d", time.Now().UnixNano()%100000000)
+
+	var tmplTableCount int
+	if err := f.db.QueryRow(database.ConvertPlaceholders(`
+		SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'pm_process_template'
+	`)).Scan(&tmplTableCount); err != nil || tmplTableCount == 0 {
+		t.Skipf("pm_process_template table not found (count=%d, err=%v)", tmplTableCount, err)
+	}
+
+	adminTok := testSessionToken(t, 1, "root@localhost", "root@localhost", "Admin", true, 0)
+	sendJSON := func(method, path string, payload any) *httptest.ResponseRecorder {
+		var bodyReader *bytes.Reader
+		if payload != nil {
+			b, err := json.Marshal(payload)
+			require.NoError(t, err)
+			bodyReader = bytes.NewReader(b)
+		} else {
+			bodyReader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, bodyReader)
+		req.Header.Set("Authorization", "Bearer "+adminTok)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		return w
+	}
+
+	procID := "Process-APISLA-" + suffix
+	stage1 := "Activity-APISLA-1-" + suffix
+	stage2 := "Activity-APISLA-2-" + suffix
+	tplID := "Template-API-" + suffix
+	var createdTicketID int
+
+	t.Cleanup(func() {
+		if createdTicketID > 0 {
+			_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM dynamic_field_value WHERE object_id = ?`), createdTicketID)
+			_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM ticket_history WHERE ticket_id = ?`), createdTicketID)
+			_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM article_data_mime WHERE article_id IN (SELECT id FROM article WHERE ticket_id = ?)`), createdTicketID)
+			_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM article WHERE ticket_id = ?`), createdTicketID)
+			_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM ticket WHERE id = ?`), createdTicketID)
+		}
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_process_template WHERE entity_id = ?`), tplID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_process_preferences WHERE process_entity_id = ?`), procID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_process WHERE entity_id = ?`), procID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_entity_sync WHERE entity_id LIKE ?`), "%"+suffix+"%")
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_activity WHERE entity_id LIKE ?`), "%"+suffix+"%")
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_transition WHERE entity_id LIKE ?`), "%"+suffix+"%")
+	})
+
+	wPipe := sendJSON(http.MethodPost, "/api/v1/processes/pipelines", map[string]any{
+		"entity_id":       procID,
+		"name":            "API SLA Pipeline " + suffix,
+		"state_entity_id": "S1",
+		"stages": []map[string]any{
+			{
+				"id":   stage1,
+				"name": "Review",
+				"sla": map[string]any{
+					"deadline_minutes": 15,
+					"notify_percent":   50,
+				},
+			},
+			{"id": stage2, "name": "Done"},
+		},
+	})
+	require.Equal(t, http.StatusOK, wPipe.Code, wPipe.Body.String())
+
+	// Get and update per-step SLAs.
+	wGetSLA := sendJSON(http.MethodGet, "/api/v1/processes/"+procID+"/sla", nil)
+	require.Equal(t, http.StatusOK, wGetSLA.Code, wGetSLA.Body.String())
+	assert.Contains(t, wGetSLA.Body.String(), `"deadline_minutes":15`)
+
+	wPutSLA := sendJSON(http.MethodPut, "/api/v1/processes/"+procID+"/sla", map[string]any{
+		"steps": map[string]any{
+			stage1: map[string]any{
+				"deadline_minutes": 40,
+				"notify_percent":   75,
+			},
+		},
+	})
+	require.Equal(t, http.StatusOK, wPutSLA.Code, wPutSLA.Body.String())
+	assert.Contains(t, wPutSLA.Body.String(), `"deadline_minutes":40`)
+
+	// Create, list, get, update, instantiate, and delete process template.
+	wCreateTpl := sendJSON(http.MethodPost, "/api/v1/process-templates", map[string]any{
+		"entity_id":         tplID,
+		"process_entity_id": procID,
+		"name":              "Onboarding " + suffix,
+		"description":       "API template",
+		"config": map[string]any{
+			"title":       "Setup {{employee}}",
+			"body":        "Prepare workstation for {{employee}}.",
+			"queue_id":    1,
+			"priority_id": 4,
+			"auto_start":  true,
+		},
+	})
+	require.Equal(t, http.StatusOK, wCreateTpl.Code, wCreateTpl.Body.String())
+	assert.Contains(t, wCreateTpl.Body.String(), `"placeholders":["employee"]`)
+
+	wListTpl := sendJSON(http.MethodGet, "/api/v1/process-templates?process_entity_id="+procID, nil)
+	require.Equal(t, http.StatusOK, wListTpl.Code, wListTpl.Body.String())
+	assert.Contains(t, wListTpl.Body.String(), tplID)
+
+	wGetTpl := sendJSON(http.MethodGet, "/api/v1/process-templates/"+tplID, nil)
+	require.Equal(t, http.StatusOK, wGetTpl.Code, wGetTpl.Body.String())
+
+	wUpdTpl := sendJSON(http.MethodPut, "/api/v1/process-templates/"+tplID, map[string]any{
+		"process_entity_id": procID,
+		"name":              "Onboarding " + suffix,
+		"description":       "Updated API template",
+		"config": map[string]any{
+			"title":       "Setup {{employee}}",
+			"body":        "Prepare workstation for {{employee}}.",
+			"queue_id":    1,
+			"priority_id": 4,
+			"auto_start":  true,
+		},
+	})
+	require.Equal(t, http.StatusOK, wUpdTpl.Code, wUpdTpl.Body.String())
+	assert.Contains(t, wUpdTpl.Body.String(), "Updated API template")
+
+	wInst := sendJSON(http.MethodPost, "/api/v1/process-templates/"+tplID+"/instantiate", map[string]any{
+		"variables": map[string]string{"employee": "Alan Turing"},
+	})
+	require.Equal(t, http.StatusOK, wInst.Code, wInst.Body.String())
+
+	var instResp struct {
+		Success bool                              `json:"success"`
+		Data    process.InstantiateTemplateResult `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wInst.Body.Bytes(), &instResp))
+	createdTicketID = instResp.Data.TicketID
+	assert.Greater(t, createdTicketID, 0)
+	assert.Equal(t, "Setup Alan Turing", instResp.Data.Title)
+	require.NotNil(t, instResp.Data.ProcessStatus)
+	assert.Equal(t, procID, instResp.Data.ProcessStatus.ProcessEntityID)
+	require.NotNil(t, instResp.Data.ProcessStatus.StepSLA)
+	assert.Equal(t, 40, instResp.Data.ProcessStatus.StepSLA.DeadlineMinutes)
+
+	wDelTpl := sendJSON(http.MethodDelete, "/api/v1/process-templates/"+tplID, nil)
+	require.Equal(t, http.StatusOK, wDelTpl.Code, wDelTpl.Body.String())
+}

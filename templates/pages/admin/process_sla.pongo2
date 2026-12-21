@@ -1,0 +1,147 @@
+{% extends "layouts/base.pongo2" %}
+
+{% block title %}{{ Process.Name }} - {{ t("admin.processes.sla_title")|default:"Step SLAs" }}{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 min-h-screen">
+    <header class="mb-8">
+        <div class="sm:flex sm:items-center sm:justify-between gap-4">
+            <div class="flex items-center">
+                <a href="/admin/processes" class="gk-btn-secondary mr-4">
+                    <i class="fa-solid fa-arrow-left mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.pipeline_back")|default:"Back to Processes" }}
+                </a>
+                <div>
+                    <h1 class="text-3xl font-bold gk-heading" data-testid="process-sla-title">
+                        <span class="gk-text-gradient">{{ Process.Name }}</span> — {{ t("admin.processes.sla_title")|default:"Step SLAs" }}
+                    </h1>
+                    <p class="mt-2 text-sm" style="color: var(--gk-text-muted);">
+                        {{ t("admin.processes.sla_subtitle")|default:"Configure per-step deadlines tied to ticket escalation" }}
+                    </p>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <div id="processSLASuccess" class="hidden mb-6 rounded-md p-4" style="background: var(--gk-success-subtle); border: 1px solid var(--gk-success); color: var(--gk-success);"></div>
+    <div id="processSLAError" class="hidden mb-6 rounded-md p-4" style="background: rgba(var(--gk-error-rgb), 0.1); border: 1px solid var(--gk-error); color: var(--gk-error);"></div>
+
+    <form id="processSLAForm" class="gk-card-glow rounded-lg overflow-hidden" onsubmit="return saveProcessStepSLAs(event)">
+        <div class="overflow-x-auto">
+            <table class="gk-table">
+                <thead>
+                    <tr>
+                        <th scope="col">#</th>
+                        <th scope="col">{{ t("admin.processes.col_name")|default:"Name" }}</th>
+                        <th scope="col">{{ t("admin.processes.sla_deadline_minutes")|default:"Deadline (minutes)" }}</th>
+                        <th scope="col">{{ t("admin.processes.sla_notify_percent")|default:"Warning at (%)" }}</th>
+                        <th scope="col">{{ t("admin.processes.sla_calendar")|default:"Calendar" }}</th>
+                        <th scope="col">{{ t("admin.processes.sla_otrs_sla")|default:"Ticket SLA (optional)" }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for step in Steps %}
+                    <tr data-testid="process-sla-row-{{ step.ActivityEntityID }}" data-activity-id="{{ step.ActivityEntityID }}">
+                        <td class="font-mono text-xs" style="color: var(--gk-text-muted);">{{ step.Order }}</td>
+                        <td>
+                            <div class="font-medium" style="color: var(--gk-text-primary);">{{ step.ActivityName }}</div>
+                            <code class="text-xs" style="color: var(--gk-text-muted);">{{ step.ActivityEntityID }}</code>
+                            {% if step.IsTerminal %}
+                            <span class="ml-2 gk-badge-success text-xs px-2 py-0.5 rounded">{{ t("admin.processes.pipeline_stage_terminal")|default:"Terminal" }}</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <input type="number"
+                                   min="0"
+                                   class="gk-input-neon text-sm w-32 sla-deadline-input"
+                                   name="deadline_{{ step.ActivityEntityID }}"
+                                   value="{{ step.SLA.DeadlineMinutes|default:0 }}"
+                                   {% if step.IsTerminal %}disabled{% endif %}>
+                        </td>
+                        <td>
+                            <input type="number"
+                                   min="0"
+                                   max="99"
+                                   class="gk-input-neon text-sm w-28 sla-notify-input"
+                                   name="notify_{{ step.ActivityEntityID }}"
+                                   value="{{ step.SLA.NotifyPercent|default:0 }}"
+                                   {% if step.IsTerminal %}disabled{% endif %}>
+                        </td>
+                        <td>
+                            <input type="text"
+                                   class="gk-input-neon text-sm w-44 sla-calendar-input"
+                                   name="calendar_{{ step.ActivityEntityID }}"
+                                   value="{{ step.SLA.Calendar }}"
+                                   placeholder='{{ t("admin.processes.sla_calendar_placeholder")|default:"Default queue/SLA calendar" }}'
+                                   {% if step.IsTerminal %}disabled{% endif %}>
+                        </td>
+                        <td>
+                            <select class="gk-select-neon text-sm sla-otrs-select"
+                                    name="sla_id_{{ step.ActivityEntityID }}">
+                                <option value="0">{{ t("admin.processes.sla_no_override")|default:"Keep ticket SLA" }}</option>
+                                {% for s in SLAs %}
+                                <option value="{{ s.ID }}" {% if step.SLA.SLAID == s.ID %}selected{% endif %}>{{ s.Name }}</option>
+                                {% endfor %}
+                            </select>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="p-4 border-t flex justify-end" style="border-color: var(--gk-border-subtle);">
+            <button type="submit" id="saveProcessSLAsBtn" class="gk-btn-neon">
+                <i class="fa-solid fa-save mr-2" aria-hidden="true"></i>
+                {{ t("admin.processes.sla_save")|default:"Save Step SLAs" }}
+            </button>
+        </div>
+    </form>
+</div>
+
+<script>
+async function saveProcessStepSLAs(event) {
+    if (event) event.preventDefault();
+    const okBox = document.getElementById('processSLASuccess');
+    const errBox = document.getElementById('processSLAError');
+    okBox.classList.add('hidden');
+    errBox.classList.add('hidden');
+
+    const steps = {};
+    document.querySelectorAll('#processSLAForm tr[data-activity-id]').forEach(function(row) {
+        const aid = row.getAttribute('data-activity-id');
+        if (!aid) return;
+        const deadlineEl = row.querySelector('.sla-deadline-input');
+        const notifyEl = row.querySelector('.sla-notify-input');
+        const calEl = row.querySelector('.sla-calendar-input');
+        const slaEl = row.querySelector('.sla-otrs-select');
+        steps[aid] = {
+            deadline_minutes: deadlineEl ? (parseInt(deadlineEl.value, 10) || 0) : 0,
+            notify_percent: notifyEl ? (parseInt(notifyEl.value, 10) || 0) : 0,
+            calendar: calEl ? calEl.value.trim() : '',
+            sla_id: slaEl ? (parseInt(slaEl.value, 10) || 0) : 0
+        };
+    });
+
+    try {
+        const resp = await fetch('/admin/processes/{{ Process.EntityID }}/sla', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ steps: steps })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.success) {
+            errBox.textContent = (data && data.error) ? data.error : '{{ t("admin.processes.sla_save_failed")|default:"Failed to save step SLAs" }}';
+            errBox.classList.remove('hidden');
+            return false;
+        }
+        okBox.textContent = '{{ t("admin.processes.sla_saved")|default:"Step SLAs saved" }}';
+        okBox.classList.remove('hidden');
+    } catch (err) {
+        errBox.textContent = err && err.message ? err.message : '{{ t("admin.processes.sla_save_failed")|default:"Failed to save step SLAs" }}';
+        errBox.classList.remove('hidden');
+    }
+    return false;
+}
+</script>
+{% endblock %}

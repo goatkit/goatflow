@@ -41,39 +41,78 @@ type State struct {
 }
 
 // escalationStates returns the escalation states of t at now, using the
-// calendar of its escalation preferences. Finished tickets and tickets
-// without escalation settings have none.
+// calendar of its escalation preferences and any active process step deadline.
+// Finished tickets have none.
 func (s *Service) escalationStates(ctx context.Context, t *ticket, now time.Time) ([]State, error) {
 	if finished(t.stateType) {
 		return nil, nil
 	}
 	prefs, err := s.preferences(ctx, t)
-	if err != nil || !prefs.any() {
-		return nil, err
-	}
-	cal, err := s.calendar(ctx, prefs.Calendar)
 	if err != nil {
 		return nil, err
 	}
+	stepInfo, err := s.loadStepDeadline(ctx, t.id)
+	if err != nil {
+		return nil, err
+	}
+	if !prefs.any() && stepInfo.deadline <= 0 {
+		return nil, nil
+	}
+
 	var states []State
-	for _, kind := range Kinds {
-		dest := t.index.Of(kind)
-		if dest == 0 {
-			continue
+	if prefs.any() {
+		cal, err := s.calendar(ctx, prefs.Calendar)
+		if err != nil {
+			return nil, err
 		}
-		st := State{Kind: kind, Destination: dest}
-		destTime := time.Unix(dest, 0)
-		if dest-now.Unix() > 0 {
-			if st.WorkingTime, err = cal.WorkingTime(now, destTime); err != nil {
+		for _, kind := range Kinds {
+			dest := t.index.Of(kind)
+			if dest == 0 {
+				continue
+			}
+			st := State{Kind: kind, Destination: dest}
+			destTime := time.Unix(dest, 0)
+			if dest-now.Unix() > 0 {
+				if st.WorkingTime, err = cal.WorkingTime(now, destTime); err != nil {
+					return nil, err
+				}
+				minutes, notify := prefs.timeOf(kind)
+				if notify > 0 && minutes > 0 {
+					reached := 100 - float64(st.WorkingTime)/(float64(minutes)*60/100)
+					st.Notify = reached >= float64(notify)
+				}
+			} else {
+				overdue, err := cal.WorkingTime(destTime, now)
+				if err != nil {
+					return nil, err
+				}
+				st.WorkingTime = -overdue
+				st.Escalated = true
+			}
+			states = append(states, st)
+		}
+	}
+
+	if stepInfo.deadline > 0 {
+		stepCalName := stepInfo.calendar
+		if stepCalName == "" {
+			stepCalName = prefs.Calendar
+		}
+		stepCal, err := s.calendar(ctx, stepCalName)
+		if err != nil {
+			return nil, err
+		}
+		st := State{Kind: ProcessStep, Destination: stepInfo.deadline}
+		destTime := time.Unix(stepInfo.deadline, 0)
+		if stepInfo.deadline-now.Unix() > 0 {
+			if st.WorkingTime, err = stepCal.WorkingTime(now, destTime); err != nil {
 				return nil, err
 			}
-			minutes, notify := prefs.timeOf(kind)
-			if notify > 0 && minutes > 0 {
-				reached := 100 - float64(st.WorkingTime)/(float64(minutes)*60/100)
-				st.Notify = reached >= float64(notify)
+			if stepInfo.notifyAt > 0 && now.Unix() >= stepInfo.notifyAt {
+				st.Notify = true
 			}
 		} else {
-			overdue, err := cal.WorkingTime(destTime, now)
+			overdue, err := stepCal.WorkingTime(destTime, now)
 			if err != nil {
 				return nil, err
 			}
@@ -166,7 +205,24 @@ func (s *Service) checkTicket(ctx context.Context, ticketID int, now time.Time, 
 		return nil, err
 	}
 	if counted == 0 {
-		return nil, nil // outside business hours
+		stepInfo, stepErr := s.loadStepDeadline(ctx, ticketID)
+		if stepErr != nil {
+			return nil, stepErr
+		}
+		if stepInfo.calendar == "" || stepInfo.calendar == calName {
+			return nil, nil // outside business hours
+		}
+		stepCal, calErr := s.calendar(ctx, stepInfo.calendar)
+		if calErr != nil {
+			return nil, calErr
+		}
+		stepCounted, wcErr := stepCal.WorkingTime(now.Add(-10*time.Minute), now)
+		if wcErr != nil {
+			return nil, wcErr
+		}
+		if stepCounted == 0 {
+			return nil, nil // outside step calendar business hours
+		}
 	}
 
 	states, err := s.escalationStates(ctx, t, now)

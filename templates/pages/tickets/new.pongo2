@@ -17,6 +17,57 @@
         </div>
     </div>
 
+    {% if ProcessTemplates and ProcessTemplates|length > 0 %}
+    <div id="process-templates-launcher" class="gk-card-glow p-5 mb-6" data-testid="new-ticket-process-templates">
+        <div class="flex items-center justify-between mb-3">
+            <div>
+                <h3 class="text-base font-semibold" style="color: var(--gk-text-primary);">{{ t("tickets_form.process_templates_title")|default:"Start from Process Template" }}</h3>
+                <p class="text-xs mt-0.5" style="color: var(--gk-text-muted);">{{ t("tickets_form.process_templates_subtitle")|default:"Create a pre-filled ticket and launch its workflow automatically." }}</p>
+            </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {% for tpl in ProcessTemplates %}
+            <div class="p-3 rounded-lg border flex flex-col justify-between gap-2" style="background: var(--gk-bg-subtle); border-color: var(--gk-border-subtle);">
+                <div>
+                    <div class="text-sm font-semibold" style="color: var(--gk-text-primary);">{{ tpl.Name }}</div>
+                    {% if tpl.Description %}
+                    <div class="text-xs mt-0.5" style="color: var(--gk-text-muted);">{{ tpl.Description }}</div>
+                    {% endif %}
+                </div>
+                <button type="button"
+                        data-testid="use-process-template-{{ tpl.EntityID }}"
+                        data-placeholders='{% for ph in tpl.Placeholders %}{{ ph }}{% if not forloop.Last %},{% endif %}{% endfor %}'
+                        onclick="launchTicketProcessTemplate('{{ tpl.EntityID }}', this.getAttribute('data-placeholders'))"
+                        class="gk-btn-secondary text-xs py-1 px-2.5 self-start">
+                    {{ t("tickets_form.process_template_launch")|default:"Use Template" }}
+                </button>
+            </div>
+            {% endfor %}
+        </div>
+        <script>
+        async function launchTicketProcessTemplate(entityID, rawPlaceholders) {
+            const keys = (rawPlaceholders || '').split(',').map(s => s.trim()).filter(Boolean);
+            const vars = {};
+            for (const k of keys) {
+                const val = window.prompt(k);
+                if (val === null) return;
+                vars[k] = val;
+            }
+            const resp = await fetch('/agent/process-templates/' + encodeURIComponent(entityID) + '/instantiate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({ variables: vars })
+            });
+            const data = await resp.json();
+            if (resp.ok && data.success) {
+                window.location.href = data.redirect_url || ('/ticket/' + data.data.ticket_id);
+            }
+        }
+        </script>
+    </div>
+    {% endif %}
+
     <div id="ticket-form-container" class="gk-card-glow transition-all duration-200" x-data="{ }" style="border-left: 4px solid transparent;">
     <form method="post" action="/api/tickets" hx-post="/api/tickets" hx-target="#form-messages" hx-swap="innerHTML" hx-encoding="multipart/form-data" enctype="multipart/form-data" data-gk-validate class="space-y-6 gk-card-body">
             <div id="form-messages"></div>

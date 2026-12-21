@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,9 +22,10 @@ const (
 	FirstResponse = "FirstResponse"
 	Update        = "Update"
 	Solution      = "Solution"
+	ProcessStep   = "ProcessStep"
 )
 
-// Kinds lists the three escalation kinds.
+// Kinds lists the three ticket-level SLA escalation kinds.
 var Kinds = []string{FirstResponse, Update, Solution}
 
 // History types (ticket_history_type, seeded by migration 000029) of the OTRS
@@ -33,16 +35,19 @@ var (
 		FirstResponse: "EscalationResponseTimeStart",
 		Update:        "EscalationUpdateTimeStart",
 		Solution:      "EscalationSolutionTimeStart",
+		ProcessStep:   "EscalationStepTimeStart",
 	}
 	notifyBeforeEvent = map[string]string{
 		FirstResponse: "EscalationResponseTimeNotifyBefore",
 		Update:        "EscalationUpdateTimeNotifyBefore",
 		Solution:      "EscalationSolutionTimeNotifyBefore",
+		ProcessStep:   "EscalationStepTimeNotifyBefore",
 	}
 	stopEvent = map[string]string{
 		FirstResponse: "EscalationResponseTimeStop",
 		Update:        "EscalationUpdateTimeStop",
 		Solution:      "EscalationSolutionTimeStop",
+		ProcessStep:   "EscalationStepTimeStop",
 	}
 )
 
@@ -260,6 +265,59 @@ func (s *Service) preferences(ctx context.Context, t *ticket) (Preferences, erro
 	return p, nil
 }
 
+// AddWorkingMinutes computes start + minutes working time using calendarName.
+func (s *Service) AddWorkingMinutes(ctx context.Context, calendarName string, start time.Time, minutes int) (time.Time, error) {
+	if minutes <= 0 {
+		return start, nil
+	}
+	cal, err := s.calendar(ctx, calendarName)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return cal.AddWorkingTime(start, int64(minutes)*60)
+}
+
+type stepDeadlineInfo struct {
+	deadline int64
+	notifyAt int64
+	calendar string
+}
+
+func (s *Service) loadStepDeadline(ctx context.Context, ticketID int) (stepDeadlineInfo, error) {
+	var info stepDeadlineInfo
+	rows, err := s.db.QueryContext(ctx, database.ConvertPlaceholders(`
+		SELECT df.name, COALESCE(dfv.value_text, '')
+		FROM dynamic_field_value dfv
+		JOIN dynamic_field df ON df.id = dfv.field_id
+		WHERE dfv.object_id = ?
+		  AND df.object_type = 'Ticket'
+		  AND df.name IN ('ProcessManagementStepDeadline', 'ProcessManagementStepNotifyAt', 'ProcessManagementStepCalendar')`), ticketID)
+	if err != nil {
+		return info, fmt.Errorf("step deadline of ticket %d: %w", ticketID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, val string
+		if err := rows.Scan(&name, &val); err != nil {
+			return info, err
+		}
+		val = strings.TrimSpace(val)
+		switch name {
+		case "ProcessManagementStepDeadline":
+			if n, convErr := strconv.ParseInt(val, 10, 64); convErr == nil && n > 0 {
+				info.deadline = n
+			}
+		case "ProcessManagementStepNotifyAt":
+			if n, convErr := strconv.ParseInt(val, 10, 64); convErr == nil && n > 0 {
+				info.notifyAt = n
+			}
+		case "ProcessManagementStepCalendar":
+			info.calendar = val
+		}
+	}
+	return info, rows.Err()
+}
+
 // computeIndex is OTRS TicketEscalationIndexBuild without the writes.
 func (s *Service) computeIndex(ctx context.Context, t *ticket) (Index, error) {
 	var ix Index
@@ -270,58 +328,65 @@ func (s *Service) computeIndex(ctx context.Context, t *ticket) (Index, error) {
 	if err != nil {
 		return ix, err
 	}
-	if !prefs.any() {
-		return ix, nil
-	}
-	cal, err := s.calendar(ctx, prefs.Calendar)
+	stepInfo, err := s.loadStepDeadline(ctx, t.id)
 	if err != nil {
 		return ix, err
 	}
-
-	if prefs.FirstResponseTime > 0 {
-		responded, err := s.exists(ctx, `
-			SELECT 1 FROM article a
-			JOIN article_sender_type ast ON ast.id = a.article_sender_type_id
-			WHERE a.ticket_id = ? AND ast.name = 'agent' AND a.is_visible_for_customer = 1`, t.id)
-		if err != nil {
-			return ix, fmt.Errorf("first response of ticket %d: %w", t.id, err)
-		}
-		if !responded {
-			if ix.Response, err = destination(cal, t.created, prefs.FirstResponseTime); err != nil {
-				return ix, err
-			}
-		}
+	if !prefs.any() && stepInfo.deadline <= 0 {
+		return ix, nil
 	}
 
-	if prefs.UpdateTime > 0 && !strings.HasPrefix(t.stateType, "pending") {
-		since, err := s.updateEscalationStart(ctx, t.id)
+	if prefs.any() {
+		cal, err := s.calendar(ctx, prefs.Calendar)
 		if err != nil {
 			return ix, err
 		}
-		if !since.IsZero() {
-			if ix.Update, err = destination(cal, since, prefs.UpdateTime); err != nil {
+
+		if prefs.FirstResponseTime > 0 {
+			responded, err := s.exists(ctx, `
+				SELECT 1 FROM article a
+				JOIN article_sender_type ast ON ast.id = a.article_sender_type_id
+				WHERE a.ticket_id = ? AND ast.name = 'agent' AND a.is_visible_for_customer = 1`, t.id)
+			if err != nil {
+				return ix, fmt.Errorf("first response of ticket %d: %w", t.id, err)
+			}
+			if !responded {
+				if ix.Response, err = destination(cal, t.created, prefs.FirstResponseTime); err != nil {
+					return ix, err
+				}
+			}
+		}
+
+		if prefs.UpdateTime > 0 && !strings.HasPrefix(t.stateType, "pending") {
+			since, err := s.updateEscalationStart(ctx, t.id)
+			if err != nil {
 				return ix, err
+			}
+			if !since.IsZero() {
+				if ix.Update, err = destination(cal, since, prefs.UpdateTime); err != nil {
+					return ix, err
+				}
+			}
+		}
+
+		if prefs.SolutionTime > 0 {
+			solved, err := s.exists(ctx, `
+				SELECT 1 FROM ticket_history th
+				JOIN ticket_history_type tht ON tht.id = th.history_type_id
+				WHERE th.ticket_id = ? AND tht.name IN ('StateUpdate', 'NewTicket')
+				  AND th.state_id IN (`+lookups.ClosedStateIDsSQL+`)`, t.id)
+			if err != nil {
+				return ix, fmt.Errorf("solution of ticket %d: %w", t.id, err)
+			}
+			if !solved {
+				if ix.Solution, err = destination(cal, t.created, prefs.SolutionTime); err != nil {
+					return ix, err
+				}
 			}
 		}
 	}
 
-	if prefs.SolutionTime > 0 {
-		solved, err := s.exists(ctx, `
-			SELECT 1 FROM ticket_history th
-			JOIN ticket_history_type tht ON tht.id = th.history_type_id
-			WHERE th.ticket_id = ? AND tht.name IN ('StateUpdate', 'NewTicket')
-			  AND th.state_id IN (`+lookups.ClosedStateIDsSQL+`)`, t.id)
-		if err != nil {
-			return ix, fmt.Errorf("solution of ticket %d: %w", t.id, err)
-		}
-		if !solved {
-			if ix.Solution, err = destination(cal, t.created, prefs.SolutionTime); err != nil {
-				return ix, err
-			}
-		}
-	}
-
-	for _, v := range []int64{ix.Response, ix.Update, ix.Solution} {
+	for _, v := range []int64{ix.Response, ix.Update, ix.Solution, stepInfo.deadline} {
 		if v > 0 && (ix.Escalation == 0 || v < ix.Escalation) {
 			ix.Escalation = v
 		}

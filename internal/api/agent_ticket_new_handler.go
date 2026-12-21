@@ -13,8 +13,20 @@ import (
 
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/shared"
+	"github.com/goatkit/goatflow/internal/process"
 	"github.com/goatkit/goatflow/internal/service"
 )
+
+func loadActiveProcessTemplatesForForm(ctx context.Context, db *sql.DB) []process.ProcessTemplate {
+	if db == nil {
+		return nil
+	}
+	templates, err := process.NewService(db).ListProcessTemplates(ctx, "", true)
+	if err != nil {
+		return nil
+	}
+	return templates
+}
 
 // HandleAgentNewTicket displays the agent ticket creation form with necessary data.
 func HandleAgentNewTicket(db *sql.DB) gin.HandlerFunc {
@@ -150,6 +162,7 @@ func HandleAgentNewTicket(db *sql.DB) gin.HandlerFunc {
 			"DynamicFields":     dynamicFields,
 			"PreSelectedType":   interactionType,
 			"ArticleColors":     articleColors,
+			"ProcessTemplates":  loadActiveProcessTemplatesForForm(c.Request.Context(), db),
 		})
 	}
 }

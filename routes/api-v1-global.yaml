@@ -580,6 +580,38 @@ spec:
           middleware:
               - admin
           description: "Create a multi-stage workflow pipeline with conditional transitions and actions (admin only)"
+        - path: /process-templates
+          method: GET
+          handler: HandleAPIListProcessTemplates
+          description: "List process ticket templates"
+        - path: /process-templates
+          method: POST
+          handler: HandleAPICreateProcessTemplate
+          middleware:
+              - admin
+          description: "Create a process ticket template (admin only)"
+        - path: /process-templates/:entity_id
+          method: GET
+          handler: HandleAPIGetProcessTemplate
+          description: "Get process ticket template by entity_id"
+        - path: /process-templates/:entity_id
+          method: PUT
+          handler: HandleAPIUpdateProcessTemplate
+          middleware:
+              - admin
+          description: "Update a process ticket template (admin only)"
+        - path: /process-templates/:entity_id
+          method: DELETE
+          handler: HandleAPIDeleteProcessTemplate
+          middleware:
+              - admin
+          description: "Delete a process ticket template (admin only)"
+        - path: /process-templates/:entity_id/instantiate
+          method: POST
+          handler: HandleAPIInstantiateProcessTemplate
+          middleware:
+              - queue_create # Handler verifies create permission on resolved target queue
+          description: "Create a ticket from a process template and optionally start the workflow"
         - path: /processes/:entity_id
           method: GET
           handler: HandleAPIGetProcess
@@ -588,6 +620,16 @@ spec:
           method: GET
           handler: HandleAPIGetProcessPipeline
           description: "Get pipeline stages and enrolled ticket progress board"
+        - path: /processes/:entity_id/sla
+          method: GET
+          handler: HandleAPIGetProcessSLAs
+          description: "Get per-step SLA deadlines for a process"
+        - path: /processes/:entity_id/sla
+          method: PUT
+          handler: HandleAPIUpdateProcessSLAs
+          middleware:
+              - admin
+          description: "Update per-step SLA deadlines for a process (admin only)"
         - path: /processes/:entity_id
           method: DELETE
           handler: HandleAPIDeleteProcess

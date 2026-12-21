@@ -1,0 +1,303 @@
+{% extends "layouts/base.pongo2" %}
+
+{% block title %}{{ t("admin.processes.templates_title")|default:"Process Templates" }} - GoatFlow Admin{% endblock %}
+
+{% block content %}
+<div class="container mx-auto px-4 py-8 min-h-screen">
+    <header class="mb-8">
+        <div class="sm:flex sm:items-center sm:justify-between gap-4">
+            <div class="flex items-center">
+                <a href="/admin/processes" class="gk-btn-secondary mr-4">
+                    <i class="fa-solid fa-arrow-left mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.pipeline_back")|default:"Back to Processes" }}
+                </a>
+                <div>
+                    <h1 class="text-3xl font-bold gk-heading" data-testid="process-templates-title">
+                        <span class="gk-text-gradient">{{ t("admin.processes.templates_title")|default:"Process Templates" }}</span>
+                    </h1>
+                    <p class="mt-2 text-sm" style="color: var(--gk-text-muted);">
+                        {{ t("admin.processes.templates_subtitle")|default:"Pre-filled ticket templates linked to active workflow processes" }}
+                    </p>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <div id="templateStatusMsg" class="hidden mb-6 rounded-md p-4"></div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div class="gk-card-glow p-6">
+            <h2 class="text-lg font-semibold mb-4" style="color: var(--gk-text-primary);">
+                {{ t("admin.processes.template_create_heading")|default:"Create Process Template" }}
+            </h2>
+            <form id="processTemplateForm" class="space-y-4" onsubmit="return saveProcessTemplateForm(event)">
+                <div>
+                    <label for="tplName" class="form-label">{{ t("admin.processes.template_name")|default:"Template Name" }}</label>
+                    <input id="tplName" type="text" required class="gk-input-neon w-full mt-1" placeholder='{{ t("admin.processes.template_name_placeholder")|default:"e.g. Employee Onboarding" }}'>
+                </div>
+                <div>
+                    <label for="tplEntityID" class="form-label">{{ t("admin.processes.template_entity_id")|default:"Template Entity ID" }}</label>
+                    <input id="tplEntityID" type="text" class="gk-input-neon w-full mt-1" placeholder='{{ t("admin.processes.template_entity_id_placeholder")|default:"Auto-generated if blank" }}'>
+                </div>
+                <div>
+                    <label for="tplProcessID" class="form-label">{{ t("admin.processes.template_process")|default:"Workflow Process" }}</label>
+                    <select id="tplProcessID" required class="gk-select-neon w-full mt-1">
+                        {% for proc in Processes %}
+                        <option value="{{ proc.EntityID }}">{{ proc.Name }} ({{ proc.EntityID }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label for="tplDescription" class="form-label">{{ t("admin.processes.template_description")|default:"Description" }}</label>
+                    <input id="tplDescription" type="text" class="gk-input-neon w-full mt-1" placeholder='{{ t("admin.processes.template_description_placeholder")|default:"Short description of this template" }}'>
+                </div>
+                <div>
+                    <label for="tplTicketTitle" class="form-label">{{ t("admin.processes.template_title_field")|default:"Ticket Title" }}</label>
+                    <input id="tplTicketTitle" type="text" required class="gk-input-neon w-full mt-1" placeholder='{{ t("admin.processes.template_title_placeholder")|default:"e.g. Onboard {{employee}}" }}'>
+                </div>
+                <div>
+                    <label for="tplTicketBody" class="form-label">{{ t("admin.processes.template_body_field")|default:"Initial Article Body" }}</label>
+                    <textarea id="tplTicketBody" rows="3" class="gk-input-neon w-full mt-1" placeholder='{{ t("admin.processes.template_body_placeholder")|default:"Pre-filled ticket message with optional {{variables}}" }}'></textarea>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label for="tplQueueID" class="form-label">{{ t("admin.processes.template_queue")|default:"Queue" }}</label>
+                        <select id="tplQueueID" class="gk-select-neon w-full mt-1">
+                            {% for q in Queues %}
+                            <option value="{{ q.ID }}">{{ q.Name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label for="tplPriorityID" class="form-label">{{ t("admin.processes.template_priority")|default:"Priority" }}</label>
+                        <select id="tplPriorityID" class="gk-select-neon w-full mt-1">
+                            {% for p in Priorities %}
+                            <option value="{{ p.ID }}" {% if p.ID == 3 %}selected{% endif %}>{{ p.Name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2">
+                    <input id="tplAutoStart" type="checkbox" checked class="rounded">
+                    <label for="tplAutoStart" class="text-sm" style="color: var(--gk-text-secondary);">
+                        {{ t("admin.processes.template_auto_start")|default:"Automatically start workflow process" }}
+                    </label>
+                </div>
+                <button type="submit" id="saveProcessTemplateBtn" class="w-full gk-btn-neon">
+                    <i class="fa-solid fa-plus mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.template_save")|default:"Save Template" }}
+                </button>
+            </form>
+        </div>
+
+        <div class="lg:col-span-2 gk-card-glow rounded-lg overflow-hidden">
+            {% if Templates and Templates|length > 0 %}
+            <div class="overflow-x-auto">
+                <table class="gk-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">{{ t("admin.processes.template_name")|default:"Template Name" }}</th>
+                            <th scope="col">{{ t("admin.processes.template_process")|default:"Workflow Process" }}</th>
+                            <th scope="col">{{ t("admin.processes.template_placeholders")|default:"Placeholders" }}</th>
+                            <th scope="col" class="text-right">{{ t("common.actions")|default:"Actions" }}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for tpl in Templates %}
+                        <tr data-template-id="{{ tpl.EntityID }}">
+                            <td>
+                                <div class="font-medium" style="color: var(--gk-text-primary);">{{ tpl.Name }}</div>
+                                {% if tpl.Description %}
+                                <div class="text-xs mt-0.5" style="color: var(--gk-text-muted);">{{ tpl.Description }}</div>
+                                {% endif %}
+                                <code class="text-xs" style="color: var(--gk-text-muted);">{{ tpl.EntityID }}</code>
+                            </td>
+                            <td class="text-sm" style="color: var(--gk-text-secondary);">{{ tpl.ProcessName }}</td>
+                            <td>
+                                {% if tpl.Placeholders and tpl.Placeholders|length > 0 %}
+                                <div class="flex flex-wrap gap-1">
+                                    {% for ph in tpl.Placeholders %}
+                                    <span class="gk-badge-accent text-xs px-2 py-0.5 rounded font-mono">{{ ph }}</span>
+                                    {% endfor %}
+                                </div>
+                                {% else %}
+                                <span class="text-xs" style="color: var(--gk-text-muted);">-</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-right whitespace-nowrap">
+                                <button type="button"
+                                        data-testid="launch-template-{{ tpl.EntityID }}"
+                                        data-placeholders='{% for ph in tpl.Placeholders %}{{ ph }}{% if not forloop.Last %},{% endif %}{% endfor %}'
+                                        onclick="openLaunchTemplateModal('{{ tpl.EntityID }}', '{{ tpl.Name }}', this.getAttribute('data-placeholders'))"
+                                        class="gk-btn-neon text-xs py-1 px-2.5 mr-2">
+                                    <i class="fa-solid fa-play mr-1" aria-hidden="true"></i>
+                                    {{ t("admin.processes.template_launch")|default:"Create Ticket" }}
+                                </button>
+                                <button type="button"
+                                        onclick="deleteProcessTemplate('{{ tpl.EntityID }}')"
+                                        class="gk-btn-danger-outline text-xs py-1 px-2.5">
+                                    <i class="fa-solid fa-trash mr-1" aria-hidden="true"></i>
+                                    {{ t("common.delete")|default:"Delete" }}
+                                </button>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="p-12 text-center" style="color: var(--gk-text-muted);">
+                {{ t("admin.processes.templates_empty")|default:"No process ticket templates configured yet." }}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<!-- Launch Template Modal -->
+<div id="launchTemplateModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="background: rgba(0, 0, 0, 0.7);">
+    <div class="gk-card-glow w-full max-w-md p-6">
+        <h3 id="launchTemplateModalTitle" class="text-lg font-semibold mb-4" style="color: var(--gk-text-primary);">
+            {{ t("admin.processes.template_launch_title")|default:"Create Ticket from Template" }}
+        </h3>
+        <form id="launchTemplateForm" class="space-y-3" onsubmit="return submitLaunchTemplate(event)">
+            <input type="hidden" id="launchTemplateID">
+            <div id="launchTemplateVarsContainer" class="space-y-3"></div>
+            <div id="launchTemplateError" class="hidden text-xs p-2 rounded" style="background: rgba(var(--gk-error-rgb), 0.1); color: var(--gk-error);"></div>
+            <div class="flex justify-end gap-2 pt-2">
+                <button type="button" onclick="closeLaunchTemplateModal()" class="gk-btn-secondary text-sm">
+                    {{ t("common.cancel")|default:"Cancel" }}
+                </button>
+                <button type="submit" id="launchTemplateSubmitBtn" class="gk-btn-neon text-sm">
+                    {{ t("admin.processes.template_launch_submit")|default:"Create Ticket" }}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+function showTemplateStatus(msg, isError) {
+    const el = document.getElementById('templateStatusMsg');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    if (isError) {
+        el.style.background = 'rgba(var(--gk-error-rgb), 0.1)';
+        el.style.border = '1px solid var(--gk-error)';
+        el.style.color = 'var(--gk-error)';
+    } else {
+        el.style.background = 'var(--gk-success-subtle)';
+        el.style.border = '1px solid var(--gk-success)';
+        el.style.color = 'var(--gk-success)';
+    }
+}
+
+async function saveProcessTemplateForm(event) {
+    if (event) event.preventDefault();
+    const payload = {
+        entity_id: document.getElementById('tplEntityID').value.trim(),
+        process_entity_id: document.getElementById('tplProcessID').value,
+        name: document.getElementById('tplName').value.trim(),
+        description: document.getElementById('tplDescription').value.trim(),
+        config: {
+            title: document.getElementById('tplTicketTitle').value.trim(),
+            body: document.getElementById('tplTicketBody').value,
+            queue_id: parseInt(document.getElementById('tplQueueID').value, 10) || 1,
+            priority_id: parseInt(document.getElementById('tplPriorityID').value, 10) || 3,
+            auto_start: document.getElementById('tplAutoStart').checked
+        }
+    };
+    try {
+        const resp = await fetch('/admin/api/process-templates', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.success) {
+            showTemplateStatus((data && data.error) || '{{ t("admin.processes.template_save_failed")|default:"Failed to save process template" }}', true);
+            return false;
+        }
+        window.location.reload();
+    } catch (err) {
+        showTemplateStatus(err && err.message ? err.message : '{{ t("admin.processes.template_save_failed")|default:"Failed to save process template" }}', true);
+    }
+    return false;
+}
+
+async function deleteProcessTemplate(entityID) {
+    if (!confirm('{{ t("admin.processes.template_delete_confirm")|default:"Delete this process template?" }}')) return;
+    try {
+        const resp = await fetch('/admin/api/process-templates/' + encodeURIComponent(entityID), {
+            method: 'DELETE',
+            headers: { 'Accept': 'application/json' },
+            credentials: 'same-origin'
+        });
+        if (resp.ok) {
+            window.location.reload();
+        }
+    } catch (err) {
+        showTemplateStatus(err && err.message ? err.message : '{{ t("admin.processes.template_save_failed")|default:"Failed to save process template" }}', true);
+    }
+}
+
+function openLaunchTemplateModal(entityID, name, rawPlaceholders) {
+    document.getElementById('launchTemplateID').value = entityID;
+    document.getElementById('launchTemplateError').classList.add('hidden');
+    const container = document.getElementById('launchTemplateVarsContainer');
+    container.innerHTML = '';
+    const keys = (rawPlaceholders || '').split(',').map(s => s.trim()).filter(Boolean);
+    keys.forEach(function(k) {
+        const wrap = document.createElement('div');
+        const lbl = document.createElement('label');
+        lbl.className = 'form-label';
+        lbl.textContent = k;
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.required = true;
+        inp.className = 'gk-input-neon w-full mt-1 tpl-var-input';
+        inp.setAttribute('data-var-name', k);
+        wrap.appendChild(lbl);
+        wrap.appendChild(inp);
+        container.appendChild(wrap);
+    });
+    document.getElementById('launchTemplateModal').classList.remove('hidden');
+}
+
+function closeLaunchTemplateModal() {
+    document.getElementById('launchTemplateModal').classList.add('hidden');
+}
+
+async function submitLaunchTemplate(event) {
+    if (event) event.preventDefault();
+    const entityID = document.getElementById('launchTemplateID').value;
+    const errEl = document.getElementById('launchTemplateError');
+    errEl.classList.add('hidden');
+    const vars = {};
+    document.querySelectorAll('#launchTemplateVarsContainer .tpl-var-input').forEach(function(inp) {
+        const k = inp.getAttribute('data-var-name');
+        if (k) vars[k] = inp.value;
+    });
+    try {
+        const resp = await fetch('/agent/process-templates/' + encodeURIComponent(entityID) + '/instantiate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ variables: vars })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.success) {
+            errEl.textContent = (data && data.error) ? data.error : '{{ t("admin.processes.template_launch_failed")|default:"Failed to create ticket from template" }}';
+            errEl.classList.remove('hidden');
+            return false;
+        }
+        window.location.href = data.redirect_url || ('/ticket/' + data.data.ticket_id);
+    } catch (err) {
+        errEl.textContent = err && err.message ? err.message : '{{ t("admin.processes.template_launch_failed")|default:"Failed to create ticket from template" }}';
+        errEl.classList.remove('hidden');
+    }
+    return false;
+}
+</script>
+{% endblock %}

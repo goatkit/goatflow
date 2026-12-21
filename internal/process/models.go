@@ -34,10 +34,14 @@ const (
 	DisplayRequired = 2
 )
 
-// Internal dynamic field names used to track process state on tickets.
+// Internal dynamic field names used to track process state and step deadlines on tickets.
 const (
-	FieldProcessID  = "ProcessManagementProcessID"
-	FieldActivityID = "ProcessManagementActivityID"
+	FieldProcessID     = "ProcessManagementProcessID"
+	FieldActivityID    = "ProcessManagementActivityID"
+	FieldStepEnteredAt = "ProcessManagementStepEnteredAt"
+	FieldStepDeadline  = "ProcessManagementStepDeadline"
+	FieldStepNotifyAt  = "ProcessManagementStepNotifyAt"
+	FieldStepCalendar  = "ProcessManagementStepCalendar"
 )
 
 // Entity type identifiers for pm_entity_sync.
@@ -47,21 +51,26 @@ const (
 	EntityTypeActivityDialog   = "ActivityDialog"
 	EntityTypeTransition       = "Transition"
 	EntityTypeTransitionAction = "TransitionAction"
+	EntityTypeProcessTemplate  = "ProcessTemplate"
 )
 
-// Ticket history type names recorded on process start, dialog submit, actions, and step transitions.
+// Ticket history type names recorded on process start, dialog submit, actions, step SLAs, and transitions.
 const (
-	HistoryTypeProcessStart       = "ProcessStart"
-	HistoryTypeProcessStep        = "ProcessStep"
-	HistoryTypeDialogSubmit       = "ProcessDialogSubmit"
-	HistoryTypeTransitionAction   = "ProcessTransitionAction"
-	HistoryTypeDynamicFieldUpdate = "TicketDynamicFieldUpdate"
+	HistoryTypeProcessStart        = "ProcessStart"
+	HistoryTypeProcessStep         = "ProcessStep"
+	HistoryTypeDialogSubmit        = "ProcessDialogSubmit"
+	HistoryTypeTransitionAction    = "ProcessTransitionAction"
+	HistoryTypeDynamicFieldUpdate  = "TicketDynamicFieldUpdate"
+	HistoryTypeStepSLAStart        = "EscalationStepTimeStart"
+	HistoryTypeStepSLANotifyBefore = "EscalationStepTimeNotifyBefore"
+	HistoryTypeStepSLAStop         = "EscalationStepTimeStop"
 )
 
-// Process preference keys stored in pm_process_preferences for multi-stage pipelines.
+// Process preference keys stored in pm_process_preferences for multi-stage pipelines and step SLAs.
 const (
 	PrefPipelineMode       = "pipeline_mode"
 	PrefPipelineStageOrder = "pipeline_stage_order"
+	PrefStepSLAPrefix      = "step_sla:"
 )
 
 // Sentinel errors returned by process engine operations.
@@ -79,6 +88,8 @@ var (
 	ErrDialogNotFound            = errors.New("activity dialog not available for current activity")
 	ErrDialogForbidden           = errors.New("activity dialog is not permitted on this interface")
 	ErrDialogValidation          = errors.New("activity dialog validation failed")
+	ErrTemplateNotFound          = errors.New("process template not found")
+	ErrTemplateExists            = errors.New("process template already exists")
 )
 
 // DialogValidationError holds per-field validation messages for an activity dialog submission.
@@ -359,9 +370,18 @@ type Activity struct {
 	ChangeBy   int            `json:"change_by" yaml:"ChangeBy,omitempty"`
 }
 
+// StepSLAConfig defines the per-step deadline and optional OTRS SLA linkage for an activity.
+type StepSLAConfig struct {
+	DeadlineMinutes int    `json:"deadline_minutes,omitempty" yaml:"DeadlineMinutes,omitempty"`
+	NotifyPercent   int    `json:"notify_percent,omitempty" yaml:"NotifyPercent,omitempty"`
+	Calendar        string `json:"calendar,omitempty" yaml:"Calendar,omitempty"`
+	SLAID           int    `json:"sla_id,omitempty" yaml:"SLAID,omitempty"`
+}
+
 // ActivityConfig matches OTRS pm_activity.config.
 type ActivityConfig struct {
-	ActivityDialog OrderedIDList `json:"activity_dialog,omitempty" yaml:"ActivityDialog,omitempty"`
+	ActivityDialog OrderedIDList  `json:"activity_dialog,omitempty" yaml:"ActivityDialog,omitempty"`
+	SLA            *StepSLAConfig `json:"sla,omitempty" yaml:"SLA,omitempty"`
 }
 
 // ActivityDialog represents a row in pm_activity_dialog.
@@ -563,13 +583,17 @@ type PipelineProgress struct {
 
 // PipelineBoardTicket summarizes an enrolled ticket inside a pipeline stage column.
 type PipelineBoardTicket struct {
-	TicketID     int       `json:"ticket_id"`
-	TicketNumber string    `json:"ticket_number"`
-	Title        string    `json:"title"`
-	StateName    string    `json:"state_name"`
-	PriorityName string    `json:"priority_name"`
-	OwnerLogin   string    `json:"owner_login,omitempty"`
-	ChangeTime   time.Time `json:"change_time"`
+	TicketID         int        `json:"ticket_id"`
+	TicketNumber     string     `json:"ticket_number"`
+	Title            string     `json:"title"`
+	StateName        string     `json:"state_name"`
+	PriorityName     string     `json:"priority_name"`
+	OwnerLogin       string     `json:"owner_login,omitempty"`
+	ChangeTime       time.Time  `json:"change_time"`
+	StepDeadlineAt   *time.Time `json:"step_deadline_at,omitempty"`
+	StepDeadlineText string     `json:"step_deadline_text,omitempty"`
+	StepSLAWarning   bool       `json:"step_sla_warning,omitempty"`
+	StepSLABreached  bool       `json:"step_sla_breached,omitempty"`
 }
 
 // PipelineBoardStage summarizes one column of an admin process pipeline board.
@@ -627,6 +651,7 @@ type PipelineTransitionInput struct {
 type PipelineStageInput struct {
 	ID          string                    `json:"id,omitempty"`
 	Name        string                    `json:"name"`
+	SLA         *StepSLAConfig            `json:"sla,omitempty"`
 	Transitions []PipelineTransitionInput `json:"transitions,omitempty"`
 }
 
@@ -660,8 +685,118 @@ type TicketProcessStatus struct {
 	AvailableDialogs     []DialogSummary       `json:"available_dialogs,omitempty"`
 	AvailableTransitions []AvailableTransition `json:"available_transitions"`
 	Pipeline             *PipelineProgress     `json:"pipeline,omitempty"`
+	StepSLA              *StepSLAStatus        `json:"step_sla,omitempty"`
 	CanStep              bool                  `json:"can_step"`
 	IsComplete           bool                  `json:"is_complete"`
+}
+
+// StepSLAStatus describes the live deadline status of a ticket's current workflow step.
+type StepSLAStatus struct {
+	ActivityEntityID string     `json:"activity_entity_id"`
+	ActivityName     string     `json:"activity_name"`
+	DeadlineMinutes  int        `json:"deadline_minutes"`
+	NotifyPercent    int        `json:"notify_percent,omitempty"`
+	Calendar         string     `json:"calendar,omitempty"`
+	SLAID            int        `json:"sla_id,omitempty"`
+	EnteredAt        *time.Time `json:"entered_at,omitempty"`
+	DeadlineAt       *time.Time `json:"deadline_at,omitempty"`
+	DeadlineText     string     `json:"deadline_text,omitempty"`
+	NotifyAt         *time.Time `json:"notify_at,omitempty"`
+	RemainingSeconds int64      `json:"remaining_seconds"`
+	Warning          bool       `json:"warning"`
+	Breached         bool       `json:"breached"`
+}
+
+// ProcessStepSLAEntry exposes per-step SLA configuration for an ordered process activity.
+type ProcessStepSLAEntry struct {
+	ActivityEntityID string        `json:"activity_entity_id"`
+	ActivityName     string        `json:"activity_name"`
+	Order            int           `json:"order"`
+	IsTerminal       bool          `json:"is_terminal"`
+	SLA              StepSLAConfig `json:"sla"`
+}
+
+// ProcessStepSLAUpdateRequest updates per-activity step SLA configs for a process.
+type ProcessStepSLAUpdateRequest struct {
+	Steps map[string]StepSLAConfig `json:"steps"`
+}
+
+// ProcessTemplateConfig defines the pre-filled ticket payload stored in pm_process_template.config.
+type ProcessTemplateConfig struct {
+	Title                string            `json:"title" yaml:"Title"`
+	Subject              string            `json:"subject,omitempty" yaml:"Subject,omitempty"`
+	Body                 string            `json:"body,omitempty" yaml:"Body,omitempty"`
+	QueueID              int               `json:"queue_id,omitempty" yaml:"QueueID,omitempty"`
+	StateID              int               `json:"state_id,omitempty" yaml:"StateID,omitempty"`
+	PriorityID           int               `json:"priority_id,omitempty" yaml:"PriorityID,omitempty"`
+	TypeID               int               `json:"type_id,omitempty" yaml:"TypeID,omitempty"`
+	ServiceID            int               `json:"service_id,omitempty" yaml:"ServiceID,omitempty"`
+	SLAID                int               `json:"sla_id,omitempty" yaml:"SLAID,omitempty"`
+	OwnerID              int               `json:"owner_id,omitempty" yaml:"OwnerID,omitempty"`
+	ResponsibleID        int               `json:"responsible_id,omitempty" yaml:"ResponsibleID,omitempty"`
+	CustomerUserID       string            `json:"customer_user_id,omitempty" yaml:"CustomerUserID,omitempty"`
+	CustomerID           string            `json:"customer_id,omitempty" yaml:"CustomerID,omitempty"`
+	SenderType           string            `json:"sender_type,omitempty" yaml:"SenderType,omitempty"`
+	CommunicationChannel string            `json:"communication_channel,omitempty" yaml:"CommunicationChannel,omitempty"`
+	IsVisibleForCustomer *bool             `json:"is_visible_for_customer,omitempty" yaml:"IsVisibleForCustomer,omitempty"`
+	DynamicFields        map[string]string `json:"dynamic_fields,omitempty" yaml:"DynamicFields,omitempty"`
+	CustomFields         map[string]any    `json:"custom_fields,omitempty" yaml:"CustomFields,omitempty"`
+	AutoStart            *bool             `json:"auto_start,omitempty" yaml:"AutoStart,omitempty"`
+}
+
+// ProcessTemplate represents a row in pm_process_template.
+type ProcessTemplate struct {
+	ID              int                   `json:"id"`
+	EntityID        string                `json:"entity_id"`
+	ProcessEntityID string                `json:"process_entity_id"`
+	ProcessName     string                `json:"process_name,omitempty"`
+	Name            string                `json:"name"`
+	Description     string                `json:"description,omitempty"`
+	Config          ProcessTemplateConfig `json:"config"`
+	ValidID         int                   `json:"valid_id"`
+	Placeholders    []string              `json:"placeholders,omitempty"`
+	CreateTime      time.Time             `json:"create_time"`
+	ChangeTime      time.Time             `json:"change_time"`
+}
+
+// ProcessTemplateUpsertRequest creates or updates a process ticket template.
+type ProcessTemplateUpsertRequest struct {
+	EntityID        string                `json:"entity_id,omitempty"`
+	ProcessEntityID string                `json:"process_entity_id"`
+	Name            string                `json:"name"`
+	Description     string                `json:"description,omitempty"`
+	Config          ProcessTemplateConfig `json:"config"`
+	ValidID         *int                  `json:"valid_id,omitempty"`
+}
+
+// InstantiateTemplateRequest applies optional overrides and variable bindings to create a ticket from a template.
+type InstantiateTemplateRequest struct {
+	Variables      map[string]string `json:"variables,omitempty"`
+	Title          string            `json:"title,omitempty"`
+	Body           string            `json:"body,omitempty"`
+	QueueID        int               `json:"queue_id,omitempty"`
+	PriorityID     int               `json:"priority_id,omitempty"`
+	StateID        int               `json:"state_id,omitempty"`
+	TypeID         int               `json:"type_id,omitempty"`
+	ServiceID      int               `json:"service_id,omitempty"`
+	SLAID          int               `json:"sla_id,omitempty"`
+	OwnerID        int               `json:"owner_id,omitempty"`
+	CustomerUserID string            `json:"customer_user_id,omitempty"`
+	CustomerID     string            `json:"customer_id,omitempty"`
+	DynamicFields  map[string]string `json:"dynamic_fields,omitempty"`
+	CustomFields   map[string]any    `json:"custom_fields,omitempty"`
+	AutoStart      *bool             `json:"auto_start,omitempty"`
+}
+
+// InstantiateTemplateResult summarizes the ticket and enrolled process created from a template.
+type InstantiateTemplateResult struct {
+	TicketID             int                  `json:"ticket_id"`
+	TicketNumber         string               `json:"ticket_number"`
+	Title                string               `json:"title"`
+	ArticleID            int                  `json:"article_id,omitempty"`
+	ProcessStatus        *TicketProcessStatus `json:"process_status,omitempty"`
+	AppliedDynamicFields []string             `json:"applied_dynamic_fields,omitempty"`
+	AppliedCustomFields  []string             `json:"applied_custom_fields,omitempty"`
 }
 
 // ImportOptions controls OTRS process import behavior.

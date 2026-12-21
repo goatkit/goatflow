@@ -160,6 +160,7 @@ func handleNewTicket(c *gin.Context) {
 		"TicketStateLookup": data.StateLookup,
 		"CustomerUsers":     data.CustomerUsers,
 		"DynamicFields":     data.DynamicFields,
+		"ProcessTemplates":  loadActiveProcessTemplatesForForm(c.Request.Context(), db),
 	})
 }
 
@@ -195,6 +196,7 @@ func handleNewTicketByChannel(c *gin.Context, ticketType, screenName string) {
 		"TicketStateLookup": data.StateLookup,
 		"CustomerUsers":     data.CustomerUsers,
 		"DynamicFields":     data.DynamicFields,
+		"ProcessTemplates":  loadActiveProcessTemplatesForForm(c.Request.Context(), db),
 	})
 }
 

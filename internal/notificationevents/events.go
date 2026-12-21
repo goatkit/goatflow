@@ -31,6 +31,9 @@ var TicketEvents = []string{
 	"EscalationSolutionTimeNotifyBefore",
 	"EscalationSolutionTimeStart",
 	"EscalationSolutionTimeStop",
+	"EscalationStepTimeNotifyBefore",
+	"EscalationStepTimeStart",
+	"EscalationStepTimeStop",
 	"NotificationNewTicket",
 	"NotificationAddNote",
 	"NotificationMove",
@@ -76,6 +79,9 @@ var historyEvents = map[string][]string{
 	"EscalationResponseTimeStop":         {"EscalationResponseTimeStop"},
 	"EscalationUpdateTimeStop":           {"EscalationUpdateTimeStop"},
 	"EscalationSolutionTimeStop":         {"EscalationSolutionTimeStop"},
+	"EscalationStepTimeNotifyBefore":     {"EscalationStepTimeNotifyBefore", metaEscalationNotifyBefore},
+	"EscalationStepTimeStart":            {"EscalationStepTimeStart", metaEscalation},
+	"EscalationStepTimeStop":             {"EscalationStepTimeStop"},
 }
 
 // The OTRS escalation meta-events fire once per ticket for one escalation

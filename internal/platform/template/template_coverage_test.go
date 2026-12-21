@@ -114,6 +114,8 @@ var AllPageTemplates = map[string]bool{
 	"pages/admin/processes.pongo2":                     true,
 	"pages/admin/process_import.pongo2":                true,
 	"pages/admin/process_pipeline.pongo2":              true,
+	"pages/admin/process_sla.pongo2":                   true,
+	"pages/admin/process_templates.pongo2":             true,
 	"pages/plugin_wrapper.pongo2":                      true,
 
 	// Agent templates
@@ -1271,6 +1273,57 @@ func TestAllAdminTemplatesRender(t *testing.T) {
 							"TicketCount": 1,
 							"Tickets":     []map[string]interface{}{},
 						},
+					},
+				}
+				return ctx
+			}(),
+		},
+		{
+			name:     "admin/process_sla",
+			template: "pages/admin/process_sla.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := adminContext()
+				ctx["Process"] = map[string]interface{}{
+					"EntityID": "Process-Test1",
+					"Name":     "Incident Triage",
+				}
+				ctx["Steps"] = []map[string]interface{}{
+					{
+						"ActivityEntityID": "Activity-Stage1",
+						"ActivityName":     "Triage",
+						"Order":            1,
+						"IsTerminal":       false,
+						"SLA": map[string]interface{}{
+							"DeadlineMinutes": 30,
+							"NotifyPercent":   80,
+							"Calendar":        "",
+							"SLAID":           0,
+						},
+					},
+				}
+				ctx["SLAs"] = []map[string]interface{}{
+					{"ID": 1, "Name": "Gold SLA"},
+				}
+				return ctx
+			}(),
+		},
+		{
+			name:     "admin/process_templates",
+			template: "pages/admin/process_templates.pongo2",
+			ctx: func() pongo2.Context {
+				ctx := adminContext()
+				ctx["Processes"] = []map[string]interface{}{
+					{"EntityID": "Process-Test1", "Name": "Incident Triage"},
+				}
+				ctx["Queues"] = []map[string]interface{}{{"ID": 1, "Name": "Postmaster"}}
+				ctx["Priorities"] = []map[string]interface{}{{"ID": 3, "Name": "3 normal"}}
+				ctx["Templates"] = []map[string]interface{}{
+					{
+						"EntityID":     "Template-Test1",
+						"Name":         "Onboarding",
+						"ProcessName":  "Incident Triage",
+						"Description":  "Onboarding template",
+						"Placeholders": []string{"employee"},
 					},
 				}
 				return ctx

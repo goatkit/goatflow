@@ -1463,8 +1463,35 @@ spec:
           handler: handleAdminProcessDelete
           description: "Delete a process definition"
 
+        - path: /process-templates
+          method: GET
+          handler: handleAdminProcessTemplatesPage
+          template: pages/admin/process_templates.pongo2
+          description: "Display process ticket templates management page"
+
+        - path: /api/process-templates
+          method: POST
+          handler: handleAdminProcessTemplateSave
+          description: "Create or update a process ticket template"
+
+        - path: /api/process-templates/:entity_id
+          method: DELETE
+          handler: handleAdminProcessTemplateDelete
+          description: "Delete a process ticket template"
+
         - path: /processes/:entity_id/pipeline
           method: GET
           handler: handleAdminProcessPipelineBoard
           template: pages/admin/process_pipeline.pongo2
           description: "Display multi-stage process pipeline board"
+
+        - path: /processes/:entity_id/sla
+          method: GET
+          handler: handleAdminProcessSLAPage
+          template: pages/admin/process_sla.pongo2
+          description: "Display process per-step SLA configuration page"
+
+        - path: /processes/:entity_id/sla
+          method: POST
+          handler: handleAdminProcessSLASave
+          description: "Save per-step SLA deadlines for a process"

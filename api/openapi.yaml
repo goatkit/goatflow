@@ -7362,6 +7362,263 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /api/v1/processes/{entity_id}/sla:
+    get:
+      operationId: getProcessStepSLAs
+      summary: Get per-step SLA deadlines for a process
+      description: Returns ordered activities and their configured per-step SLA deadline and OTRS SLA linkage.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      responses:
+        '200':
+          description: Ordered per-step SLA configuration list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProcessStepSLAEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateProcessStepSLAs
+      summary: Update per-step SLA deadlines for a process (admin only)
+      description: Updates per-activity deadline minutes, notify percent, calendar override, and OTRS SLA ID in pm_process_preferences and recomputes live enrolled ticket deadlines.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessStepSLAUpdateRequest'
+      responses:
+        '200':
+          description: Updated per-step SLA configuration list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProcessStepSLAEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/process-templates:
+    get:
+      operationId: listProcessTemplates
+      summary: List process ticket templates
+      description: Lists process ticket templates with optional process_entity_id and valid_only filters.
+      tags:
+      - Processes
+      parameters:
+      - name: process_entity_id
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: valid_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: List of process ticket templates
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProcessTemplate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createProcessTemplate
+      summary: Create a process ticket template (admin only)
+      description: Creates a new pre-filled ticket template linked to a workflow process.
+      tags:
+      - Processes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessTemplateUpsertRequest'
+      responses:
+        '200':
+          description: Created process ticket template
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/ProcessTemplate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/process-templates/{entity_id}:
+    get:
+      operationId: getProcessTemplate
+      summary: Get a process ticket template
+      description: Returns a single process ticket template by entity_id.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      responses:
+        '200':
+          description: Process ticket template
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/ProcessTemplate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateProcessTemplate
+      summary: Update a process ticket template (admin only)
+      description: Updates a pre-filled process ticket template by entity_id.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessTemplateUpsertRequest'
+      responses:
+        '200':
+          description: Updated process ticket template
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/ProcessTemplate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteProcessTemplate
+      summary: Delete a process ticket template (admin only)
+      description: Removes a process ticket template by entity_id.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      responses:
+        '200':
+          description: Deleted template confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/process-templates/{entity_id}/instantiate:
+    post:
+      operationId: instantiateProcessTemplate
+      summary: Create a ticket from a process template
+      description: Creates a new ticket using pre-filled template defaults and variable substitutions, optionally enrolling it into the linked workflow process.
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/ProcessEntityIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstantiateTemplateRequest'
+      responses:
+        '200':
+          description: Created ticket and process status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/InstantiateTemplateResult'
+                  redirect_url:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/tickets/{id}/process/evaluate:
     post:
       operationId: evaluateTicketProcess
@@ -9626,6 +9883,8 @@ components:
             $ref: '#/components/schemas/AvailableTransition'
         pipeline:
           $ref: '#/components/schemas/PipelineProgress'
+        step_sla:
+          $ref: '#/components/schemas/StepSLAStatus'
         can_step:
           type: boolean
         is_complete:
@@ -9813,6 +10072,15 @@ components:
         change_time:
           type: string
           format: date-time
+        step_deadline_at:
+          type: string
+          format: date-time
+        step_deadline_text:
+          type: string
+        step_sla_warning:
+          type: boolean
+        step_sla_breached:
+          type: boolean
     PipelineBoardStage:
       type: object
       properties:
@@ -9913,6 +10181,8 @@ components:
           type: string
         name:
           type: string
+        sla:
+          $ref: '#/components/schemas/StepSLAConfig'
         transitions:
           type: array
           items:
@@ -9948,6 +10218,223 @@ components:
         transition_entity_id:
           type: string
         executed_actions:
+          type: array
+          items:
+            type: string
+    StepSLAConfig:
+      type: object
+      properties:
+        deadline_minutes:
+          type: integer
+        notify_percent:
+          type: integer
+        calendar:
+          type: string
+        sla_id:
+          type: integer
+    StepSLAStatus:
+      type: object
+      nullable: true
+      properties:
+        activity_entity_id:
+          type: string
+        activity_name:
+          type: string
+        deadline_minutes:
+          type: integer
+        notify_percent:
+          type: integer
+        calendar:
+          type: string
+        sla_id:
+          type: integer
+        entered_at:
+          type: string
+          format: date-time
+        deadline_at:
+          type: string
+          format: date-time
+        deadline_text:
+          type: string
+        notify_at:
+          type: string
+          format: date-time
+        remaining_seconds:
+          type: integer
+        warning:
+          type: boolean
+        breached:
+          type: boolean
+    ProcessStepSLAEntry:
+      type: object
+      properties:
+        activity_entity_id:
+          type: string
+        activity_name:
+          type: string
+        order:
+          type: integer
+        is_terminal:
+          type: boolean
+        sla:
+          $ref: '#/components/schemas/StepSLAConfig'
+    ProcessStepSLAUpdateRequest:
+      type: object
+      required:
+      - steps
+      properties:
+        steps:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/StepSLAConfig'
+    ProcessTemplateConfig:
+      type: object
+      properties:
+        title:
+          type: string
+        subject:
+          type: string
+        body:
+          type: string
+        queue_id:
+          type: integer
+        state_id:
+          type: integer
+        priority_id:
+          type: integer
+        type_id:
+          type: integer
+        service_id:
+          type: integer
+        sla_id:
+          type: integer
+        owner_id:
+          type: integer
+        responsible_id:
+          type: integer
+        customer_user_id:
+          type: string
+        customer_id:
+          type: string
+        sender_type:
+          type: string
+        communication_channel:
+          type: string
+        is_visible_for_customer:
+          type: boolean
+        dynamic_fields:
+          type: object
+          additionalProperties:
+            type: string
+        custom_fields:
+          type: object
+          additionalProperties: true
+        auto_start:
+          type: boolean
+    ProcessTemplate:
+      type: object
+      properties:
+        id:
+          type: integer
+        entity_id:
+          type: string
+        process_entity_id:
+          type: string
+        process_name:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        config:
+          $ref: '#/components/schemas/ProcessTemplateConfig'
+        valid_id:
+          type: integer
+        placeholders:
+          type: array
+          items:
+            type: string
+        create_time:
+          type: string
+          format: date-time
+        change_time:
+          type: string
+          format: date-time
+    ProcessTemplateUpsertRequest:
+      type: object
+      required:
+      - process_entity_id
+      - name
+      - config
+      properties:
+        entity_id:
+          type: string
+        process_entity_id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        config:
+          $ref: '#/components/schemas/ProcessTemplateConfig'
+        valid_id:
+          type: integer
+    InstantiateTemplateRequest:
+      type: object
+      properties:
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+        title:
+          type: string
+        body:
+          type: string
+        queue_id:
+          type: integer
+        priority_id:
+          type: integer
+        state_id:
+          type: integer
+        type_id:
+          type: integer
+        service_id:
+          type: integer
+        sla_id:
+          type: integer
+        owner_id:
+          type: integer
+        customer_user_id:
+          type: string
+        customer_id:
+          type: string
+        dynamic_fields:
+          type: object
+          additionalProperties:
+            type: string
+        custom_fields:
+          type: object
+          additionalProperties: true
+        auto_start:
+          type: boolean
+    InstantiateTemplateResult:
+      type: object
+      properties:
+        ticket_id:
+          type: integer
+        ticket_number:
+          type: string
+        title:
+          type: string
+        article_id:
+          type: integer
+        process_status:
+          $ref: '#/components/schemas/TicketProcessStatus'
+        applied_dynamic_fields:
+          type: array
+          items:
+            type: string
+        applied_custom_fields:
           type: array
           items:
             type: string

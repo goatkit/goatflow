@@ -94,6 +94,16 @@
                             <span>{{ t.OwnerLogin }}</span>
                             {% endif %}
                         </div>
+                        {% if t.StepDeadlineText %}
+                        <div class="mt-2 flex items-center justify-between text-xs">
+                            <span style="color: var(--gk-text-muted);">{{ t.StepDeadlineText }}</span>
+                            {% if t.StepSLABreached %}
+                            <span class="gk-badge-danger px-1.5 py-0.5 rounded">{{ t("tickets.process.step_sla_breached")|default:"Breached" }}</span>
+                            {% elif t.StepSLAWarning %}
+                            <span class="gk-badge-warning px-1.5 py-0.5 rounded">{{ t("tickets.process.step_sla_warning")|default:"Warning" }}</span>
+                            {% endif %}
+                        </div>
+                        {% endif %}
                     </a>
                     {% endfor %}
                 {% else %}

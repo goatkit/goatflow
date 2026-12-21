@@ -18,6 +18,10 @@
                     <i class="fa-solid fa-arrow-left mr-2" aria-hidden="true"></i>
                     {{ t("common.back")|default:"Back" }}
                 </a>
+                <a href="/admin/process-templates" class="gk-btn-secondary">
+                    <i class="fa-solid fa-file-lines mr-2" aria-hidden="true"></i>
+                    {{ t("admin.processes.templates_button")|default:"Templates" }}
+                </a>
                 <a href="/admin/processes/import" class="gk-btn-neon">
                     <i class="fa-solid fa-file-import mr-2" aria-hidden="true"></i>
                     {{ t("admin.processes.import_button")|default:"Import OTRS YAML" }}
@@ -73,6 +77,11 @@
                                class="gk-btn-secondary text-xs py-1 px-2.5 mr-2">
                                 <i class="fa-solid fa-bars-progress mr-1" aria-hidden="true"></i>
                                 {{ t("admin.processes.pipeline_button")|default:"Pipeline" }}
+                            </a>
+                            <a href="/admin/processes/{{ proc.EntityID }}/sla"
+                               class="gk-btn-secondary text-xs py-1 px-2.5 mr-2">
+                                <i class="fa-solid fa-stopwatch mr-1" aria-hidden="true"></i>
+                                {{ t("admin.processes.sla_button")|default:"SLAs" }}
                             </a>
                             <button type="button"
                                     onclick="deleteProcess('{{ proc.EntityID }}', '{{ proc.Name }}')"
