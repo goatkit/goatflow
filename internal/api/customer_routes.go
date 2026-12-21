@@ -23,6 +23,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/lookups"
 	"github.com/goatkit/goatflow/internal/platform/sysconfig"
 	"github.com/goatkit/goatflow/internal/platform/utils"
+	"github.com/goatkit/goatflow/internal/process"
 	"github.com/goatkit/goatflow/internal/repository"
 	"github.com/goatkit/goatflow/internal/service"
 )
@@ -885,6 +886,15 @@ func handleCustomerTicketView(db *sql.DB) gin.HandlerFunc {
 			replyArticleDynamicFields = replyDFs
 		}
 
+		// Get active customer process status & dialogs for this ticket
+		var customerProcess *process.TicketProcessStatus
+		processSvc := process.NewService(db)
+		if cp, cpErr := processSvc.GetTicketProcessForInterface(c.Request.Context(), ticket.ID, process.InterfaceCustomer); cpErr != nil {
+			log.Printf("handleCustomerTicketView: load customer process for ticket %d: %v", ticket.ID, cpErr)
+		} else {
+			customerProcess = cp
+		}
+
 		recordTicketView(c, int64(ticket.ID), ticket.TN)
 		getPongo2Renderer().HTML(c, http.StatusOK, "pages/customer/ticket_view.pongo2", withPortalContextAndCustomer(pongo2.Context{
 			"Title":      fmt.Sprintf("%s - Ticket #%s", cfg.Title, ticket.TN),
@@ -911,6 +921,7 @@ func handleCustomerTicketView(db *sql.DB) gin.HandlerFunc {
 			"Articles":                  articles,
 			"DynamicFields":             dynamicFieldsDisplay,
 			"ReplyArticleDynamicFields": replyArticleDynamicFields,
+			"CustomerTicketProcess":     customerProcess,
 		}, cfg, db, username))
 	}
 }

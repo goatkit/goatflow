@@ -115,6 +115,22 @@ spec:
               - ticket_access_rw # Require read-write access
           description: "Advance ticket along a process transition"
 
+        - path: /tickets/:id/process/dialogs/:dialog_id
+          method: GET
+          handler: handleAgentTicketProcessDialogGet
+          middleware:
+              - auth
+              - ticket_access_ro # Require read access
+          description: "Get process activity dialog specification for a ticket"
+
+        - path: /tickets/:id/process/dialogs/:dialog_id
+          method: POST
+          handler: handleAgentTicketProcessDialogSubmit
+          middleware:
+              - auth
+              - ticket_access_rw # Require read-write access
+          description: "Submit a process activity dialog for a ticket"
+
         # Customer users for ticket
         - path: /tickets/:id/customer-users
           method: GET

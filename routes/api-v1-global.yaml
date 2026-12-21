@@ -602,3 +602,15 @@ spec:
           middleware:
               - ticket_access_rw
           description: "Step a ticket along a process transition"
+        - path: /tickets/:id/process/dialogs/:dialog_id
+          method: GET
+          handler: HandleAPIGetTicketProcessDialog
+          middleware:
+              - ticket_access_ro
+          description: "Get process activity dialog field spec for a ticket"
+        - path: /tickets/:id/process/dialogs/:dialog_id
+          method: POST
+          handler: HandleAPISubmitTicketProcessDialog
+          middleware:
+              - ticket_access_rw
+          description: "Submit a process activity dialog for a ticket"

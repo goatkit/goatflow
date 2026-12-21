@@ -44,6 +44,14 @@ func TestNormalizeHistoryName_ProcessAndDynamicFields(t *testing.T) {
 			},
 			want: `Process "Onboarding": Intake -> Approval (via Submit)`,
 		},
+		{
+			name: "process dialog submit human readable passes through",
+			entry: models.TicketHistoryEntry{
+				HistoryType: "ProcessDialogSubmit",
+				Name:        `Process "Onboarding": submitted dialog "Intake Form" (Title, Article)`,
+			},
+			want: `Process "Onboarding": submitted dialog "Intake Form" (Title, Article)`,
+		},
 	}
 
 	for _, tc := range tests {

@@ -21,6 +21,19 @@ const (
 	StateFadeAway = "S3"
 )
 
+// Process interface names matching OTRS pm_activity_dialog.config.Interface.
+const (
+	InterfaceAgent    = "AgentInterface"
+	InterfaceCustomer = "CustomerInterface"
+)
+
+// OTRS ActivityDialog field Display values.
+const (
+	DisplayHidden   = 0
+	DisplayOptional = 1
+	DisplayRequired = 2
+)
+
 // Internal dynamic field names used to track process state on tickets.
 const (
 	FieldProcessID  = "ProcessManagementProcessID"
@@ -36,10 +49,11 @@ const (
 	EntityTypeTransitionAction = "TransitionAction"
 )
 
-// Ticket history type names recorded on process start and step transitions.
+// Ticket history type names recorded on process start, dialog submit, and step transitions.
 const (
 	HistoryTypeProcessStart       = "ProcessStart"
 	HistoryTypeProcessStep        = "ProcessStep"
+	HistoryTypeDialogSubmit       = "ProcessDialogSubmit"
 	HistoryTypeDynamicFieldUpdate = "TicketDynamicFieldUpdate"
 )
 
@@ -54,7 +68,35 @@ var (
 	ErrInvalidTransition      = errors.New("transition is not valid from current activity")
 	ErrTicketNotFound         = errors.New("ticket not found")
 	ErrInvalidProcessExport   = errors.New("invalid process export")
+	ErrDialogNotFound         = errors.New("activity dialog not available for current activity")
+	ErrDialogForbidden        = errors.New("activity dialog is not permitted on this interface")
+	ErrDialogValidation       = errors.New("activity dialog validation failed")
 )
+
+// DialogValidationError holds per-field validation messages for an activity dialog submission.
+type DialogValidationError struct {
+	FieldErrors map[string]string
+}
+
+func (e *DialogValidationError) Error() string {
+	if e == nil || len(e.FieldErrors) == 0 {
+		return ErrDialogValidation.Error()
+	}
+	keys := make([]string, 0, len(e.FieldErrors))
+	for k := range e.FieldErrors {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s: %s", k, e.FieldErrors[k]))
+	}
+	return "validation failed: " + strings.Join(parts, "; ")
+}
+
+func (e *DialogValidationError) Unwrap() error {
+	return ErrDialogValidation
+}
 
 // StateLabel returns a human-readable label for a process state entity ID.
 func StateLabel(stateEntityID string) string {
@@ -408,6 +450,84 @@ type AvailableTransition struct {
 	TargetActivityName     string `json:"target_activity_name"`
 }
 
+// DialogSummary describes an activity dialog available to execute on the current activity.
+type DialogSummary struct {
+	EntityID         string   `json:"entity_id"`
+	Name             string   `json:"name"`
+	DescriptionShort string   `json:"description_short,omitempty"`
+	DescriptionLong  string   `json:"description_long,omitempty"`
+	SubmitAdviceText string   `json:"submit_advice_text,omitempty"`
+	SubmitButtonText string   `json:"submit_button_text,omitempty"`
+	Interface        []string `json:"interface,omitempty"`
+	FieldCount       int      `json:"field_count"`
+}
+
+// DialogFieldOption represents an option for select/lookup fields in an activity dialog.
+type DialogFieldOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// DialogFieldSpec describes a single rendered form field inside an activity dialog.
+type DialogFieldSpec struct {
+	Key          string              `json:"key"`
+	Kind         string              `json:"kind"`
+	FieldName    string              `json:"field_name"`
+	Label        string              `json:"label"`
+	Description  string              `json:"description,omitempty"`
+	InputType    string              `json:"input_type"`
+	Display      int                 `json:"display"`
+	Required     bool                `json:"required"`
+	Hidden       bool                `json:"hidden"`
+	Value        any                 `json:"value,omitempty"`
+	DefaultValue string              `json:"default_value,omitempty"`
+	Options      []DialogFieldOption `json:"options,omitempty"`
+	Config       map[string]any      `json:"config,omitempty"`
+}
+
+// DialogSpec is the complete form definition returned for rendering an activity dialog.
+type DialogSpec struct {
+	TicketID                int                   `json:"ticket_id"`
+	ProcessEntityID         string                `json:"process_entity_id"`
+	ProcessName             string                `json:"process_name"`
+	ActivityEntityID        string                `json:"activity_entity_id"`
+	ActivityName            string                `json:"activity_name"`
+	DialogEntityID          string                `json:"dialog_entity_id"`
+	DialogName              string                `json:"dialog_name"`
+	DescriptionShort        string                `json:"description_short,omitempty"`
+	DescriptionLong         string                `json:"description_long,omitempty"`
+	SubmitAdviceText        string                `json:"submit_advice_text,omitempty"`
+	SubmitButtonText        string                `json:"submit_button_text,omitempty"`
+	Interface               string                `json:"interface"`
+	Fields                  []DialogFieldSpec     `json:"fields"`
+	AvailableTransitions    []AvailableTransition `json:"available_transitions"`
+	AutoAdvanceTransitionID string                `json:"auto_advance_transition_id,omitempty"`
+}
+
+// DialogSubmitRequest encapsulates a submitted activity dialog payload.
+type DialogSubmitRequest struct {
+	TicketID           int
+	DialogEntityID     string
+	Interface          string
+	Values             map[string]any
+	TransitionEntityID string
+	Advance            *bool
+	ActorUserID        int
+	CustomerLogin      string
+	CustomerEmail      string
+}
+
+// DialogSubmitResult summarizes persisted updates and optional workflow transition after dialog submit.
+type DialogSubmitResult struct {
+	Status             *TicketProcessStatus `json:"status"`
+	DialogEntityID     string               `json:"dialog_entity_id"`
+	DialogName         string               `json:"dialog_name"`
+	Stepped            bool                 `json:"stepped"`
+	TransitionEntityID string               `json:"transition_entity_id,omitempty"`
+	ArticleID          int                  `json:"article_id,omitempty"`
+	UpdatedFields      []string             `json:"updated_fields,omitempty"`
+}
+
 // TicketProcessStatus represents a ticket's current position in an enrolled process.
 type TicketProcessStatus struct {
 	TicketID             int                   `json:"ticket_id"`
@@ -417,6 +537,7 @@ type TicketProcessStatus struct {
 	ProcessStateLabel    string                `json:"process_state_label"`
 	ActivityEntityID     string                `json:"activity_entity_id"`
 	ActivityName         string                `json:"activity_name"`
+	AvailableDialogs     []DialogSummary       `json:"available_dialogs,omitempty"`
 	AvailableTransitions []AvailableTransition `json:"available_transitions"`
 	CanStep              bool                  `json:"can_step"`
 	IsComplete           bool                  `json:"is_complete"`

@@ -24,6 +24,10 @@ func init() {
 	routing.RegisterHandler("handleAdminProcessDelete", handleAdminProcessDelete)
 	routing.RegisterHandler("handleAgentTicketProcessStart", handleAgentTicketProcessStart)
 	routing.RegisterHandler("handleAgentTicketProcessStep", handleAgentTicketProcessStep)
+	routing.RegisterHandler("handleAgentTicketProcessDialogGet", handleAgentTicketProcessDialogGet)
+	routing.RegisterHandler("handleAgentTicketProcessDialogSubmit", handleAgentTicketProcessDialogSubmit)
+	routing.RegisterHandler("handleCustomerTicketProcessDialogGet", handleCustomerTicketProcessDialogGet)
+	routing.RegisterHandler("handleCustomerTicketProcessDialogSubmit", handleCustomerTicketProcessDialogSubmit)
 	routing.RegisterHandler("HandleAPIListProcesses", HandleAPIListProcesses)
 	routing.RegisterHandler("HandleAPIGetProcess", HandleAPIGetProcess)
 	routing.RegisterHandler("HandleAPIImportProcess", HandleAPIImportProcess)
@@ -31,6 +35,8 @@ func init() {
 	routing.RegisterHandler("HandleAPIGetTicketProcess", HandleAPIGetTicketProcess)
 	routing.RegisterHandler("HandleAPIStartTicketProcess", HandleAPIStartTicketProcess)
 	routing.RegisterHandler("HandleAPIStepTicketProcess", HandleAPIStepTicketProcess)
+	routing.RegisterHandler("HandleAPIGetTicketProcessDialog", HandleAPIGetTicketProcessDialog)
+	routing.RegisterHandler("HandleAPISubmitTicketProcessDialog", HandleAPISubmitTicketProcessDialog)
 }
 
 func getProcessService() (*process.Service, error) {
@@ -43,8 +49,12 @@ func getProcessService() (*process.Service, error) {
 
 func processErrorStatus(err error) int {
 	switch {
-	case errors.Is(err, process.ErrProcessNotFound), errors.Is(err, process.ErrTicketNotFound):
+	case errors.Is(err, process.ErrProcessNotFound), errors.Is(err, process.ErrTicketNotFound), errors.Is(err, process.ErrDialogNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, process.ErrDialogForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, process.ErrDialogValidation):
+		return http.StatusUnprocessableEntity
 	case errors.Is(err, process.ErrInvalidProcessExport), errors.Is(err, process.ErrInvalidTransition):
 		return http.StatusBadRequest
 	case errors.Is(err, process.ErrProcessExists),
@@ -56,6 +66,20 @@ func processErrorStatus(err error) int {
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+func respondProcessError(c *gin.Context, err error) {
+	status := processErrorStatus(err)
+	var valErr *process.DialogValidationError
+	if errors.As(err, &valErr) {
+		c.JSON(status, gin.H{
+			"success":      false,
+			"error":        valErr.Error(),
+			"field_errors": valErr.FieldErrors,
+		})
+		return
+	}
+	c.JSON(status, gin.H{"success": false, "error": err.Error()})
 }
 
 func boolParamTrue(val string) bool {
@@ -465,8 +489,219 @@ func HandleAPIStepTicketProcess(c *gin.Context) {
 
 	status, err := svc.StepProcess(c.Request.Context(), ticketID, transitionEntityID, GetUserIDFromCtx(c, 1))
 	if err != nil {
-		c.JSON(processErrorStatus(err), gin.H{"success": false, "error": err.Error()})
+		respondProcessError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": status})
+}
+
+type dialogSubmitPayload struct {
+	Values             map[string]any `json:"values"`
+	TransitionEntityID string         `json:"transition_entity_id"`
+	Advance            *bool          `json:"advance,omitempty"`
+}
+
+func bindDialogSubmitPayload(c *gin.Context) (dialogSubmitPayload, error) {
+	var out dialogSubmitPayload
+	if strings.Contains(strings.ToLower(c.ContentType()), "application/json") {
+		if err := c.ShouldBindJSON(&out); err != nil {
+			return out, err
+		}
+		if out.Values == nil {
+			out.Values = make(map[string]any)
+		}
+		return out, nil
+	}
+
+	if err := c.Request.ParseForm(); err != nil {
+		return out, err
+	}
+	out.Values = make(map[string]any)
+	for key, vals := range c.Request.PostForm {
+		switch key {
+		case "transition_entity_id":
+			if len(vals) > 0 {
+				out.TransitionEntityID = strings.TrimSpace(vals[0])
+			}
+		case "advance":
+			if len(vals) > 0 {
+				b := boolParamTrue(vals[0])
+				out.Advance = &b
+			}
+		default:
+			cleanKey := strings.TrimSuffix(key, "[]")
+			if strings.HasSuffix(key, "[]") || len(vals) > 1 {
+				out.Values[cleanKey] = vals
+			} else if len(vals) == 1 {
+				out.Values[cleanKey] = vals[0]
+			}
+		}
+	}
+	return out, nil
+}
+
+// handleAgentTicketProcessDialogGet handles GET /agent/tickets/:id/process/dialogs/:dialog_id.
+func handleAgentTicketProcessDialogGet(c *gin.Context) {
+	svc, ticketID, ok := resolveProcessTicketAndService(c)
+	if !ok {
+		return
+	}
+
+	spec, err := svc.GetActivityDialog(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceAgent)
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "dialog": spec})
+}
+
+// handleAgentTicketProcessDialogSubmit handles POST /agent/tickets/:id/process/dialogs/:dialog_id.
+func handleAgentTicketProcessDialogSubmit(c *gin.Context) {
+	svc, ticketID, ok := resolveProcessTicketAndService(c)
+	if !ok {
+		return
+	}
+	payload, err := bindDialogSubmitPayload(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid request body"})
+		return
+	}
+
+	res, err := svc.SubmitActivityDialog(c.Request.Context(), process.DialogSubmitRequest{
+		TicketID:           ticketID,
+		DialogEntityID:     c.Param("dialog_id"),
+		Interface:          process.InterfaceAgent,
+		Values:             payload.Values,
+		TransitionEntityID: payload.TransitionEntityID,
+		Advance:            payload.Advance,
+		ActorUserID:        GetUserIDFromCtx(c, 1),
+	})
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "result": res})
+}
+
+// HandleAPIGetTicketProcessDialog handles GET /api/v1/tickets/:id/process/dialogs/:dialog_id.
+func HandleAPIGetTicketProcessDialog(c *gin.Context) {
+	svc, ticketID, ok := resolveProcessTicketAndService(c)
+	if !ok {
+		return
+	}
+
+	spec, err := svc.GetActivityDialog(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceAgent)
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": spec})
+}
+
+// HandleAPISubmitTicketProcessDialog handles POST /api/v1/tickets/:id/process/dialogs/:dialog_id.
+func HandleAPISubmitTicketProcessDialog(c *gin.Context) {
+	svc, ticketID, ok := resolveProcessTicketAndService(c)
+	if !ok {
+		return
+	}
+	payload, err := bindDialogSubmitPayload(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid request body"})
+		return
+	}
+
+	res, err := svc.SubmitActivityDialog(c.Request.Context(), process.DialogSubmitRequest{
+		TicketID:           ticketID,
+		DialogEntityID:     c.Param("dialog_id"),
+		Interface:          process.InterfaceAgent,
+		Values:             payload.Values,
+		TransitionEntityID: payload.TransitionEntityID,
+		Advance:            payload.Advance,
+		ActorUserID:        GetUserIDFromCtx(c, 1),
+	})
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
+}
+
+func resolveCustomerProcessTicket(c *gin.Context) (*process.Service, int, string, string, bool) {
+	if !requireCustomerAuth(c) {
+		return nil, 0, "", "", false
+	}
+	db, err := database.GetDB()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return nil, 0, "", "", false
+	}
+	ticketID, err := resolveTicketID(c.Request.Context(), db, c.Param("id"))
+	if errors.Is(err, errTicketNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Ticket not found"})
+		return nil, 0, "", "", false
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to resolve ticket"})
+		return nil, 0, "", "", false
+	}
+
+	username := c.GetString("username")
+	var exists bool
+	if err := db.QueryRowContext(c.Request.Context(), database.ConvertPlaceholders(`
+		SELECT EXISTS(SELECT 1 FROM ticket WHERE id = ? AND customer_user_id = ?)
+	`), ticketID, username).Scan(&exists); err != nil || !exists {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "Access denied"})
+		return nil, 0, "", "", false
+	}
+
+	var customerEmail string
+	_ = db.QueryRowContext(c.Request.Context(), database.ConvertPlaceholders(`
+		SELECT COALESCE(email, '') FROM customer_user WHERE login = ?
+	`), username).Scan(&customerEmail)
+
+	return process.NewService(db), ticketID, username, customerEmail, true
+}
+
+// handleCustomerTicketProcessDialogGet handles GET /customer/tickets/:id/process/dialogs/:dialog_id.
+func handleCustomerTicketProcessDialogGet(c *gin.Context) {
+	svc, ticketID, _, _, ok := resolveCustomerProcessTicket(c)
+	if !ok {
+		return
+	}
+	spec, err := svc.GetActivityDialog(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceCustomer)
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "dialog": spec})
+}
+
+// handleCustomerTicketProcessDialogSubmit handles POST /customer/tickets/:id/process/dialogs/:dialog_id.
+func handleCustomerTicketProcessDialogSubmit(c *gin.Context) {
+	svc, ticketID, username, customerEmail, ok := resolveCustomerProcessTicket(c)
+	if !ok {
+		return
+	}
+	payload, err := bindDialogSubmitPayload(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid request body"})
+		return
+	}
+
+	res, err := svc.SubmitActivityDialog(c.Request.Context(), process.DialogSubmitRequest{
+		TicketID:           ticketID,
+		DialogEntityID:     c.Param("dialog_id"),
+		Interface:          process.InterfaceCustomer,
+		Values:             payload.Values,
+		TransitionEntityID: payload.TransitionEntityID,
+		Advance:            payload.Advance,
+		ActorUserID:        1,
+		CustomerLogin:      username,
+		CustomerEmail:      customerEmail,
+	})
+	if err != nil {
+		respondProcessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "result": res})
 }

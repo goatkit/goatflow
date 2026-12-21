@@ -686,7 +686,7 @@ func handleTicketDetail(c *gin.Context) {
 	var ticketProcess *process.TicketProcessStatus
 	var activeProcesses []process.ProcessSummary
 	processSvc := process.NewService(db)
-	if tp, tpErr := processSvc.GetTicketProcess(c.Request.Context(), ticket.ID); tpErr != nil {
+	if tp, tpErr := processSvc.GetTicketProcessForInterface(c.Request.Context(), ticket.ID, process.InterfaceAgent); tpErr != nil {
 		log.Printf("handleTicketDetail: load ticket process for ticket %d: %v", ticket.ID, tpErr)
 	} else {
 		ticketProcess = tp

@@ -324,9 +324,9 @@ Process management is part of core, using the OTRS data model whose tables (`pm_
 
 #### 0.16.0 - Activity dialogs
 
-- One form per process step, built from the dialog definition: ticket fields and custom fields
-- Required fields and validation
-- Agent interface first, then the customer portal
+- [x] One form per process step, built from the dialog definition: ticket fields and custom fields — `GetActivityDialog` & `SubmitActivityDialog` supporting ticket scalars, `Article`, OTRS `DynamicField_*`, GoatKit `CustomField_*`, and hidden `Display: 0` defaults ([internal/process/dialog.go](internal/process/dialog.go), [internal/process/models.go](internal/process/models.go), [internal/process/dialog_test.go](internal/process/dialog_test.go))
+- [x] Required fields and validation — server-side `DisplayRequired` checks, dynamic field `MaxLength`/`RegExList`/`PossibleValues`/`Date`, custom field type & schema validation returning HTTP `422` `field_errors`, and inline UI field errors ([internal/process/dialog.go](internal/process/dialog.go), [templates/partials/ticket_detail/modals/process_dialog.pongo2](templates/partials/ticket_detail/modals/process_dialog.pongo2), [internal/api/process_handlers.go](internal/api/process_handlers.go))
+- [x] Agent interface first, then the customer portal — `AgentInterface` ticket detail modal & REST v1 dialog endpoints plus ownership-verified `CustomerInterface` portal dialog UI with agent-only field filtering ([internal/api/process_handlers.go](internal/api/process_handlers.go), [templates/pages/ticket_detail.pongo2](templates/pages/ticket_detail.pongo2), [templates/pages/customer/ticket_view.pongo2](templates/pages/customer/ticket_view.pongo2), [tests/e2e/playwright/process_engine_test.go](tests/e2e/playwright/process_engine_test.go))
 
 #### 0.17.0 - Transitions, actions and pipelines
 

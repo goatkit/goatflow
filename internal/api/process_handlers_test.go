@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/goatkit/goatflow/internal/platform/customfields"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/process"
 )
@@ -144,4 +145,230 @@ Process:
 	f.router.ServeHTTP(wForm, formReq)
 	require.Equal(t, http.StatusOK, wForm.Code, wForm.Body.String())
 	assert.Contains(t, wForm.Body.String(), procID)
+}
+
+func TestAPIProcessDialogLifecycle(t *testing.T) {
+	f := newAuthzFixture(t)
+	suffix := fmt.Sprintf("dlg%d", time.Now().UnixNano()%100000000)
+	procID := "Process-" + suffix
+	startActID := "Activity-Triage-" + suffix
+	custActID := "Activity-Customer-" + suffix
+	doneActID := "Activity-Done-" + suffix
+	agentDlgID := "ActivityDialog-Agent-" + suffix
+	custDlgID := "ActivityDialog-Cust-" + suffix
+	trToCust := "Transition-ToCust-" + suffix
+	trFinish := "Transition-Finish-" + suffix
+	dfName := "DlgDF" + suffix
+	cfName := "dlg_cf_" + suffix
+
+	// Create temporary dynamic field & custom field
+	_, err := f.db.Exec(database.ConvertPlaceholders(`
+		INSERT INTO dynamic_field (
+			internal_field, name, label, field_order, field_type, object_type, config, valid_id,
+			create_time, create_by, change_time, change_by
+		) VALUES (0, ?, ?, 99, 'Text', 'Ticket', ?, 1, NOW(), 1, NOW(), 1)
+	`), dfName, "Code "+suffix, []byte("MaxLength: 20\n"))
+	require.NoError(t, err)
+	var dfID int
+	require.NoError(t, f.db.QueryRow(database.ConvertPlaceholders(`SELECT id FROM dynamic_field WHERE name = ?`), dfName).Scan(&dfID))
+
+	cfRepo := customfields.NewRepositoryWithDB(f.db)
+	cfID, err := cfRepo.CreateDef(&customfields.FieldDef{
+		Name:       cfName,
+		Label:      "Hours " + suffix,
+		EntityType: customfields.EntityTicket,
+		FieldType:  customfields.FieldInteger,
+		OwnerType:  customfields.OwnerAdmin,
+		Section:    "workflow",
+		FieldOrder: 10,
+		ValidID:    1,
+	}, 1)
+	require.NoError(t, err)
+
+	// Create customer-owned ticket for customer portal dialog test.
+	ownerCustLogin := "dlg-cust-" + suffix + "@example.com"
+	otherCustLogin := "dlg-other-" + suffix + "@example.com"
+	ownerCustID := custAttInsertCustomer(t, f.db, ownerCustLogin)
+	otherCustID := custAttInsertCustomer(t, f.db, otherCustLogin)
+	custTicketID := custAttInsertTicket(t, f.db, "DLG"+suffix, ownerCustLogin)
+
+	t.Cleanup(func() {
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM article_data_mime WHERE article_id IN (SELECT id FROM article WHERE ticket_id = ?)`), custTicketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM article WHERE ticket_id = ?`), custTicketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM ticket_history WHERE ticket_id = ?`), custTicketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM dynamic_field_value WHERE field_id = ? OR object_id = ?`), dfID, custTicketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM dynamic_field WHERE id = ?`), dfID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM gk_custom_field_value WHERE field_id = ?`), cfID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM gk_custom_field_def WHERE id = ?`), cfID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM ticket WHERE id = ?`), custTicketID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_process WHERE entity_id = ?`), procID)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_entity_sync WHERE entity_id LIKE ?`), "%"+suffix)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_activity WHERE entity_id LIKE ?`), "%"+suffix)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_activity_dialog WHERE entity_id LIKE ?`), "%"+suffix)
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM pm_transition WHERE entity_id LIKE ?`), "%"+suffix)
+	})
+
+	yamlBody := fmt.Sprintf(`---
+Activities:
+  %s:
+    EntityID: %s
+    Name: Agent Step
+    Config:
+      ActivityDialog:
+        '1': %s
+  %s:
+    EntityID: %s
+    Name: Customer Step
+    Config:
+      ActivityDialog:
+        '1': %s
+  %s:
+    EntityID: %s
+    Name: Done
+    Config: {}
+ActivityDialogs:
+  %s:
+    EntityID: %s
+    Name: Agent Dialog
+    Config:
+      Interface:
+        - AgentInterface
+      FieldOrder:
+        - Title
+        - DynamicField_%s
+        - CustomField_%s
+        - Article
+      Fields:
+        Title:
+          Display: '2'
+        DynamicField_%s:
+          Display: '2'
+        CustomField_%s:
+          Display: '2'
+        Article:
+          Display: '2'
+  %s:
+    EntityID: %s
+    Name: Customer Dialog
+    Config:
+      Interface:
+        - CustomerInterface
+      FieldOrder:
+        - Article
+        - DynamicField_%s
+      Fields:
+        Article:
+          Display: '2'
+        DynamicField_%s:
+          Display: '1'
+Transitions:
+  %s:
+    EntityID: %s
+    Name: To Customer
+  %s:
+    EntityID: %s
+    Name: Finish
+Process:
+  EntityID: %s
+  Name: Dialog API Workflow %s
+  StateEntityID: S1
+  Config:
+    StartActivity: %s
+    Path:
+      %s:
+        %s:
+          ActivityEntityID: %s
+      %s:
+        %s:
+          ActivityEntityID: %s
+`,
+		startActID, startActID, agentDlgID,
+		custActID, custActID, custDlgID,
+		doneActID, doneActID,
+		agentDlgID, agentDlgID, dfName, cfName, dfName, cfName,
+		custDlgID, custDlgID, dfName, dfName,
+		trToCust, trToCust, trFinish, trFinish,
+		procID, suffix, startActID,
+		startActID, trToCust, custActID,
+		custActID, trFinish, doneActID,
+	)
+
+	adminTok := testSessionToken(t, 1, "root@localhost", "root@localhost", "Admin", true, 0)
+	ownerTok := testSessionToken(t, uint(ownerCustID), ownerCustLogin, ownerCustLogin, "Customer", false, 0)
+	otherTok := testSessionToken(t, uint(otherCustID), otherCustLogin, otherCustLogin, "Customer", false, 0)
+
+	sendTok := func(tok, method, target string, body any) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, mErr := json.Marshal(body)
+			require.NoError(t, mErr)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, target, rdr)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Import & start process on customer-owned ticket.
+	wImp := sendTok(adminTok, http.MethodPost, "/api/v1/processes/import", map[string]any{"yaml": yamlBody})
+	require.Equal(t, http.StatusOK, wImp.Code, wImp.Body.String())
+
+	wStart := sendTok(adminTok, http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/process/start", custTicketID), map[string]any{"process_entity_id": procID})
+	require.Equal(t, http.StatusOK, wStart.Code, wStart.Body.String())
+
+	// 2. Agent fetches dialog spec via API v1.
+	wGetDlg := sendTok(adminTok, http.MethodGet, fmt.Sprintf("/api/v1/tickets/%d/process/dialogs/%s", custTicketID, agentDlgID), nil)
+	require.Equal(t, http.StatusOK, wGetDlg.Code, wGetDlg.Body.String())
+	assert.Contains(t, wGetDlg.Body.String(), "DynamicField_"+dfName)
+	assert.Contains(t, wGetDlg.Body.String(), "CustomField_"+cfName)
+
+	// 3. Invalid submission fails with 422 and field_errors.
+	wInvalid := sendTok(adminTok, http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/process/dialogs/%s", custTicketID, agentDlgID), map[string]any{
+		"values": map[string]any{
+			"Title":                  "",
+			"CustomField_" + cfName:  "bad-int",
+		},
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, wInvalid.Code, wInvalid.Body.String())
+	assert.Contains(t, wInvalid.Body.String(), "field_errors")
+
+	// 4. Valid agent submission advances to Customer Step.
+	wValid := sendTok(adminTok, http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/process/dialogs/%s", custTicketID, agentDlgID), map[string]any{
+		"values": map[string]any{
+			"Title":                  "Updated Via Dialog",
+			"DynamicField_" + dfName: "OK-1",
+			"CustomField_" + cfName:  "8",
+			"Article":                map[string]any{"subject": "Triage", "body": "Ready for customer"},
+		},
+	})
+	require.Equal(t, http.StatusOK, wValid.Code, wValid.Body.String())
+	assert.Contains(t, wValid.Body.String(), custActID)
+
+	// 5. Non-owner customer is denied (403).
+	wOther := sendTok(otherTok, http.MethodGet, fmt.Sprintf("/customer/tickets/%d/process/dialogs/%s", custTicketID, custDlgID), nil)
+	assert.Equal(t, http.StatusForbidden, wOther.Code)
+
+	// 6. Owning customer cannot open agent-only dialog (403/404).
+	wCustAgent := sendTok(ownerTok, http.MethodGet, fmt.Sprintf("/customer/tickets/%d/process/dialogs/%s", custTicketID, agentDlgID), nil)
+	assert.Equal(t, http.StatusNotFound, wCustAgent.Code)
+
+	// 7. Owning customer opens and submits CustomerInterface dialog -> reaches Done.
+	wCustGet := sendTok(ownerTok, http.MethodGet, fmt.Sprintf("/customer/tickets/%d/process/dialogs/%s", custTicketID, custDlgID), nil)
+	require.Equal(t, http.StatusOK, wCustGet.Code, wCustGet.Body.String())
+
+	wCustPost := sendTok(ownerTok, http.MethodPost, fmt.Sprintf("/customer/tickets/%d/process/dialogs/%s", custTicketID, custDlgID), map[string]any{
+		"values": map[string]any{
+			"Article": "Looks good, please close.",
+		},
+	})
+	require.Equal(t, http.StatusOK, wCustPost.Code, wCustPost.Body.String())
+	assert.Contains(t, wCustPost.Body.String(), doneActID)
 }

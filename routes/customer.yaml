@@ -56,6 +56,16 @@ spec:
       handler: handleCustomerCloseTicket
       description: "Close customer ticket"
 
+    - path: /tickets/:id/process/dialogs/:dialog_id
+      method: GET
+      handler: handleCustomerTicketProcessDialogGet
+      description: "Get customer process activity dialog specification for a ticket"
+
+    - path: /tickets/:id/process/dialogs/:dialog_id
+      method: POST
+      handler: handleCustomerTicketProcessDialogSubmit
+      description: "Submit customer process activity dialog for a ticket"
+
     # Customer profile management
     - path: /profile
       method: GET

@@ -137,9 +137,16 @@ func (s *Service) StartProcess(ctx context.Context, ticketID int, processEntityI
 	return s.GetTicketProcess(ctx, ticketID)
 }
 
-// GetTicketProcess returns the current process status and outgoing step buttons for a ticket.
+// GetTicketProcess returns the current process status, available AgentInterface
+// activity dialogs, and outgoing step buttons for a ticket.
 // If the ticket is not enrolled in a process, it returns nil, nil.
 func (s *Service) GetTicketProcess(ctx context.Context, ticketID int) (*TicketProcessStatus, error) {
+	return s.GetTicketProcessForInterface(ctx, ticketID, InterfaceAgent)
+}
+
+// GetTicketProcessForInterface returns the current process status with available
+// activity dialogs filtered for the target interface (AgentInterface or CustomerInterface).
+func (s *Service) GetTicketProcessForInterface(ctx context.Context, ticketID int, iface string) (*TicketProcessStatus, error) {
 	if s == nil || s.repo == nil {
 		return nil, errors.New("process service is not initialized")
 	}
@@ -149,6 +156,7 @@ func (s *Service) GetTicketProcess(ctx context.Context, ticketID int) (*TicketPr
 	if ticketID <= 0 {
 		return nil, nil
 	}
+	iface = normalizeInterface(iface)
 
 	processID, activityID, err := s.repo.GetTicketProcessFields(ctx, ticketID)
 	if err != nil {
@@ -168,6 +176,7 @@ func (s *Service) GetTicketProcess(ctx context.Context, ticketID int) (*TicketPr
 	}
 
 	outgoing := buildAvailableTransitions(def, activityID)
+	dialogs := buildAvailableDialogs(def, activityID, iface)
 	canStep := (def.Process.StateEntityID == StateActive || def.Process.StateEntityID == StateFadeAway) && len(outgoing) > 0
 
 	return &TicketProcessStatus{
@@ -178,6 +187,7 @@ func (s *Service) GetTicketProcess(ctx context.Context, ticketID int) (*TicketPr
 		ProcessStateLabel:    StateLabel(def.Process.StateEntityID),
 		ActivityEntityID:     activityID,
 		ActivityName:         activityDisplayName(def, activityID),
+		AvailableDialogs:     dialogs,
 		AvailableTransitions: outgoing,
 		CanStep:              canStep,
 		IsComplete:           len(outgoing) == 0,

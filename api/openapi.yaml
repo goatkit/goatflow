@@ -7221,6 +7221,87 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /api/v1/tickets/{id}/process/dialogs/{dialog_id}:
+    get:
+      operationId: getTicketProcessDialog
+      summary: Get an activity dialog field specification for a ticket
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/TicketIdPath'
+      - $ref: '#/components/parameters/DialogEntityIdPath'
+      responses:
+        '200':
+          description: Activity dialog form specification
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/DialogSpec'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    post:
+      operationId: submitTicketProcessDialog
+      summary: Submit an activity dialog for a ticket
+      tags:
+      - Processes
+      parameters:
+      - $ref: '#/components/parameters/TicketIdPath'
+      - $ref: '#/components/parameters/DialogEntityIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - values
+              properties:
+                values:
+                  type: object
+                  additionalProperties: true
+                transition_entity_id:
+                  type: string
+                advance:
+                  type: boolean
+      responses:
+        '200':
+          description: Dialog updates applied and updated process status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/DialogSubmitResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: Dialog field validation failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogValidationErrorResponse'
 components:
   securitySchemes:
     bearerAuth:
@@ -9412,6 +9493,10 @@ components:
           type: string
         activity_name:
           type: string
+        available_dialogs:
+          type: array
+          items:
+            $ref: '#/components/schemas/DialogSummary'
         available_transitions:
           type: array
           items:
@@ -9420,7 +9505,140 @@ components:
           type: boolean
         is_complete:
           type: boolean
+    DialogSummary:
+      type: object
+      properties:
+        entity_id:
+          type: string
+        name:
+          type: string
+        description_short:
+          type: string
+        description_long:
+          type: string
+        submit_advice_text:
+          type: string
+        submit_button_text:
+          type: string
+        interface:
+          type: array
+          items:
+            type: string
+        field_count:
+          type: integer
+    DialogFieldOption:
+      type: object
+      properties:
+        value:
+          type: string
+        label:
+          type: string
+    DialogFieldSpec:
+      type: object
+      properties:
+        key:
+          type: string
+        kind:
+          type: string
+        field_name:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        input_type:
+          type: string
+        display:
+          type: integer
+        required:
+          type: boolean
+        hidden:
+          type: boolean
+        value: {}
+        default_value:
+          type: string
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/DialogFieldOption'
+        config:
+          type: object
+          additionalProperties: true
+    DialogSpec:
+      type: object
+      properties:
+        ticket_id:
+          type: integer
+        process_entity_id:
+          type: string
+        process_name:
+          type: string
+        activity_entity_id:
+          type: string
+        activity_name:
+          type: string
+        dialog_entity_id:
+          type: string
+        dialog_name:
+          type: string
+        description_short:
+          type: string
+        description_long:
+          type: string
+        submit_advice_text:
+          type: string
+        submit_button_text:
+          type: string
+        interface:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/DialogFieldSpec'
+        available_transitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailableTransition'
+        auto_advance_transition_id:
+          type: string
+    DialogSubmitResult:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/TicketProcessStatus'
+        dialog_entity_id:
+          type: string
+        dialog_name:
+          type: string
+        stepped:
+          type: boolean
+        transition_entity_id:
+          type: string
+        article_id:
+          type: integer
+        updated_fields:
+          type: array
+          items:
+            type: string
+    DialogValidationErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        error:
+          type: string
+        field_errors:
+          type: object
+          additionalProperties:
+            type: string
   parameters:
+    DialogEntityIdPath:
+      name: dialog_id
+      in: path
+      required: true
+      description: Activity dialog entity identifier (e.g. `ActivityDialog-1`)
+      schema:
+        type: string
     ProcessEntityIdPath:
       name: entity_id
       in: path

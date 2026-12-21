@@ -157,6 +157,7 @@ div[id^="note-content-"] :where(p):not(:where([class~="not-prose"] *)) {
 {% include "partials/ticket_detail/modals/priority.pongo2" %}
 {% include "partials/ticket_detail/modals/status.pongo2" %}
 {% include "partials/ticket_detail/modals/merge.pongo2" %}
+{% include "partials/ticket_detail/modals/process_dialog.pongo2" %}
 
 {% endblock %}
 
@@ -758,6 +759,306 @@ function stepTicketProcess(transitionEntityId) {
     .catch(err => {
         showNotification((err && err.message) || '{{ t("tickets.process.step_failed")|default:"Failed to advance process" }}', 'error');
         buttons.forEach(b => { b.disabled = false; });
+    });
+}
+
+let activeProcessDialogId = '';
+let activeProcessDialogSpec = null;
+
+function openProcessDialog(dialogId) {
+    if (!dialogId) {
+        return;
+    }
+    const modal = document.getElementById('processDialogModal');
+    const fieldsEl = document.getElementById('processDialogFields');
+    const errEl = document.getElementById('processDialogError');
+    const adviceEl = document.getElementById('processDialogAdvice');
+    const transWrap = document.getElementById('processDialogTransitionWrap');
+    const transSel = document.getElementById('processDialogTransitionSelect');
+    const submitBtn = document.getElementById('processDialogSubmitBtn');
+
+    activeProcessDialogId = dialogId;
+    activeProcessDialogSpec = null;
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    if (adviceEl) { adviceEl.classList.add('hidden'); adviceEl.textContent = ''; }
+    if (fieldsEl) { fieldsEl.innerHTML = ''; }
+    if (transWrap) { transWrap.classList.add('hidden'); }
+    if (modal) { modal.classList.remove('hidden'); }
+
+    fetch(`/agent/tickets/${encodeURIComponent(ticketId)}/process/dialogs/${encodeURIComponent(dialogId)}`, {
+        headers: { 'Accept': 'application/json' },
+        credentials: 'same-origin'
+    })
+    .then(resp => resp.json().then(data => ({ ok: resp.ok, status: resp.status, data })))
+    .then(({ ok, data }) => {
+        if (!ok || !data || !data.success || !data.dialog) {
+            throw new Error((data && data.error) || '{{ t("tickets.process.dialog_load_failed")|default:"Failed to load activity dialog." }}');
+        }
+        const dlg = data.dialog;
+        activeProcessDialogSpec = dlg;
+
+        const titleEl = document.getElementById('processDialogTitle');
+        const subEl = document.getElementById('processDialogSubtitle');
+        if (titleEl) { titleEl.textContent = dlg.dialog_name || '{{ t("tickets.process.dialog_title")|default:"Activity Dialog" }}'; }
+        if (subEl) { subEl.textContent = dlg.description_long || dlg.description_short || dlg.activity_name || ''; }
+        if (adviceEl && dlg.submit_advice_text) {
+            adviceEl.textContent = dlg.submit_advice_text;
+            adviceEl.classList.remove('hidden');
+        }
+        if (submitBtn) {
+            submitBtn.textContent = dlg.submit_button_text || '{{ t("common.submit")|default:"Submit" }}';
+            submitBtn.disabled = false;
+        }
+
+        renderProcessDialogFields(fieldsEl, dlg.fields || [], false);
+
+        if (transWrap && transSel) {
+            const transitions = dlg.available_transitions || [];
+            if (transitions.length > 1) {
+                while (transSel.options.length > 1) {
+                    transSel.remove(1);
+                }
+                transitions.forEach(tr => {
+                    const opt = document.createElement('option');
+                    opt.value = tr.transition_entity_id;
+                    opt.textContent = `${tr.transition_name} -> ${tr.target_activity_name}`;
+                    transSel.appendChild(opt);
+                });
+                transWrap.classList.remove('hidden');
+            }
+        }
+    })
+    .catch(err => {
+        if (errEl) {
+            errEl.textContent = (err && err.message) || '{{ t("tickets.process.dialog_load_failed")|default:"Failed to load activity dialog." }}';
+            errEl.classList.remove('hidden');
+        }
+    });
+}
+
+function closeProcessDialog() {
+    const modal = document.getElementById('processDialogModal');
+    if (modal) { modal.classList.add('hidden'); }
+    activeProcessDialogId = '';
+    activeProcessDialogSpec = null;
+}
+
+function renderProcessDialogFields(container, fields, isCustomer) {
+    if (!container) { return; }
+    container.innerHTML = '';
+
+    fields.forEach(field => {
+        if (field.hidden) { return; }
+
+        const wrap = document.createElement('div');
+        wrap.dataset.fieldKey = field.key;
+        wrap.className = 'process-dialog-field';
+
+        const label = document.createElement('label');
+        label.className = 'block text-sm font-medium mb-1';
+        label.style.color = 'var(--gk-text-secondary)';
+        label.textContent = field.label || field.key;
+        if (field.required) {
+            const star = document.createElement('span');
+            star.style.color = 'var(--gk-error)';
+            star.textContent = ' *';
+            label.appendChild(star);
+        }
+        wrap.appendChild(label);
+
+        if (field.input_type === 'article') {
+            const subj = document.createElement('input');
+            subj.type = 'text';
+            subj.name = 'Article_subject';
+            subj.className = 'gk-input-neon w-full mb-2 text-sm';
+            subj.placeholder = '{{ t("tickets.process.article_subject_placeholder")|default:"Subject (optional)" }}';
+            wrap.appendChild(subj);
+
+            const body = document.createElement('textarea');
+            body.name = 'Article_body';
+            body.rows = 4;
+            body.className = 'gk-input-neon w-full text-sm';
+            body.placeholder = '{{ t("tickets.process.article_body_placeholder")|default:"Enter message..." }}';
+            wrap.appendChild(body);
+
+            if (!isCustomer) {
+                const visWrap = document.createElement('label');
+                visWrap.className = 'inline-flex items-center gap-2 mt-2 text-xs cursor-pointer';
+                visWrap.style.color = 'var(--gk-text-secondary)';
+                const visBox = document.createElement('input');
+                visBox.type = 'checkbox';
+                visBox.name = 'Article_is_visible_for_customer';
+                visBox.checked = Boolean(field.config && field.config.is_visible_for_customer);
+                visWrap.appendChild(visBox);
+                const visTxt = document.createElement('span');
+                visTxt.textContent = '{{ t("tickets.process.article_visible_customer")|default:"Visible to customer" }}';
+                visWrap.appendChild(visTxt);
+                wrap.appendChild(visWrap);
+            }
+        } else if (field.input_type === 'select' || field.input_type === 'multiselect') {
+            const sel = document.createElement('select');
+            sel.name = field.key;
+            sel.className = 'gk-select-neon w-full text-sm';
+            if (field.input_type === 'multiselect') {
+                sel.multiple = true;
+            } else {
+                const emptyOpt = document.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.textContent = '{{ t("tickets.process.select_option")|default:"Select..." }}';
+                sel.appendChild(emptyOpt);
+            }
+            const curSet = new Set(Array.isArray(field.value) ? field.value.map(String) : (field.value != null && field.value !== '' ? [String(field.value)] : []));
+            (field.options || []).forEach(opt => {
+                const o = document.createElement('option');
+                o.value = String(opt.value);
+                o.textContent = opt.label;
+                if (curSet.has(String(opt.value))) {
+                    o.selected = true;
+                }
+                sel.appendChild(o);
+            });
+            wrap.appendChild(sel);
+        } else if (field.input_type === 'checkbox') {
+            const cbWrap = document.createElement('label');
+            cbWrap.className = 'inline-flex items-center gap-2 text-sm cursor-pointer';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.name = field.key;
+            cb.checked = field.value === true || field.value === '1' || field.value === 1 || field.value === 'true';
+            cbWrap.appendChild(cb);
+            const span = document.createElement('span');
+            span.style.color = 'var(--gk-text-primary)';
+            span.textContent = field.label || field.key;
+            cbWrap.appendChild(span);
+            wrap.appendChild(cbWrap);
+        } else if (field.input_type === 'textarea') {
+            const ta = document.createElement('textarea');
+            ta.name = field.key;
+            ta.rows = 3;
+            ta.className = 'gk-input-neon w-full text-sm';
+            if (field.value != null) { ta.value = String(field.value); }
+            wrap.appendChild(ta);
+        } else {
+            const inp = document.createElement('input');
+            inp.name = field.key;
+            inp.className = 'gk-input-neon w-full text-sm';
+            switch (field.input_type) {
+                case 'number': inp.type = 'number'; inp.step = 'any'; break;
+                case 'date': inp.type = 'date'; break;
+                case 'datetime': inp.type = 'datetime-local'; break;
+                case 'email': inp.type = 'email'; break;
+                case 'url': inp.type = 'url'; break;
+                case 'tel': inp.type = 'tel'; break;
+                default: inp.type = 'text';
+            }
+            if (field.value != null) { inp.value = String(field.value); }
+            wrap.appendChild(inp);
+        }
+
+        if (field.description && field.description !== field.label) {
+            const desc = document.createElement('p');
+            desc.className = 'text-xs mt-1';
+            desc.style.color = 'var(--gk-text-muted)';
+            desc.textContent = field.description;
+            wrap.appendChild(desc);
+        }
+
+        const fieldErr = document.createElement('p');
+        fieldErr.className = 'process-field-error hidden text-xs mt-1';
+        fieldErr.style.color = 'var(--gk-error)';
+        wrap.appendChild(fieldErr);
+
+        container.appendChild(wrap);
+    });
+}
+
+function collectProcessDialogValues(container, fields) {
+    const values = {};
+    fields.forEach(field => {
+        if (field.hidden) { return; }
+        if (field.input_type === 'article') {
+            const subj = container.querySelector('[name="Article_subject"]');
+            const body = container.querySelector('[name="Article_body"]');
+            const vis = container.querySelector('[name="Article_is_visible_for_customer"]');
+            values.Article = {
+                subject: subj ? subj.value : '',
+                body: body ? body.value : '',
+                is_visible_for_customer: vis ? vis.checked : false
+            };
+            return;
+        }
+        const el = container.querySelector(`[name="${CSS.escape(field.key)}"]`);
+        if (!el) { return; }
+        if (field.input_type === 'checkbox') {
+            values[field.key] = el.checked;
+        } else if (field.input_type === 'multiselect') {
+            values[field.key] = Array.from(el.selectedOptions).map(o => o.value);
+        } else {
+            values[field.key] = el.value;
+        }
+    });
+    return values;
+}
+
+function submitProcessDialog(event) {
+    event.preventDefault();
+    if (!activeProcessDialogId || !activeProcessDialogSpec) {
+        return;
+    }
+
+    const fieldsEl = document.getElementById('processDialogFields');
+    const errEl = document.getElementById('processDialogError');
+    const submitBtn = document.getElementById('processDialogSubmitBtn');
+    const transSel = document.getElementById('processDialogTransitionSelect');
+
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    fieldsEl.querySelectorAll('.process-field-error').forEach(p => {
+        p.classList.add('hidden');
+        p.textContent = '';
+    });
+
+    const body = {
+        values: collectProcessDialogValues(fieldsEl, activeProcessDialogSpec.fields || []),
+        transition_entity_id: transSel ? transSel.value : ''
+    };
+
+    if (submitBtn) { submitBtn.disabled = true; }
+
+    fetch(`/agent/tickets/${encodeURIComponent(ticketId)}/process/dialogs/${encodeURIComponent(activeProcessDialogId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body)
+    })
+    .then(resp => resp.json().then(data => ({ ok: resp.ok, status: resp.status, data })))
+    .then(({ ok, data }) => {
+        if (ok && data && data.success) {
+            showNotification('{{ t("tickets.process.dialog_submitted")|default:"Activity dialog submitted" }}', 'success');
+            setTimeout(() => location.reload(), 400);
+            return;
+        }
+        if (data && data.field_errors) {
+            Object.entries(data.field_errors).forEach(([key, msg]) => {
+                const fieldWrap = fieldsEl.querySelector(`[data-field-key="${CSS.escape(key)}"]`);
+                const msgEl = fieldWrap ? fieldWrap.querySelector('.process-field-error') : null;
+                if (msgEl) {
+                    msgEl.textContent = msg;
+                    msgEl.classList.remove('hidden');
+                }
+            });
+        }
+        if (errEl) {
+            errEl.textContent = (data && data.error) || '{{ t("tickets.process.dialog_submit_failed")|default:"Please check the form fields and try again." }}';
+            errEl.classList.remove('hidden');
+        }
+        if (submitBtn) { submitBtn.disabled = false; }
+    })
+    .catch(err => {
+        if (errEl) {
+            errEl.textContent = (err && err.message) || '{{ t("tickets.process.dialog_submit_failed")|default:"Please check the form fields and try again." }}';
+            errEl.classList.remove('hidden');
+        }
+        if (submitBtn) { submitBtn.disabled = false; }
     });
 }
 

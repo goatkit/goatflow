@@ -2492,6 +2492,9 @@
       "login_title": "Customer Support Login",
       "title": "Customer Portal"
     },
+    "process": {
+      "title": "Workflow Action Required"
+    },
     "ticket_view": {
       "add_reply": "Add Reply",
       "agent": "Agent",
@@ -4365,16 +4368,27 @@
     "priority": "Priority",
     "priority_short": "Prio",
     "process": {
+      "article_body_placeholder": "Enter message...",
+      "article_subject_placeholder": "Subject (optional)",
+      "article_visible_customer": "Visible to customer",
       "completed": "Process completed (no further transitions)",
       "current_activity": "Current Activity",
+      "dialog_load_failed": "Failed to load activity dialog.",
+      "dialog_submit_failed": "Please check the form fields and try again.",
+      "dialog_submitted": "Activity dialog submitted",
+      "dialog_title": "Activity Dialog",
+      "dialogs_heading": "Activity Dialogs",
       "inactive_notice": "This process is inactive and cannot be stepped.",
+      "next_step_select": "Next Step (optional)",
       "next_steps": "Next Steps",
       "select_label": "Start a workflow process",
+      "select_option": "Select...",
       "select_placeholder": "Select a process...",
       "select_required": "Please select a process to start.",
       "start_button": "Start Process",
       "start_failed": "Failed to start process",
       "started_success": "Process started on ticket",
+      "stay_on_activity": "Stay on current activity",
       "step_failed": "Failed to advance process",
       "stepped_success": "Process advanced to next activity",
       "title": "Process",

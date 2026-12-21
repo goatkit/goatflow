@@ -5,6 +5,7 @@ package playwright
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -209,4 +210,271 @@ Process:
 	require.NoError(t, err)
 	assert.Contains(t, histText, "ProcessStart")
 	assert.Contains(t, histText, "ProcessStep")
+}
+
+func TestProcessActivityDialogsPlaywright(t *testing.T) {
+	custBrowser := helpers.NewBrowserHelper(t)
+	require.NoError(t, custBrowser.Setup())
+	defer custBrowser.TearDown()
+
+	adminBrowser := helpers.NewBrowserHelper(t)
+	require.NoError(t, adminBrowser.Setup())
+	defer adminBrowser.TearDown()
+
+	custAuth := helpers.NewAuthHelper(custBrowser)
+	require.NoError(t, custAuth.LoginAsCustomer())
+
+	adminAuth := helpers.NewAuthHelper(adminBrowser)
+	require.NoError(t, adminAuth.LoginAsAdmin())
+
+	sfx := fmt.Sprintf("%d", time.Now().UnixNano()%1000000000)
+	procID := "Process-Dlg-" + sfx
+	procName := "E2E Dialog Flow " + sfx
+	actAgent := "Activity-Triage-" + sfx
+	actCust := "Activity-Confirm-" + sfx
+	actDone := "Activity-Done-" + sfx
+	dlgAgent := "ActivityDialog-Triage-" + sfx
+	dlgCust := "ActivityDialog-Confirm-" + sfx
+	trToCust := "Transition-ToCust-" + sfx
+	trFinish := "Transition-Finish-" + sfx
+	dfName := "DlgE2E" + sfx
+	cfName := "dlg_e2e_" + sfx
+
+	// 1. Customer creates an owned ticket via /customer/tickets/new
+	custPage := custBrowser.Page
+	require.NoError(t, custBrowser.NavigateTo("/customer/tickets/new"))
+	initialTitle := "Initial Dialog Request " + sfx
+	require.NoError(t, custPage.Locator("#title").Fill(initialTitle))
+	editor := custPage.Locator("#messageEditor .ProseMirror")
+	require.NoError(t, editor.Click())
+	require.NoError(t, editor.PressSequentially("Need approval and customer confirmation "+sfx))
+	require.NoError(t, custPage.Locator("form[action='/customer/tickets/create'] button[type='submit']").Click())
+	require.NoError(t, custPage.WaitForURL(regexp.MustCompile(`/customer/tickets/\d+$`)))
+
+	urlParts := strings.Split(strings.TrimRight(custPage.URL(), "/"), "/")
+	ticketID := urlParts[len(urlParts)-1]
+	require.NotEmpty(t, ticketID)
+
+	// 2. Admin creates temporary OTRS dynamic field and GoatKit custom field
+	adminPage := adminBrowser.Page
+	dfIDRaw, err := adminPage.Evaluate(fmt.Sprintf(`async () => {
+		const body = new URLSearchParams({
+			name: '%s',
+			label: 'Approval Ref %s',
+			field_type: 'Text',
+			object_type: 'Ticket',
+			field_order: '99',
+			valid_id: '1',
+			auto_config: '1'
+		});
+		const resp = await fetch('/admin/api/dynamic-fields', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' },
+			body: body.toString(),
+			credentials: 'same-origin'
+		});
+		const payload = await resp.json();
+		if (!resp.ok) { throw new Error('create df failed: ' + resp.status + ' ' + JSON.stringify(payload)); }
+		return String(payload.id || (payload.data && payload.data.id) || '');
+	}`, dfName, sfx))
+	require.NoError(t, err)
+	dfID := fmt.Sprintf("%v", dfIDRaw)
+
+	cfIDRaw, err := adminPage.Evaluate(fmt.Sprintf(`async () => {
+		const resp = await fetch('/api/v1/custom-fields/definitions', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+			body: JSON.stringify({
+				name: '%s',
+				label: 'Hours Estimate %s',
+				entity_type: 'ticket',
+				field_type: 'integer',
+				section: 'workflow',
+				field_order: 10
+			}),
+			credentials: 'same-origin'
+		});
+		const payload = await resp.json();
+		if (!resp.ok) { throw new Error('create cf failed: ' + resp.status + ' ' + JSON.stringify(payload)); }
+		return String(payload.id || (payload.data && payload.data.id) || '');
+	}`, cfName, sfx))
+	require.NoError(t, err)
+	cfID := fmt.Sprintf("%v", cfIDRaw)
+
+	// LIFO cleanup registered AFTER defer adminBrowser.TearDown()
+	defer func() {
+		_, _ = adminPage.Evaluate(fmt.Sprintf(`fetch('/admin/api/processes/%s', {method:'DELETE', credentials:'same-origin'})`, procID))
+		if dfID != "" {
+			_, _ = adminPage.Evaluate(fmt.Sprintf(`fetch('/admin/api/dynamic-fields/%s', {method:'DELETE', credentials:'same-origin'})`, dfID))
+		}
+		if cfID != "" {
+			_, _ = adminPage.Evaluate(fmt.Sprintf(`fetch('/api/v1/custom-fields/definitions/%s', {method:'DELETE', credentials:'same-origin'})`, cfID))
+		}
+	}()
+
+	otrsYAML := fmt.Sprintf(`---
+Activities:
+  %s:
+    EntityID: %s
+    Name: Agent Triage
+    Config:
+      ActivityDialog:
+        '1': %s
+  %s:
+    EntityID: %s
+    Name: Customer Confirm
+    Config:
+      ActivityDialog:
+        '1': %s
+  %s:
+    EntityID: %s
+    Name: Done
+    Config: {}
+ActivityDialogs:
+  %s:
+    EntityID: %s
+    Name: Triage Dialog
+    Config:
+      DescriptionShort: Complete triage
+      SubmitButtonText: Submit Triage
+      Interface:
+        - AgentInterface
+      FieldOrder:
+        - Title
+        - Priority
+        - DynamicField_%s
+        - CustomField_%s
+        - Article
+      Fields:
+        Title:
+          Display: '2'
+        Priority:
+          Display: '2'
+        DynamicField_%s:
+          Display: '2'
+        CustomField_%s:
+          Display: '2'
+        Article:
+          Display: '2'
+          Config:
+            IsVisibleForCustomer: 1
+            CommunicationChannel: Internal
+  %s:
+    EntityID: %s
+    Name: Confirm Workflow
+    Config:
+      DescriptionShort: Confirm resolution
+      SubmitButtonText: Confirm Complete
+      Interface:
+        - CustomerInterface
+      FieldOrder:
+        - Article
+      Fields:
+        Article:
+          Display: '2'
+Transitions:
+  %s:
+    EntityID: %s
+    Name: Send to Customer
+  %s:
+    EntityID: %s
+    Name: Complete
+Process:
+  EntityID: %s
+  Name: %s
+  StateEntityID: S1
+  Config:
+    StartActivity: %s
+    Path:
+      %s:
+        %s:
+          ActivityEntityID: %s
+      %s:
+        %s:
+          ActivityEntityID: %s
+`,
+		actAgent, actAgent, dlgAgent,
+		actCust, actCust, dlgCust,
+		actDone, actDone,
+		dlgAgent, dlgAgent, dfName, cfName, dfName, cfName,
+		dlgCust, dlgCust,
+		trToCust, trToCust, trFinish, trFinish,
+		procID, procName, actAgent,
+		actAgent, trToCust, actCust,
+		actCust, trFinish, actDone,
+	)
+
+	// 3. Admin imports the workflow YAML
+	_, err = adminPage.Goto(adminBrowser.Config.BaseURL+"/admin/processes/import", playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	require.NoError(t, err)
+	require.NoError(t, adminPage.Locator("#yaml_content").Fill(otrsYAML))
+	require.NoError(t, adminPage.Locator("#processImportForm button[type='submit']").Click())
+	require.NoError(t, adminPage.Locator("#processImportSuccess").WaitFor())
+
+	// 4. Admin opens ticket detail, starts process, opens Agent Triage dialog
+	_, err = adminPage.Goto(adminBrowser.Config.BaseURL+"/ticket/"+ticketID, playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	require.NoError(t, err)
+	require.NoError(t, adminPage.Locator("#ticket-process-card").WaitFor())
+	_, err = adminPage.Locator("#startProcessSelect").SelectOption(playwright.SelectOptionValues{Values: &[]string{procID}})
+	require.NoError(t, err)
+	require.NoError(t, adminPage.Locator("#startProcessBtn").Click())
+
+	dlgBtn := adminPage.Locator(fmt.Sprintf(`button[data-dialog-id="%s"]`, dlgAgent))
+	require.NoError(t, dlgBtn.WaitFor())
+	require.NoError(t, dlgBtn.Click())
+	require.NoError(t, adminPage.Locator("#processDialogModal").WaitFor())
+	require.NoError(t, adminPage.Locator(fmt.Sprintf(`#processDialogFields [name="DynamicField_%s"]`, dfName)).WaitFor())
+
+	// Trigger validation error by clearing required Title & entering non-integer decimal in integer CustomField
+	require.NoError(t, adminPage.Locator(`#processDialogFields [name="Title"]`).Fill(""))
+	require.NoError(t, adminPage.Locator(fmt.Sprintf(`#processDialogFields [name="CustomField_%s"]`, cfName)).Fill("3.5"))
+	require.NoError(t, adminPage.Locator("#processDialogSubmitBtn").Click())
+	require.NoError(t, adminPage.Locator("#processDialogError").WaitFor())
+	require.NoError(t, adminPage.Locator(`#processDialogFields [data-field-key="Title"] .process-field-error`).WaitFor())
+	require.NoError(t, adminPage.Locator(fmt.Sprintf(`#processDialogFields [data-field-key="CustomField_%s"] .process-field-error`, cfName)).WaitFor())
+
+	// Fill valid dialog values and submit -> auto-advances to Customer Confirm
+	updatedTitle := "Dialog Updated Ticket " + sfx
+	require.NoError(t, adminPage.Locator(`#processDialogFields [name="Title"]`).Fill(updatedTitle))
+	require.NoError(t, adminPage.Locator(fmt.Sprintf(`#processDialogFields [name="DynamicField_%s"]`, dfName)).Fill("REF-" + sfx))
+	require.NoError(t, adminPage.Locator(fmt.Sprintf(`#processDialogFields [name="CustomField_%s"]`, cfName)).Fill("12"))
+	require.NoError(t, adminPage.Locator(`#processDialogFields [name="Article_body"]`).Fill("Agent triage dialog submitted."))
+	require.NoError(t, adminPage.Locator("#processDialogSubmitBtn").Click())
+
+	actLoc := adminPage.Locator(`[data-testid="process-current-activity"]`)
+	require.NoError(t, actLoc.Filter(playwright.LocatorFilterOptions{HasText: "Customer Confirm"}).WaitFor())
+	bodyText, err := adminPage.Locator("body").TextContent()
+	require.NoError(t, err)
+	assert.Contains(t, bodyText, updatedTitle)
+
+	// 5. Customer opens /customer/tickets/<id>, tests validation & submits CustomerInterface dialog
+	_, err = custPage.Goto(custBrowser.Config.BaseURL+"/customer/tickets/"+ticketID, playwright.PageGotoOptions{
+		WaitUntil: playwright.WaitUntilStateNetworkidle,
+	})
+	require.NoError(t, err)
+	require.NoError(t, custPage.Locator("#customer-process-card").WaitFor())
+
+	custDlgBtn := custPage.Locator(fmt.Sprintf(`button[data-customer-dialog-id="%s"]`, dlgCust))
+	require.NoError(t, custDlgBtn.WaitFor())
+	require.NoError(t, custDlgBtn.Click())
+	require.NoError(t, custPage.Locator("#customerProcessDialogModal").WaitFor())
+	require.NoError(t, custPage.Locator(`#custDialogFields [name="Article_body"]`).WaitFor())
+
+	// Submitting empty customer dialog triggers inline validation error
+	require.NoError(t, custPage.Locator("#custDialogSubmitBtn").Click())
+	require.NoError(t, custPage.Locator("#custDialogError").WaitFor())
+
+	// Fill required article body and submit -> advances process to Done and shows customer reply
+	custReply := "Customer confirmed resolution via dialog " + sfx
+	require.NoError(t, custPage.Locator(`#custDialogFields [name="Article_body"]`).Fill(custReply))
+	require.NoError(t, custPage.Locator("#custDialogSubmitBtn").Click())
+
+	require.NoError(t, custPage.GetByText(custReply).First().WaitFor())
+	cnt, err := custPage.Locator("#customer-process-card").Count()
+	require.NoError(t, err)
+	assert.Equal(t, 0, cnt, "completed process at Done should have no remaining customer dialogs")
 }

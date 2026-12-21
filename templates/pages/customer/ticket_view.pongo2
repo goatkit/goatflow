@@ -197,6 +197,53 @@
     </div>
 
     <!-- Reply Form -->
+    {% if CustomerTicketProcess and CustomerTicketProcess.AvailableDialogs and CustomerTicketProcess.AvailableDialogs|length > 0 and not Ticket.is_closed %}
+    <div id="customer-process-card" class="gk-card-glow mb-6">
+        <div class="gk-card-header flex items-center justify-between">
+            <div>
+                <h2 class="gk-card-title">{{ t("customer.process.title")|default:"Workflow Action Required" }}</h2>
+                <p class="text-xs mt-0.5" style="color: var(--gk-text-muted);">
+                    {{ CustomerTicketProcess.ProcessName }} — <span data-testid="customer-process-activity">{{ CustomerTicketProcess.ActivityName }}</span>
+                </p>
+            </div>
+        </div>
+        <div class="gk-card-body flex flex-wrap gap-3">
+            {% for dlg in CustomerTicketProcess.AvailableDialogs %}
+            <button type="button"
+                    data-customer-dialog-id="{{ dlg.EntityID }}"
+                    onclick="openCustomerProcessDialog('{{ dlg.EntityID }}')"
+                    class="gk-btn-neon">
+                <i class="fas fa-clipboard-check mr-2" aria-hidden="true"></i>{{ dlg.Name }}
+            </button>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div id="customerProcessDialogModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="background: rgba(0, 0, 0, 0.8);">
+        <div class="rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col" style="background: var(--gk-bg-surface); border: 1px solid var(--gk-border-strong);">
+            <div class="px-6 py-4 flex items-start justify-between" style="border-bottom: 1px solid var(--gk-border-default);">
+                <div>
+                    <h3 id="custDialogTitle" class="text-lg font-semibold" style="color: var(--gk-text-primary);">{{ t("tickets.process.dialog_title")|default:"Activity Dialog" }}</h3>
+                    <p id="custDialogSubtitle" class="text-xs mt-1" style="color: var(--gk-text-muted);"></p>
+                </div>
+                <button type="button" onclick="closeCustomerProcessDialog()" aria-label="{{ t("common.close")|default:"Close" }}" class="ml-4" style="color: var(--gk-text-muted);">
+                    <i class="fas fa-times" aria-hidden="true"></i>
+                </button>
+            </div>
+            <form id="customerProcessDialogForm" onsubmit="submitCustomerProcessDialog(event)" class="flex-1 overflow-y-auto">
+                <div class="p-6 space-y-4">
+                    <div id="custDialogAdvice" class="hidden rounded-md p-3 text-xs" style="background: rgba(var(--gk-primary-rgb), 0.1); border: 1px solid var(--gk-primary); color: var(--gk-text-primary);"></div>
+                    <div id="custDialogError" class="hidden rounded-md p-3 text-sm font-medium" style="background: var(--gk-error-subtle); border: 1px solid var(--gk-error); color: var(--gk-error);"></div>
+                    <div id="custDialogFields" class="space-y-4"></div>
+                </div>
+                <div class="px-6 py-4 rounded-b-lg flex justify-end space-x-3" style="background: var(--gk-bg-elevated); border-top: 1px solid var(--gk-border-default);">
+                    <button type="button" onclick="closeCustomerProcessDialog()" class="gk-btn-secondary">{{ t("common.cancel")|default:"Cancel" }}</button>
+                    <button type="submit" id="custDialogSubmitBtn" class="gk-btn-neon">{{ t("common.submit")|default:"Submit" }}</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    {% endif %}
     {% if not Ticket.is_closed %}
     <div class="gk-card-glow" id="reply">
         <div class="gk-card-header">
@@ -313,5 +360,227 @@ function confirmCloseTicket() {
 }
 
 // Initialize Tiptap rich text editor for reply (handled by partial include)
+
+let activeCustomerDialogId = '';
+let activeCustomerDialogFields = [];
+
+function openCustomerProcessDialog(dialogId) {
+    if (!dialogId) { return; }
+    const modal = document.getElementById('customerProcessDialogModal');
+    const fieldsEl = document.getElementById('custDialogFields');
+    const errEl = document.getElementById('custDialogError');
+    const adviceEl = document.getElementById('custDialogAdvice');
+    const submitBtn = document.getElementById('custDialogSubmitBtn');
+
+    activeCustomerDialogId = dialogId;
+    activeCustomerDialogFields = [];
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    if (adviceEl) { adviceEl.classList.add('hidden'); adviceEl.textContent = ''; }
+    if (fieldsEl) { fieldsEl.innerHTML = ''; }
+    if (modal) { modal.classList.remove('hidden'); }
+
+    fetch(`/customer/tickets/{{ Ticket.id }}/process/dialogs/${encodeURIComponent(dialogId)}`, {
+        headers: { 'Accept': 'application/json' },
+        credentials: 'same-origin'
+    })
+    .then(resp => resp.json().then(data => ({ ok: resp.ok, data })))
+    .then(({ ok, data }) => {
+        if (!ok || !data || !data.success || !data.dialog) {
+            throw new Error((data && data.error) || '{{ t("tickets.process.dialog_load_failed")|default:"Failed to load activity dialog." }}');
+        }
+        const dlg = data.dialog;
+        activeCustomerDialogFields = dlg.fields || [];
+        document.getElementById('custDialogTitle').textContent = dlg.dialog_name || '{{ t("tickets.process.dialog_title")|default:"Activity Dialog" }}';
+        document.getElementById('custDialogSubtitle').textContent = dlg.description_long || dlg.description_short || dlg.activity_name || '';
+        if (adviceEl && dlg.submit_advice_text) {
+            adviceEl.textContent = dlg.submit_advice_text;
+            adviceEl.classList.remove('hidden');
+        }
+        if (submitBtn) {
+            submitBtn.textContent = dlg.submit_button_text || '{{ t("common.submit")|default:"Submit" }}';
+            submitBtn.disabled = false;
+        }
+        renderCustomerDialogFields(fieldsEl, activeCustomerDialogFields);
+    })
+    .catch(err => {
+        if (errEl) {
+            errEl.textContent = (err && err.message) || '{{ t("tickets.process.dialog_load_failed")|default:"Failed to load activity dialog." }}';
+            errEl.classList.remove('hidden');
+        }
+    });
+}
+
+function closeCustomerProcessDialog() {
+    const modal = document.getElementById('customerProcessDialogModal');
+    if (modal) { modal.classList.add('hidden'); }
+    activeCustomerDialogId = '';
+    activeCustomerDialogFields = [];
+}
+
+function renderCustomerDialogFields(container, fields) {
+    if (!container) { return; }
+    container.innerHTML = '';
+
+    fields.forEach(field => {
+        if (field.hidden) { return; }
+        const wrap = document.createElement('div');
+        wrap.dataset.fieldKey = field.key;
+
+        const label = document.createElement('label');
+        label.className = 'block text-sm font-medium mb-1';
+        label.style.color = 'var(--gk-text-secondary)';
+        label.textContent = field.label || field.key;
+        if (field.required) {
+            const star = document.createElement('span');
+            star.style.color = 'var(--gk-error)';
+            star.textContent = ' *';
+            label.appendChild(star);
+        }
+        wrap.appendChild(label);
+
+        if (field.input_type === 'article') {
+            const body = document.createElement('textarea');
+            body.name = 'Article_body';
+            body.rows = 4;
+            body.className = 'gk-input-neon w-full text-sm';
+            body.placeholder = '{{ t("tickets.process.article_body_placeholder")|default:"Enter message..." }}';
+            wrap.appendChild(body);
+        } else if (field.input_type === 'select' || field.input_type === 'multiselect') {
+            const sel = document.createElement('select');
+            sel.name = field.key;
+            sel.className = 'gk-select-neon w-full text-sm';
+            if (field.input_type === 'multiselect') {
+                sel.multiple = true;
+            } else {
+                const emptyOpt = document.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.textContent = '{{ t("tickets.process.select_option")|default:"Select..." }}';
+                sel.appendChild(emptyOpt);
+            }
+            const curSet = new Set(Array.isArray(field.value) ? field.value.map(String) : (field.value != null && field.value !== '' ? [String(field.value)] : []));
+            (field.options || []).forEach(opt => {
+                const o = document.createElement('option');
+                o.value = String(opt.value);
+                o.textContent = opt.label;
+                if (curSet.has(String(opt.value))) { o.selected = true; }
+                sel.appendChild(o);
+            });
+            wrap.appendChild(sel);
+        } else if (field.input_type === 'checkbox') {
+            const cbWrap = document.createElement('label');
+            cbWrap.className = 'inline-flex items-center gap-2 text-sm cursor-pointer';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.name = field.key;
+            cb.checked = field.value === true || field.value === '1' || field.value === 1 || field.value === 'true';
+            cbWrap.appendChild(cb);
+            const span = document.createElement('span');
+            span.style.color = 'var(--gk-text-primary)';
+            span.textContent = field.label || field.key;
+            cbWrap.appendChild(span);
+            wrap.appendChild(cbWrap);
+        } else if (field.input_type === 'textarea') {
+            const ta = document.createElement('textarea');
+            ta.name = field.key;
+            ta.rows = 3;
+            ta.className = 'gk-input-neon w-full text-sm';
+            if (field.value != null) { ta.value = String(field.value); }
+            wrap.appendChild(ta);
+        } else {
+            const inp = document.createElement('input');
+            inp.name = field.key;
+            inp.className = 'gk-input-neon w-full text-sm';
+            switch (field.input_type) {
+                case 'number': inp.type = 'number'; inp.step = 'any'; break;
+                case 'date': inp.type = 'date'; break;
+                case 'datetime': inp.type = 'datetime-local'; break;
+                case 'email': inp.type = 'email'; break;
+                case 'url': inp.type = 'url'; break;
+                case 'tel': inp.type = 'tel'; break;
+                default: inp.type = 'text';
+            }
+            if (field.value != null) { inp.value = String(field.value); }
+            wrap.appendChild(inp);
+        }
+
+        const fieldErr = document.createElement('p');
+        fieldErr.className = 'cust-field-error hidden text-xs mt-1';
+        fieldErr.style.color = 'var(--gk-error)';
+        wrap.appendChild(fieldErr);
+        container.appendChild(wrap);
+    });
+}
+
+function submitCustomerProcessDialog(event) {
+    event.preventDefault();
+    if (!activeCustomerDialogId) { return; }
+
+    const fieldsEl = document.getElementById('custDialogFields');
+    const errEl = document.getElementById('custDialogError');
+    const submitBtn = document.getElementById('custDialogSubmitBtn');
+
+    if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+    fieldsEl.querySelectorAll('.cust-field-error').forEach(p => {
+        p.classList.add('hidden');
+        p.textContent = '';
+    });
+
+    const values = {};
+    activeCustomerDialogFields.forEach(field => {
+        if (field.hidden) { return; }
+        if (field.input_type === 'article') {
+            const body = fieldsEl.querySelector('[name="Article_body"]');
+            values.Article = { body: body ? body.value : '' };
+            return;
+        }
+        const el = fieldsEl.querySelector(`[name="${CSS.escape(field.key)}"]`);
+        if (!el) { return; }
+        if (field.input_type === 'checkbox') {
+            values[field.key] = el.checked;
+        } else if (field.input_type === 'multiselect') {
+            values[field.key] = Array.from(el.selectedOptions).map(o => o.value);
+        } else {
+            values[field.key] = el.value;
+        }
+    });
+
+    if (submitBtn) { submitBtn.disabled = true; }
+
+    fetch(`/customer/tickets/{{ Ticket.id }}/process/dialogs/${encodeURIComponent(activeCustomerDialogId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ values })
+    })
+    .then(resp => resp.json().then(data => ({ ok: resp.ok, data })))
+    .then(({ ok, data }) => {
+        if (ok && data && data.success) {
+            window.location.reload();
+            return;
+        }
+        if (data && data.field_errors) {
+            Object.entries(data.field_errors).forEach(([key, msg]) => {
+                const wrap = fieldsEl.querySelector(`[data-field-key="${CSS.escape(key)}"]`);
+                const msgEl = wrap ? wrap.querySelector('.cust-field-error') : null;
+                if (msgEl) {
+                    msgEl.textContent = msg;
+                    msgEl.classList.remove('hidden');
+                }
+            });
+        }
+        if (errEl) {
+            errEl.textContent = (data && data.error) || '{{ t("tickets.process.dialog_submit_failed")|default:"Please check the form fields and try again." }}';
+            errEl.classList.remove('hidden');
+        }
+        if (submitBtn) { submitBtn.disabled = false; }
+    })
+    .catch(err => {
+        if (errEl) {
+            errEl.textContent = (err && err.message) || '{{ t("tickets.process.dialog_submit_failed")|default:"Please check the form fields and try again." }}';
+            errEl.classList.remove('hidden');
+        }
+        if (submitBtn) { submitBtn.disabled = false; }
+    });
+}
 </script>
 {% endblock %}

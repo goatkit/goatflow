@@ -1,0 +1,34 @@
+{# Process Activity Dialog Modal #}
+
+<div id="processDialogModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="background: rgba(0, 0, 0, 0.8);">
+    <div class="rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col" style="background: var(--gk-bg-surface); border: 1px solid var(--gk-border-strong);">
+        <div class="px-6 py-4 flex items-start justify-between" style="border-bottom: 1px solid var(--gk-border-default);">
+            <div>
+                <h3 id="processDialogTitle" class="text-lg font-semibold" style="color: var(--gk-text-primary);">{{ t("tickets.process.dialog_title")|default:"Activity Dialog" }}</h3>
+                <p id="processDialogSubtitle" class="text-xs mt-1" style="color: var(--gk-text-muted);"></p>
+            </div>
+            <button type="button" onclick="closeProcessDialog()" aria-label="{{ t("common.close")|default:"Close" }}" class="ml-4" style="color: var(--gk-text-muted);">
+                <i class="fas fa-times" aria-hidden="true"></i>
+            </button>
+        </div>
+        <form id="processDialogForm" onsubmit="submitProcessDialog(event)" class="flex-1 overflow-y-auto">
+            <div class="p-6 space-y-4">
+                <div id="processDialogAdvice" class="hidden rounded-md p-3 text-xs" style="background: rgba(var(--gk-primary-rgb), 0.1); border: 1px solid var(--gk-primary); color: var(--gk-text-primary);"></div>
+                <div id="processDialogError" class="hidden rounded-md p-3 text-sm font-medium" style="background: var(--gk-error-subtle); border: 1px solid var(--gk-error); color: var(--gk-error);"></div>
+                <div id="processDialogFields" class="space-y-4"></div>
+                <div id="processDialogTransitionWrap" class="hidden pt-4" style="border-top: 1px solid var(--gk-border-default);">
+                    <label for="processDialogTransitionSelect" class="block text-sm font-medium mb-1" style="color: var(--gk-text-secondary);">
+                        {{ t("tickets.process.next_step_select")|default:"Next Step (optional)" }}
+                    </label>
+                    <select id="processDialogTransitionSelect" name="transition_entity_id" class="gk-select-neon w-full">
+                        <option value="">{{ t("tickets.process.stay_on_activity")|default:"Stay on current activity" }}</option>
+                    </select>
+                </div>
+            </div>
+            <div class="px-6 py-4 rounded-b-lg flex justify-end space-x-3" style="background: var(--gk-bg-elevated); border-top: 1px solid var(--gk-border-default);">
+                <button type="button" onclick="closeProcessDialog()" class="gk-btn-secondary">{{ t("common.cancel")|default:"Cancel" }}</button>
+                <button type="submit" id="processDialogSubmitBtn" class="gk-btn-neon">{{ t("common.submit")|default:"Submit" }}</button>
+            </div>
+        </form>
+    </div>
+</div>
