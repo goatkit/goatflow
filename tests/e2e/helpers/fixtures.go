@@ -1,3 +1,5 @@
+//go:build e2e
+
 package helpers
 
 // Rows seeded into both test databases by schema/seed/test_integration.sql

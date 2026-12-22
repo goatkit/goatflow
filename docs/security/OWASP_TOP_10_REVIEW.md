@@ -130,7 +130,7 @@
 ## A06:2021 — Vulnerable and Outdated Components
 
 ### Verified Existing Controls
-- **Go toolchain & CI scanners:** Running Go `1.26.11`; `.github/workflows/test.yml` runs `gitleaks`, `gosec` (blocking), `govulncheck` on both root and `sdk/go` (blocking), and `go vet`; `.github/dependabot.yml` tracks Go, Bun, Actions, Docker, Compose, and Helm.
+- **Go toolchain & CI scanners:** Running Go `1.26.12`; `.github/workflows/test.yml` runs `gitleaks`, `gosec` (blocking), `govulncheck` on both root and `sdk/go` (blocking), and `go vet`; `.github/dependabot.yml` tracks Go, Bun, Actions, Docker, Compose, and Helm.
 
 ### Fixed in This Pass
 1. **[High/Medium] CI workflow security gate** (`.github/workflows/test.yml`): gated the `docker` job on `needs: [secrets, security, test]` instead of `[test]` alone (and disabled unattested pushes from `test.yml`—see A08).
