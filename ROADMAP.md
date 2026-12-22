@@ -4,7 +4,9 @@ Current status, upcoming releases, and future plans for GoatFlow. Full release h
 
 ## 🚀 Current Status
 
-**Version**: 0.11.2 (released 2026-12-06). Previous release: 0.11.1 (2026-11-02).
+**Version**: 0.20.0 (released 2026-12-21). Previous release: 0.11.2 (2026-12-06).
+
+0.20.0 theme: OTRS-compatible core process engine (YAML import/export, agent and customer activity dialogs, conditional transitions, automated actions, multi-stage pipelines replacing `goatkit-workflows`, per-step SLAs, ticket templates), first-party Process Designer WASM plugin (forms + visual drag-and-drop SVG canvas) and Calendar & Appointments WASM plugin, security hardening & performance (general authenticated API rate limiting, OWASP Top 10 fixes, OpenTelemetry tracing, circuit breakers, 1000-VU k6 baseline, Go 1.26.12 & dependency updates), full 163-endpoint OpenAPI 3.0 coverage, and Playwright full-page coverage.
 
 0.11.0 theme: security basics (signed plugins required, a Landlock sandbox and enforced per-plugin CPU, memory and network limits, an audit log of sign-ins and admin changes, non-root containers and GoatFlow refusing to run as root, signed and attested release artifacts, govulncheck in CI), plus the inbound mail decision filter, agent time zones, plugin app mode and marketplace dependency installs.
 
@@ -416,16 +418,16 @@ Enterprise plugins are paid, reusable horizontal capabilities built on GoatKit c
 |---------|------|--------|-------|
 | 1.0.0 | — | 🔮 Future | Production Release (the 1.0.0-rc, once it has held up) |
 | 1.0.0-rc | — | 🔮 Future | Release candidate: OTRS module check, third-party audit fixes, 85% coverage, chaos tests |
-| 0.20.0 | — | 🔮 Future | Process designer plugin, visual |
-| 0.19.0 | — | 🔮 Future | Process designer plugin, basic |
-| 0.18.0 | — | 🔮 Future | Process SLAs and templates |
-| 0.17.0 | — | 🔮 Future | Process transitions and actions; goatkit-workflows into core |
-| 0.16.0 | — | 🔮 Future | Process activity dialogs |
-| 0.15.0 | — | 🔮 Future | Process engine (core), OTRS process import |
-| 0.14.0 | — | 🔮 Future | Calendar & Appointments plugin |
-| 0.13.0 | — | 🔮 Future | Documentation and quality |
-| 0.12.0 | — | 🔮 Future | Security review (general API rate limit, OWASP Top 10, hardening guide), performance and observability |
-| 0.11.2 | Dec 2026 | 🚀 Current | Fixes: SAML library GO-2026-6909, Go 1.26.11 for GO-2026-6859 |
+| 0.20.0 | Unreleased | 🚧 In review | Process designer plugin, visual (consolidates 0.12.0–0.20.0 milestones) |
+| 0.19.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process designer plugin, basic |
+| 0.18.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process SLAs and templates |
+| 0.17.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process transitions and actions; goatkit-workflows into core |
+| 0.16.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process activity dialogs |
+| 0.15.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process engine (core), OTRS process import |
+| 0.14.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Calendar & Appointments plugin |
+| 0.13.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Documentation and quality |
+| 0.12.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Security review (general API rate limit, OWASP Top 10, hardening guide), performance and observability |
+| 0.11.2 | Dec 2026 | ✅ Released | Fixes: SAML library GO-2026-6909, Go 1.26.11 for GO-2026-6859 |
 | 0.11.1 | Nov 2026 | ✅ Released | Fixes: plugin signature check on every start, ticket permanent delete, recycle bin retention |
 | 0.11.0 | Nov 2026 | ✅ Released | Security basics: signed plugins, plugin sandbox and limits, audit log, non-root, signed release artifacts |
 | 0.10.0 | Oct 2026 | ✅ Released | Sign-in and self-service, PostgreSQL, OTRS storage and import, webhooks, reports, route-level authorization |

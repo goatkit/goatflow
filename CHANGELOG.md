@@ -7,6 +7,30 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-21
+
+**Upgrading from 0.11.2**
+- **Migrations `000036_performance_indexes` and `000037_pm_process_template`.** Applied automatically by the database migrate step on both MariaDB/MySQL and PostgreSQL.
+- **General authenticated API rate limiting is enabled by default.** `RATE_LIMIT_ENABLED=true` and `RATE_LIMIT_REQUESTS_PER_MINUTE=300` apply per authenticated user across JWT and session API requests. Reverse-proxy deployments (Caddy, Nginx, Traefik) should set `GOATFLOW_TRUSTED_PROXIES` (for example `172.16.0.0/12`) so forwarded client IPs are honored only from trusted proxies.
+- **Updated database pool environment variables.** Pool tuning uses `DB_MAX_OPEN_CONNS` (default `50`), `DB_MAX_IDLE_CONNS` (default `25`), `DB_CONN_MAX_LIFETIME` (default `15m`), and `DB_CONN_MAX_IDLE_TIME` (default `5m`).
+- **OpenTelemetry and circuit breakers.** Distributed tracing activates when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured; external dependency circuit breakers (`CIRCUIT_BREAKER_ENABLED=true`) wrap mail, LDAP, IdPs, search, and outbound webhooks by default.
+- **Go 1.26.12 images.** Rebuild containers from this source to pick up the Go 1.26.12 security fixes and updated dependencies.
+
+### Added
+- **OTRS-compatible Core Process Engine (`internal/process`).** Implemented full workflow execution, YAML import/export with canonical YAML storage (and transparent JSON conversion on read), agent and customer activity dialogs (`AgentInterface` / `CustomerInterface`), conditional transitions (`and`/`or`/`xor`, string/regex/numeric/list matchers), automated transition actions with `<OTRS_TICKET_*>` token interpolation, multi-stage pipelines and progress tracking (replacing `goatkit-workflows` in core), per-step SLAs synchronized with ticket escalation (`EscalationStepTime*` history & notifications), and reusable process ticket templates (`pm_process_template`).
+- **Process Designer Plugin (`plugins/process-designer` v1.1.0, Apache-2.0).** First-party TinyGo WASM plugin mounted at `/admin/process-designer` with form CRUD, `422` `field_errors` validation, `409` delete referential integrity guards, and an interactive visual drag-and-drop SVG workflow canvas (palette drop, 20px snap repositioning, drag-to-connect transition handles, inline node/edge inspector, BFS auto-layout, undo/redo, and persistent `pm_process.layout` coordinates).
+- **Calendar & Appointments Plugin (`plugins/calendar`, Apache-2.0).** First-party WASM plugin for team and resource calendars, recurring appointments, ticket linking, availability views, and `.ics` calendar feeds.
+- **Observability, Resilience & Performance.** Added opt-in OpenTelemetry OTLP distributed tracing across HTTP, SQL, Valkey, and outbound calls; circuit breakers for external dependencies; composite database indexes (`000036`); dashboard stats caching; tuned DB/Valkey connection pools; and a 1000-VU k6 load-test harness with CI performance regression checks.
+- **API, Quality & Documentation.** Expanded OpenAPI 3.0 coverage across all 163 v1 endpoints with bidirectional route validation, added a Playwright full-page UI coverage sweep, introduced per-release unit/integration coverage gates (`docs/testing/coverage-targets.json`), and published Production Security Hardening, Administrator Best Practices, Troubleshooting, Advanced Plugin Development, and Cloud Deployment guides.
+
+### Security
+- **General authenticated API rate limiting** for JWT and session API endpoints (`RATE_LIMIT_REQUESTS_PER_MINUTE=300`).
+- **OWASP Top 10 review** completed (`docs/security/OWASP_TOP_10_REVIEW.md`) with critical and high findings resolved (trusted-proxy enforcement for `ClientIP`, HTML/SVG sanitization, SSRF/redirect hardening, and SQL safety guardrails).
+- **Go 1.26.12 & dependency security updates.** Bumped Go toolchain to `1.26.12` (GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7039, GO-2026-7037), `golang.org/x/net` to `v0.64.0`, `github.com/go-jose/go-jose/v4` to `v4.1.6` (GO-2026-6813, GO-2026-6812, GO-2026-6810), and `github.com/go-openapi/swag/yamlutils` to `v0.27.1` (GO-2026-7138). Tagged Playwright E2E test helpers (`tests/e2e/helpers`) with `//go:build e2e` so `govulncheck` reports 0 vulnerabilities across root and SDK modules.
+
+### Fixed
+- Resolved admin UI rendering bugs uncovered by the Playwright full-page coverage sweep and added missing `en.json` translation keys for custom fields and customer-user import templates.
+
 ## [0.11.2] - 2026-12-06
 
 **Upgrading from 0.11.1**
