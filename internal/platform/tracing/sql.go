@@ -232,13 +232,14 @@ func (c *otelConn) QueryContext(ctx context.Context, query string, args []driver
 	}
 
 	ctx, span := startSQLSpan(ctx, c.dbSystem, query)
-	defer span.End()
 
 	rows, err := qc.QueryContext(ctx, query, args)
 	if err != nil {
 		recordDBError(span, err)
+		span.End()
+		return nil, err
 	}
-	return rows, err
+	return &otelRows{base: rows, span: span}, nil
 }
 
 func (c *otelConn) Ping(ctx context.Context) error {
@@ -340,7 +341,6 @@ func (s *otelStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (
 	}
 
 	ctx, span := startSQLSpan(ctx, s.dbSystem, s.query)
-	defer span.End()
 
 	var (
 		rows driver.Rows
@@ -353,9 +353,29 @@ func (s *otelStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (
 	}
 	if err != nil {
 		recordDBError(span, err)
+		span.End()
+		return nil, err
 	}
-	return rows, err
+	return &otelRows{base: rows, span: span}, nil
 }
+
+// otelRows ends the query span when the caller closes the rows, so the
+// span covers iteration (Next/Scan) rather than only the initial fetch.
+type otelRows struct {
+	base driver.Rows
+	span trace.Span
+	once sync.Once
+}
+
+func (r *otelRows) Columns() []string { return r.base.Columns() }
+
+func (r *otelRows) Close() error {
+	err := r.base.Close()
+	r.once.Do(func() { r.span.End() })
+	return err
+}
+
+func (r *otelRows) Next(dest []driver.Value) error { return r.base.Next(dest) }
 
 func execStmtLegacy(st driver.Stmt, args []driver.NamedValue) (driver.Result, error) {
 	vals := namedToValues(args)

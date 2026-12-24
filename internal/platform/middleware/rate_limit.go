@@ -55,6 +55,7 @@ type bucket struct {
 	tokens     float64
 	limit      float64 // max tokens (requests per window)
 	refillRate float64 // tokens per second
+	window     time.Duration
 	lastRefill time.Time
 }
 
@@ -198,12 +199,16 @@ func (rl *RateLimiter) takeLocal(key string, limit int, window time.Duration) (b
 			tokens:     float64(limit),
 			limit:      float64(limit),
 			refillRate: refillRate,
+			window:     window,
 			lastRefill: now,
 		}
 		rl.buckets[key] = b
-	} else if b.limit != float64(limit) || b.refillRate != refillRate {
-		b.limit = float64(limit)
-		b.refillRate = refillRate
+	} else {
+		b.window = window
+		if b.limit != float64(limit) || b.refillRate != refillRate {
+			b.limit = float64(limit)
+			b.refillRate = refillRate
+		}
 	}
 
 	elapsed := now.Sub(b.lastRefill).Seconds()
@@ -244,14 +249,25 @@ func (rl *RateLimiter) Remaining(key string) int {
 func (rl *RateLimiter) cleanupLoop() {
 	ticker := time.NewTicker(rl.cleanup)
 	for range ticker.C {
-		rl.mu.Lock()
-		cutoff := time.Now().Add(-rl.cleanup)
-		for key, b := range rl.buckets {
-			if b.lastRefill.Before(cutoff) {
-				delete(rl.buckets, key)
-			}
+		rl.evictStaleBuckets(time.Now())
+	}
+}
+
+// evictStaleBuckets removes buckets idle longer than their own window. A
+// fixed cutoff would evict long-window buckets (e.g. the hourly API-token
+// bucket) while they still hold un-refilled tokens, silently granting a
+// fresh budget early.
+func (rl *RateLimiter) evictStaleBuckets(now time.Time) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	for key, b := range rl.buckets {
+		window := b.window
+		if window <= 0 {
+			window = rl.cleanup
 		}
-		rl.mu.Unlock()
+		if b.lastRefill.Before(now.Add(-window)) {
+			delete(rl.buckets, key)
+		}
 	}
 }
 
@@ -309,13 +325,28 @@ func IsAPIPath(path string) bool {
 	return path == "/api" || strings.HasPrefix(path, "/api/") || strings.Contains(path, "/api/")
 }
 
+// isHTMXRequest reports whether the request is an HTMX fragment navigation
+// (HX-Request: true), as opposed to a full-page or API request.
+func isHTMXRequest(c *gin.Context) bool {
+	return c != nil && c.Request != nil && strings.EqualFold(c.GetHeader("HX-Request"), "true")
+}
+
 // IsAPIRequestForRateLimit reports whether the request should be subject to the
-// general API rate limit (API path or non-HTML client request).
+// general API rate limit (API path or non-HTML client request). HTMX page
+// navigations to non-API paths are exempt: they are interactive UI fragments,
+// not API calls, and charging them against the API budget caused spurious
+// 429s during normal browsing. HTMX requests to /api/ paths still count.
 func IsAPIRequestForRateLimit(c *gin.Context) bool {
 	if c == nil || c.Request == nil {
 		return false
 	}
-	return IsAPIPath(c.Request.URL.Path) || !wantsHTMLPage(c)
+	if IsAPIPath(c.Request.URL.Path) {
+		return true
+	}
+	if isHTMXRequest(c) {
+		return false
+	}
+	return !wantsHTMLPage(c)
 }
 
 func sessionRateLimitKey(c *gin.Context) (principal string, key string) {
@@ -367,6 +398,9 @@ func retryAfterSeconds(retryAfter time.Duration) string {
 // Retry-After, aborts the request and returns false.
 func AllowSessionAPIRequest(c *gin.Context) bool {
 	if c == nil {
+		return true
+	}
+	if c.Request != nil && isHTMXRequest(c) && !IsAPIPath(c.Request.URL.Path) {
 		return true
 	}
 	if _, already := c.Get(apiRateLimitCheckedKey); already {

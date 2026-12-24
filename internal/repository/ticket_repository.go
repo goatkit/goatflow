@@ -820,35 +820,56 @@ func (r *TicketRepository) RestoreTicket(ticketID uint, userID uint) error {
 }
 
 // UpdateStatus updates the status of a ticket.
+// ticketExecutor is satisfied by both *sql.DB and *sql.Tx.
+type ticketExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 func (r *TicketRepository) UpdateStatus(ticketID uint, stateID uint, userID uint) error {
+	return r.UpdateStatusWith(context.Background(), r.db, ticketID, stateID, userID)
+}
+
+// UpdateStatusWith updates the ticket state through q (a *sql.DB or *sql.Tx),
+// so callers holding a row lock can apply the change on the same connection.
+func (r *TicketRepository) UpdateStatusWith(ctx context.Context, q ticketExecutor, ticketID uint, stateID uint, userID uint) error {
 	query := database.ConvertPlaceholders(`
 		UPDATE ticket
 		SET ticket_state_id = ?, change_time = ?, change_by = ?
 		WHERE id = ?`)
 
-	_, err := r.db.Exec(query, stateID, time.Now(), userID, ticketID)
+	_, err := q.ExecContext(ctx, query, stateID, time.Now(), userID, ticketID)
 	return err
 }
 
 // UpdatePriority updates the priority of a ticket.
 func (r *TicketRepository) UpdatePriority(ticketID uint, priorityID uint, userID uint) error {
+	return r.UpdatePriorityWith(context.Background(), r.db, ticketID, priorityID, userID)
+}
+
+// UpdatePriorityWith updates the ticket priority through q (see UpdateStatusWith).
+func (r *TicketRepository) UpdatePriorityWith(ctx context.Context, q ticketExecutor, ticketID uint, priorityID uint, userID uint) error {
 	query := database.ConvertPlaceholders(`
 		UPDATE ticket
 		SET ticket_priority_id = ?, change_time = ?, change_by = ?
 		WHERE id = ?`)
 
-	_, err := r.db.Exec(query, priorityID, time.Now(), userID, ticketID)
+	_, err := q.ExecContext(ctx, query, priorityID, time.Now(), userID, ticketID)
 	return err
 }
 
 // UpdateQueue transfers a ticket to a different queue.
 func (r *TicketRepository) UpdateQueue(ticketID uint, queueID uint, userID uint) error {
+	return r.UpdateQueueWith(context.Background(), r.db, ticketID, queueID, userID)
+}
+
+// UpdateQueueWith updates the ticket queue through q (see UpdateStatusWith).
+func (r *TicketRepository) UpdateQueueWith(ctx context.Context, q ticketExecutor, ticketID uint, queueID uint, userID uint) error {
 	query := database.ConvertPlaceholders(`
 		UPDATE ticket
 		SET queue_id = ?, change_time = ?, change_by = ?
 		WHERE id = ?`)
 
-	_, err := r.db.Exec(query, queueID, time.Now(), userID, ticketID)
+	_, err := q.ExecContext(ctx, query, queueID, time.Now(), userID, ticketID)
 	return err
 }
 
@@ -1075,9 +1096,40 @@ func (r *TicketRepository) AddTicketHistoryEntry(ctx context.Context, exec inter
 		ctx = context.Background()
 	}
 
-	historyTypeID, err := r.getHistoryTypeID(ctx, entry.HistoryType)
-	if err != nil {
-		return err
+	// Resolve the history/type ids through exec when a transaction is
+	// supplied, so the whole entry lands on one connection (no cross-
+	// connection snapshot or lock interactions under REPEATABLE READ).
+	var historyTypeID int
+	var typeID int
+	var err error
+	if exec != nil {
+		hq, ok := exec.(historyQuerier)
+		if !ok {
+			return errors.New("exec must implement historyQuerier")
+		}
+		historyTypeID, err = historyTypeIDWith(ctx, hq, entry.HistoryType)
+		if err != nil {
+			return err
+		}
+		typeID = entry.TypeID
+		if typeID <= 0 {
+			typeID, err = historyTicketTypeIDWith(ctx, hq, entry.TicketID)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		historyTypeID, err = r.getHistoryTypeID(ctx, entry.HistoryType)
+		if err != nil {
+			return err
+		}
+		typeID = entry.TypeID
+		if typeID <= 0 {
+			typeID, err = r.historyTicketTypeID(ctx, entry.TicketID)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	// Type assert exec to ExecContext if provided, otherwise use default db
@@ -1100,13 +1152,6 @@ func (r *TicketRepository) AddTicketHistoryEntry(ctx context.Context, exec inter
 	// ticket_history.type_id is NOT NULL with a foreign key to ticket_type,
 	// but tickets may have no type. Use the ticket's stored type, else the
 	// OTRS default type (Ticket::Type::Default = "Unclassified").
-	typeID := entry.TypeID
-	if typeID <= 0 {
-		typeID, err = r.historyTicketTypeID(ctx, entry.TicketID)
-		if err != nil {
-			return err
-		}
-	}
 
 	var article interface{}
 	if entry.ArticleID != nil && *entry.ArticleID > 0 {
@@ -1138,6 +1183,60 @@ func (r *TicketRepository) AddTicketHistoryEntry(ctx context.Context, exec inter
 		entry.CreatedBy,
 	)
 	return err
+}
+
+// historyQuerier is satisfied by both *sql.DB and *sql.Tx.
+type historyQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// historyTypeIDWith resolves (or creates) a history type through q, keeping
+// the lookup on the caller's connection when a transaction is in flight.
+func historyTypeIDWith(ctx context.Context, q historyQuerier, name string) (int, error) {
+	var id int
+	if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(
+		`SELECT id FROM ticket_history_type WHERE LOWER(name) = LOWER(?)`), name).Scan(&id); err == nil && id > 0 {
+		return id, nil
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("history type lookup: %w", err)
+	}
+	now := time.Now().UTC()
+	if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
+		INSERT INTO ticket_history_type (name, valid_id, create_time, create_by, change_time, change_by)
+		VALUES (?, 1, ?, 1, ?, 1)`), name, now, now); err != nil {
+		// Race with a concurrent create: fall back to re-selecting.
+		if err2 := q.QueryRowContext(ctx, database.ConvertPlaceholders(
+			`SELECT id FROM ticket_history_type WHERE LOWER(name) = LOWER(?)`), name).Scan(&id); err2 == nil && id > 0 {
+			return id, nil
+		}
+		return 0, fmt.Errorf("create history type %q: %w", name, err)
+	}
+	if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(
+		`SELECT id FROM ticket_history_type WHERE LOWER(name) = LOWER(?)`), name).Scan(&id); err != nil || id <= 0 {
+		return 0, fmt.Errorf("history type %q not found after insert: %w", name, err)
+	}
+	return id, nil
+}
+
+// historyTicketTypeIDWith returns the ticket's type id (or the OTRS default
+// "Unclassified") through q.
+func historyTicketTypeIDWith(ctx context.Context, q historyQuerier, ticketID int) (int, error) {
+	var typeID sql.NullInt64
+	err := q.QueryRowContext(ctx, database.ConvertPlaceholders(
+		`SELECT type_id FROM ticket WHERE id = ?`), ticketID).Scan(&typeID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("history ticket type: %w", err)
+	}
+	if typeID.Valid && typeID.Int64 > 0 {
+		return int(typeID.Int64), nil
+	}
+	var id int
+	if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(
+		`SELECT id FROM ticket_type WHERE LOWER(name) = LOWER(?)`), "Unclassified").Scan(&id); err != nil {
+		return 0, fmt.Errorf("history ticket type: default type %q: %w", "Unclassified", err)
+	}
+	return id, nil
 }
 
 func (r *TicketRepository) getHistoryTypeID(ctx context.Context, name string) (int, error) {

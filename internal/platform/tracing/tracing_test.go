@@ -310,9 +310,9 @@ func (s *stubStmt) Query([]driver.Value) (driver.Rows, error)  { return &stubRow
 
 type stubRows struct{}
 
-func (r *stubRows) Columns() []string              { return []string{"id"} }
-func (r *stubRows) Close() error                   { return nil }
-func (r *stubRows) Next([]driver.Value) error      { return io.EOF }
+func (r *stubRows) Columns() []string         { return []string{"id"} }
+func (r *stubRows) Close() error              { return nil }
+func (r *stubRows) Next([]driver.Value) error { return io.EOF }
 
 type stubTx struct{}
 
@@ -364,4 +364,51 @@ func TestWrapDriverBenignAndRealErrors(t *testing.T) {
 
 	assert.Contains(t, spans[0].Attributes, attribute.String("db.system", "postgresql"))
 	assert.Equal(t, trace.SpanKindClient, spans[0].SpanKind)
+}
+
+func TestWrapDriverQuerySpanEndsOnRowsClose(t *testing.T) {
+	exporter := setupTestRecorder(t)
+
+	wrapped := WrapDriver(&stubDriver{conn: &stubConn{}}, "postgresql")
+	conn, err := wrapped.Open("dsn")
+	require.NoError(t, err)
+
+	qc, ok := conn.(driver.QueryerContext)
+	require.True(t, ok)
+	rows, err := qc.QueryContext(context.Background(), "SELECT id FROM ticket", nil)
+	require.NoError(t, err)
+	require.NotNil(t, rows)
+
+	// The span must stay open while rows are being iterated.
+	assert.Empty(t, exporter.GetSpans(), "query span must not end before rows are iterated")
+	assert.Equal(t, []string{"id"}, rows.Columns())
+	var dest []driver.Value
+	assert.ErrorIs(t, rows.Next(dest), io.EOF)
+	assert.Empty(t, exporter.GetSpans(), "query span must not end on EOF before Close")
+
+	require.NoError(t, rows.Close())
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1, "query span must end on Rows.Close")
+	assert.Equal(t, "SELECT ticket", spans[0].Name)
+}
+
+func TestWrapDriverStmtQuerySpanEndsOnRowsClose(t *testing.T) {
+	exporter := setupTestRecorder(t)
+
+	wrapped := WrapDriver(&stubDriver{conn: &stubConn{}}, "postgresql")
+	conn, err := wrapped.Open("dsn")
+	require.NoError(t, err)
+
+	stmt, err := conn.Prepare("SELECT id FROM ticket")
+	require.NoError(t, err)
+	qc, ok := stmt.(driver.StmtQueryContext)
+	require.True(t, ok)
+
+	rows, err := qc.QueryContext(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Empty(t, exporter.GetSpans(), "stmt query span must not end before rows are closed")
+	require.NoError(t, rows.Close())
+	spans := exporter.GetSpans()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "SELECT ticket", spans[0].Name)
 }

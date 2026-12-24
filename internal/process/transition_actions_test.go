@@ -15,6 +15,26 @@ import (
 	"github.com/goatkit/goatflow/internal/repository"
 )
 
+// A non-empty Condition with no evaluable groups (malformed keys, non-map
+// entries) must not silently disable the transition guard.
+func TestEvaluateTransition_MalformedConditionFailsClosed(t *testing.T) {
+	snap := &ticketSnapshot{
+		Ticket: &models.Ticket{ID: 42},
+		Fields: map[string][]string{"state": {"open"}},
+	}
+	tr := &Transition{
+		EntityID: "T-malformed",
+		Config: TransitionConfig{
+			Condition: map[string]any{
+				"bogus-group": map[string]any{"Type": "and"}, // neither Fields nor Match
+			},
+		},
+	}
+	hasCond, matched := evaluateTransition(tr, snap)
+	assert.True(t, hasCond)
+	assert.False(t, matched)
+}
+
 func TestEvaluateTransition_OperatorsAndLinking(t *testing.T) {
 	snap := &ticketSnapshot{
 		Ticket: &models.Ticket{ID: 42, TicketNumber: "202612210001", Title: "Urgent Server Outage"},

@@ -3,12 +3,15 @@ package process
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/goatkit/goatflow/internal/platform/database"
 	"gopkg.in/yaml.v3"
 )
 
@@ -346,55 +349,192 @@ func ImportOTRSYAML(ctx context.Context, repo *Repository, data []byte, opts Imp
 		return result, nil
 	}
 
-	for _, eid := range sortedKeys(exp.ActivityDialogs) {
-		dlg := exp.ActivityDialogs[eid]
-		if err := repo.UpsertActivityDialog(ctx, &dlg, userID); err != nil {
-			return nil, fmt.Errorf("upsert activity dialog %s: %w", eid, err)
-		}
-		if err := repo.SetEntitySync(ctx, EntityTypeActivityDialog, eid, "active"); err != nil {
-			return nil, err
-		}
+	// Persist the whole graph in one transaction: a failure midway must not
+	// leave dialogs/activities/transitions behind without the process row.
+	if repo.db == nil {
+		return nil, errors.New("process repository is not initialized")
 	}
+	tx, err := repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin process import transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
-	for _, eid := range sortedKeys(exp.Activities) {
-		act := exp.Activities[eid]
-		if err := repo.UpsertActivity(ctx, &act, userID); err != nil {
-			return nil, fmt.Errorf("upsert activity %s: %w", eid, err)
+	importErr := func() error {
+		for _, eid := range sortedKeys(exp.ActivityDialogs) {
+			dlg := exp.ActivityDialogs[eid]
+			if err := upsertNamedEntityTx(ctx, tx, "pm_activity_dialog", &dlg, userID); err != nil {
+				return fmt.Errorf("upsert activity dialog %s: %w", eid, err)
+			}
+			if err := setEntitySyncTx(ctx, tx, EntityTypeActivityDialog, eid, "active"); err != nil {
+				return err
+			}
 		}
-		if err := repo.SetEntitySync(ctx, EntityTypeActivity, eid, "active"); err != nil {
-			return nil, err
-		}
-	}
 
-	for _, eid := range sortedKeys(exp.Transitions) {
-		tr := exp.Transitions[eid]
-		if err := repo.UpsertTransition(ctx, &tr, userID); err != nil {
-			return nil, fmt.Errorf("upsert transition %s: %w", eid, err)
+		for _, eid := range sortedKeys(exp.Activities) {
+			act := exp.Activities[eid]
+			if err := upsertNamedEntityTx(ctx, tx, "pm_activity", &act, userID); err != nil {
+				return fmt.Errorf("upsert activity %s: %w", eid, err)
+			}
+			if err := setEntitySyncTx(ctx, tx, EntityTypeActivity, eid, "active"); err != nil {
+				return err
+			}
 		}
-		if err := repo.SetEntitySync(ctx, EntityTypeTransition, eid, "active"); err != nil {
-			return nil, err
-		}
-	}
 
-	for _, eid := range sortedKeys(exp.TransitionActions) {
-		ta := exp.TransitionActions[eid]
-		if err := repo.UpsertTransitionAction(ctx, &ta, userID); err != nil {
-			return nil, fmt.Errorf("upsert transition action %s: %w", eid, err)
+		for _, eid := range sortedKeys(exp.Transitions) {
+			tr := exp.Transitions[eid]
+			if err := upsertNamedEntityTx(ctx, tx, "pm_transition", &tr, userID); err != nil {
+				return fmt.Errorf("upsert transition %s: %w", eid, err)
+			}
+			if err := setEntitySyncTx(ctx, tx, EntityTypeTransition, eid, "active"); err != nil {
+				return err
+			}
 		}
-		if err := repo.SetEntitySync(ctx, EntityTypeTransitionAction, eid, "active"); err != nil {
-			return nil, err
-		}
-	}
 
-	proc := exp.Process
-	if err := repo.UpsertProcess(ctx, &proc, userID); err != nil {
-		return nil, fmt.Errorf("upsert process %s: %w", proc.EntityID, err)
+		for _, eid := range sortedKeys(exp.TransitionActions) {
+			ta := exp.TransitionActions[eid]
+			if err := upsertNamedEntityTx(ctx, tx, "pm_transition_action", &ta, userID); err != nil {
+				return fmt.Errorf("upsert transition action %s: %w", eid, err)
+			}
+			if err := setEntitySyncTx(ctx, tx, EntityTypeTransitionAction, eid, "active"); err != nil {
+				return err
+			}
+		}
+
+		proc := exp.Process
+		if err := upsertProcessTx(ctx, tx, &proc, userID); err != nil {
+			return fmt.Errorf("upsert process %s: %w", proc.EntityID, err)
+		}
+		return setEntitySyncTx(ctx, tx, EntityTypeProcess, proc.EntityID, "active")
+	}()
+	if importErr != nil {
+		return nil, importErr
 	}
-	if err := repo.SetEntitySync(ctx, EntityTypeProcess, proc.EntityID, "active"); err != nil {
-		return nil, err
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit process import transaction: %w", err)
 	}
 
 	return result, nil
+}
+
+// importExecutor is the subset of *sql.DB / *sql.Tx used by the transactional
+// import upserts, so the import can run inside a single transaction without
+// duplicating the repository upsert logic against the live connection.
+type importExecutor interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+type importableEntity interface {
+	getImportEntityID() string
+	getImportName() string
+	marshalImportConfig() ([]byte, error)
+}
+
+func (d *ActivityDialog) getImportEntityID() string { return d.EntityID }
+func (d *ActivityDialog) getImportName() string     { return d.Name }
+func (d *ActivityDialog) marshalImportConfig() ([]byte, error) {
+	return MarshalConfigYAML(d.Config)
+}
+
+func (a *Activity) getImportEntityID() string { return a.EntityID }
+func (a *Activity) getImportName() string     { return a.Name }
+func (a *Activity) marshalImportConfig() ([]byte, error) {
+	return MarshalConfigYAML(a.Config)
+}
+
+func (t *Transition) getImportEntityID() string { return t.EntityID }
+func (t *Transition) getImportName() string     { return t.Name }
+func (t *Transition) marshalImportConfig() ([]byte, error) {
+	return MarshalConfigYAML(t.Config)
+}
+
+func (t *TransitionAction) getImportEntityID() string { return t.EntityID }
+func (t *TransitionAction) getImportName() string     { return t.Name }
+func (t *TransitionAction) marshalImportConfig() ([]byte, error) {
+	return MarshalConfigYAML(t.Config)
+}
+
+// upsertNamedEntityTx inserts or updates a pm_* entity row whose schema is
+// (entity_id, name, config, timestamps) inside tx.
+func upsertNamedEntityTx(ctx context.Context, tx importExecutor, table string, e importableEntity, userID int) error {
+	// table is interpolated into the SQL, so restrict it to the fixed set of
+	// pm_* entity tables the import writes.
+	switch table {
+	case "pm_activity_dialog", "pm_activity", "pm_transition", "pm_transition_action":
+	default:
+		return fmt.Errorf("unsupported import entity table %q", table)
+	}
+	if userID <= 0 {
+		userID = 1
+	}
+	cfgYAML, err := e.marshalImportConfig()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+
+	var existingID int
+	err = tx.QueryRowContext(ctx, database.ConvertPlaceholders(fmt.Sprintf("SELECT id FROM %s WHERE entity_id = ?", table)), e.getImportEntityID()).Scan(&existingID) //nolint:gk-sql-sprintf // table whitelisted above
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if existingID > 0 {
+		_, err = tx.ExecContext(ctx, database.ConvertPlaceholders(fmt.Sprintf("UPDATE %s SET name = ?, config = ?, change_time = ?, change_by = ? WHERE id = ?", table)), e.getImportName(), cfgYAML, now, userID, existingID) //nolint:gk-sql-sprintf // table whitelisted above
+		return err
+	}
+	_, err = tx.ExecContext(ctx, database.ConvertPlaceholders(fmt.Sprintf("INSERT INTO %s (entity_id, name, config, create_time, create_by, change_time, change_by) VALUES (?, ?, ?, ?, ?, ?, ?)", table)), e.getImportEntityID(), e.getImportName(), cfgYAML, now, userID, now, userID) //nolint:gk-sql-sprintf // table whitelisted above
+	return err
+}
+
+func upsertProcessTx(ctx context.Context, tx importExecutor, p *Process, userID int) error {
+	if userID <= 0 {
+		userID = 1
+	}
+	layoutYAML, err := MarshalConfigYAML(p.Layout)
+	if err != nil {
+		return err
+	}
+	configYAML, err := MarshalConfigYAML(p.Config)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+
+	var existingID int
+	err = tx.QueryRowContext(ctx, database.ConvertPlaceholders("SELECT id FROM pm_process WHERE entity_id = ?"), p.EntityID).Scan(&existingID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if existingID > 0 {
+		_, err = tx.ExecContext(ctx, database.ConvertPlaceholders("UPDATE pm_process SET name = ?, state_entity_id = ?, layout = ?, config = ?, change_time = ?, change_by = ? WHERE id = ?"), p.Name, p.StateEntityID, layoutYAML, configYAML, now, userID, existingID)
+		p.ID = existingID
+		return err
+	}
+	_, err = tx.ExecContext(ctx, database.ConvertPlaceholders("INSERT INTO pm_process (entity_id, name, state_entity_id, layout, config, create_time, create_by, change_time, change_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"), p.EntityID, p.Name, p.StateEntityID, layoutYAML, configYAML, now, userID, now, userID)
+	if err != nil {
+		return err
+	}
+	_ = tx.QueryRowContext(ctx, database.ConvertPlaceholders("SELECT id FROM pm_process WHERE entity_id = ?"), p.EntityID).Scan(&p.ID)
+	return nil
+}
+
+func setEntitySyncTx(ctx context.Context, tx importExecutor, entityType, entityID, syncState string) error {
+	now := time.Now().UTC()
+	var count int
+	if err := tx.QueryRowContext(ctx, database.ConvertPlaceholders("SELECT COUNT(*) FROM pm_entity_sync WHERE entity_type = ? AND entity_id = ?"), entityType, entityID).Scan(&count); err != nil {
+		return fmt.Errorf("check pm_entity_sync: %w", err)
+	}
+	if count > 0 {
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders("UPDATE pm_entity_sync SET sync_state = ?, change_time = ? WHERE entity_type = ? AND entity_id = ?"), syncState, now, entityType, entityID); err != nil {
+			return fmt.Errorf("update pm_entity_sync: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders("INSERT INTO pm_entity_sync (entity_type, entity_id, sync_state, create_time, change_time) VALUES (?, ?, ?, ?, ?)"), entityType, entityID, syncState, now, now); err != nil {
+		return fmt.Errorf("insert pm_entity_sync: %w", err)
+	}
+	return nil
 }
 
 func normalizeStateEntityID(stateEntityID, stateName string) string {
@@ -403,7 +543,9 @@ func normalizeStateEntityID(stateEntityID, stateName string) string {
 		candidate = strings.TrimSpace(stateName)
 	}
 	if candidate == "" {
-		return StateActive
+		// No state given: leave empty so callers reject the export instead
+		// of silently importing an active, enrollable process.
+		return ""
 	}
 	switch strings.ToLower(candidate) {
 	case "s1", "active":

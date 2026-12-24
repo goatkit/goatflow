@@ -84,6 +84,7 @@ type Breaker struct {
 	consecutiveFailures int
 	halfOpenSuccesses   int
 	inFlightHalfOpen    int
+	halfOpenEpoch       uint64
 	openUntil           time.Time
 	countedOpen         bool
 }
@@ -207,7 +208,7 @@ func (b *Breaker) Allow() (func(err error), error) {
 	now := b.now()
 	switch b.state {
 	case StateClosed:
-		return b.newCompletion(false), nil
+		return b.newCompletion(false, 0), nil
 
 	case StateOpen:
 		if now.Before(b.openUntil) {
@@ -220,7 +221,8 @@ func (b *Breaker) Allow() (func(err error), error) {
 		b.state = StateHalfOpen
 		b.halfOpenSuccesses = 0
 		b.inFlightHalfOpen = 1
-		return b.newCompletion(true), nil
+		b.halfOpenEpoch++
+		return b.newCompletion(true, b.halfOpenEpoch), nil
 
 	case StateHalfOpen:
 		if b.inFlightHalfOpen >= b.halfOpenMaxRequests {
@@ -228,10 +230,10 @@ func (b *Breaker) Allow() (func(err error), error) {
 			return nil, &OpenError{Name: b.name}
 		}
 		b.inFlightHalfOpen++
-		return b.newCompletion(true), nil
+		return b.newCompletion(true, b.halfOpenEpoch), nil
 
 	default:
-		return b.newCompletion(false), nil
+		return b.newCompletion(false, 0), nil
 	}
 }
 
@@ -251,6 +253,7 @@ func (b *Breaker) Reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	b.halfOpenEpoch++
 	b.state = StateClosed
 	b.consecutiveFailures = 0
 	b.halfOpenSuccesses = 0
@@ -262,21 +265,29 @@ func (b *Breaker) Reset() {
 	}
 }
 
-func (b *Breaker) newCompletion(halfOpenProbe bool) func(error) {
+func (b *Breaker) newCompletion(halfOpenProbe bool, epoch uint64) func(error) {
 	var once sync.Once
 	return func(err error) {
 		once.Do(func() {
-			b.recordResult(err, halfOpenProbe)
+			b.recordResult(err, halfOpenProbe, epoch)
 		})
 	}
 }
 
-func (b *Breaker) recordResult(err error, halfOpenProbe bool) {
+func (b *Breaker) recordResult(err error, halfOpenProbe bool, epoch uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if halfOpenProbe && b.inFlightHalfOpen > 0 {
-		b.inFlightHalfOpen--
+	if halfOpenProbe {
+		if epoch != b.halfOpenEpoch {
+			// Stale probe from a previous half-open generation: the
+			// breaker has since closed or re-tripped, so its outcome
+			// must not affect the current generation.
+			return
+		}
+		if b.inFlightHalfOpen > 0 {
+			b.inFlightHalfOpen--
+		}
 	}
 
 	if err == nil || !b.shouldTrip(err) {
@@ -286,6 +297,8 @@ func (b *Breaker) recordResult(err error, halfOpenProbe bool) {
 			if b.halfOpenSuccesses >= b.successThreshold {
 				b.state = StateClosed
 				b.halfOpenSuccesses = 0
+				b.inFlightHalfOpen = 0
+				b.halfOpenEpoch++
 				b.openUntil = time.Time{}
 				if b.countedOpen {
 					circuitBreakerOpen.WithLabelValues(b.dependency).Dec()
@@ -309,6 +322,8 @@ func (b *Breaker) recordResult(err error, halfOpenProbe bool) {
 func (b *Breaker) tripOpenLocked(now time.Time) {
 	b.state = StateOpen
 	b.halfOpenSuccesses = 0
+	b.inFlightHalfOpen = 0
+	b.halfOpenEpoch++
 	b.openUntil = now.Add(b.cooldown)
 	circuitBreakerTripsTotal.WithLabelValues(b.dependency).Inc()
 	if !b.countedOpen {

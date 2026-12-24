@@ -116,7 +116,7 @@ RUN set -e; failed=0; \
             name=$(basename "$dir"); \
             wasm_name=$(echo "$name" | sed 's/-wasm$//'); \
             echo "Building ${name} -> ${wasm_name}.wasm..."; \
-            if (cd "/plugins/${dir}" && tinygo build -o "${wasm_name}.wasm" -target wasi -scheduler=none main.go); then \
+            if (cd "/plugins/${dir}" && GO111MODULE=off tinygo build -o "${wasm_name}.wasm" -target wasi -scheduler=none .); then \
                 echo "  ✓ ${wasm_name}.wasm built successfully"; \
             else \
                 echo "  ✗ FAILED to build ${name}"; failed=1; \

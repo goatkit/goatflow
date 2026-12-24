@@ -14,6 +14,7 @@ import (
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/constants"
 	"github.com/goatkit/goatflow/internal/platform/customfields"
+	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/repository"
 	"github.com/goatkit/goatflow/internal/ticketnumber"
 )
@@ -184,7 +185,7 @@ func (s *Service) InstantiateTemplate(
 	templateEntityID string,
 	req InstantiateTemplateRequest,
 	userID int,
-) (*InstantiateTemplateResult, error) {
+) (result *InstantiateTemplateResult, err error) {
 	if s == nil || s.repo == nil || s.ticketRepo == nil {
 		return nil, errors.New("process service is not initialized")
 	}
@@ -194,6 +195,16 @@ func (s *Service) InstantiateTemplate(
 	if userID <= 0 {
 		userID = 1
 	}
+	// Any failure after the ticket row is created must not leave an orphan
+	// ticket behind: history, article, fields and enrolment are written
+	// through separate repositories that cannot share one transaction with
+	// TicketRepository.Create, so roll the created ticket back on error.
+	createdTicketID := 0
+	defer func() {
+		if err != nil && createdTicketID > 0 {
+			_ = s.rollbackInstantiatedTicket(ctx, createdTicketID)
+		}
+	}()
 
 	tmpl, err := s.repo.GetProcessTemplate(ctx, templateEntityID)
 	if err != nil {
@@ -312,6 +323,7 @@ func (s *Service) InstantiateTemplate(
 	if err := s.ticketRepo.Create(ticket); err != nil {
 		return nil, fmt.Errorf("create ticket from template %s: %w", tmpl.EntityID, err)
 	}
+	createdTicketID = ticket.ID
 
 	newTicketMsg := fmt.Sprintf("%%%%%s%%%%%d%%%%%d%%%%%d", ticket.TicketNumber, ticket.QueueID, ticket.TicketPriorityID, ticket.TicketStateID)
 	if err := s.recordHistory(ctx, ticket, userID, now, "NewTicket", newTicketMsg); err != nil {
@@ -340,7 +352,7 @@ func (s *Service) InstantiateTemplate(
 		case "customer":
 			senderID = constants.ArticleSenderCustomer
 		}
-		aid, aErr := s.insertDialogArticle(ctx, ticket.ID, &pendingArticleInsert{
+		aid, aErr := s.insertDialogArticle(ctx, s.repo.db, ticket.ID, &pendingArticleInsert{
 			Subject:     subject,
 			Body:        body,
 			SenderID:    senderID,
@@ -468,6 +480,35 @@ func (s *Service) InstantiateTemplate(
 		AppliedDynamicFields: appliedDF,
 		AppliedCustomFields:  appliedCF,
 	}, nil
+}
+
+// rollbackInstantiatedTicket removes a ticket created by InstantiateTemplate
+// together with the history, article, dynamic-field and custom-field rows
+// written for it, in one transaction, when a later step fails.
+func (s *Service) rollbackInstantiatedTicket(ctx context.Context, ticketID int) error {
+	if s == nil || s.repo == nil || s.repo.db == nil || ticketID <= 0 {
+		return nil
+	}
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmts := []string{
+		`DELETE FROM article_data_mime WHERE article_id IN (SELECT id FROM article WHERE ticket_id = ?)`,
+		`DELETE FROM article WHERE ticket_id = ?`,
+		`DELETE FROM ticket_history WHERE ticket_id = ?`,
+		`DELETE FROM dynamic_field_value WHERE object_id = ?`,
+		`DELETE FROM ticket WHERE id = ?`,
+	}
+	for _, q := range stmts {
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(q), ticketID); err != nil {
+			return fmt.Errorf("rollback instantiated ticket %d: %w", ticketID, err)
+		}
+	}
+	// Custom-field values are optional storage; ignore a missing table.
+	_, _ = tx.ExecContext(ctx, database.ConvertPlaceholders(`DELETE FROM gk_custom_field_value WHERE object_id = ?`), ticketID)
+	return tx.Commit()
 }
 
 func firstPositiveInt(vals ...int) int {

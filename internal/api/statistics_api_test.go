@@ -70,6 +70,8 @@ func newStatsFixture(t *testing.T) *statsFixture {
 			sql string
 			ids []int
 		}{
+			// mail_queue references article; children must go first.
+			{"DELETE FROM mail_queue WHERE article_id IN (SELECT id FROM article WHERE ticket_id IN (SELECT id FROM ticket WHERE queue_id IN (%s)))", queueIDs},
 			{"DELETE FROM article WHERE ticket_id IN (SELECT id FROM ticket WHERE queue_id IN (%s))", queueIDs},
 			{"DELETE FROM ticket WHERE queue_id IN (%s)", queueIDs},
 			{"DELETE FROM group_user WHERE user_id IN (%s)", userIDs},

@@ -7,6 +7,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **SMTP `email.smtp.skip_verify` now defaults to `false`** (was `true` before the 0.12.0 OWASP hardening, commit `4fa7da1f`). Upgrading deployments that relied on the old default will fail TLS verification against self-signed or internal-CA SMTP relays until they set `email.smtp.skip_verify: true` explicitly in `config/config.yaml` (or install a trusted CA). Only re-enable it for internal, self-signed relays you control.
+
 ## [0.20.0] - 2026-12-21
 
 **Upgrading from 0.11.2**

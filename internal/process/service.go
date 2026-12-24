@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/goatkit/goatflow/internal/models"
+	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/repository"
 )
 
@@ -106,40 +107,71 @@ func (s *Service) StartProcess(ctx context.Context, ticketID int, processEntityI
 		return nil, fmt.Errorf("%w: process %s has no StartActivity", ErrInvalidProcessExport, def.Process.EntityID)
 	}
 
-	existingProcID, _, err := s.repo.GetTicketProcessFields(ctx, ticketID)
+	// Lock the ticket row and re-check enrolment inside one transaction so
+	// two concurrent starts cannot both pass the already-enrolled check.
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockTicketRow(ctx, tx, s.repo.db, ticketID); err != nil {
+		return nil, err
+	}
+	existingProcID, _, err := s.repo.getTicketProcessFieldsWith(ctx, tx, ticketID)
 	if err != nil {
 		return nil, err
 	}
 	if existingProcID != "" {
 		return nil, fmt.Errorf("%w: %s", ErrTicketAlreadyInProcess, existingProcID)
 	}
-
-	if err := s.repo.SetTicketProcessFields(ctx, ticketID, def.Process.EntityID, startActID, userID); err != nil {
+	if err := s.repo.setTicketProcessFieldsWith(ctx, tx, ticketID, def.Process.EntityID, startActID, userID); err != nil {
 		return nil, err
 	}
 
 	startActName := activityDisplayName(def, startActID)
 	now := time.Now().UTC()
-
-	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
 		formatDynamicFieldHistoryName(FieldProcessID, def.Process.EntityID, "")); err != nil {
 		return nil, fmt.Errorf("record process field history: %w", err)
 	}
-	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
 		formatDynamicFieldHistoryName(FieldActivityID, startActID, "")); err != nil {
 		return nil, fmt.Errorf("record activity field history: %w", err)
 	}
 	startMsg := fmt.Sprintf("Started process %q at activity %q", def.Process.Name, startActName)
-	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeProcessStart, startMsg); err != nil {
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeProcessStart, startMsg); err != nil {
 		return nil, fmt.Errorf("record process start history: %w", err)
 	}
-
 	isTerminalStart := len(def.Process.Config.Path[startActID]) == 0
-	if err := s.applyStepSLA(ctx, ticket, def, startActID, isTerminalStart, now, userID); err != nil {
+	if err := s.applyStepSLAFields(ctx, tx, ticket, def, startActID, isTerminalStart, now, userID); err != nil {
 		return nil, err
 	}
-
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if err := s.rebuildStepEscalationIndex(ctx, ticket, userID); err != nil {
+		return nil, err
+	}
 	return s.GetTicketProcess(ctx, ticketID)
+}
+
+// lockTicketRow takes a row lock on the ticket (MySQL/PostgreSQL) so the
+// read-validate-write sequence in StartProcess/stepProcessInternal is
+// serialized against concurrent steps. SQLite has no FOR UPDATE; its
+// single-connection test pools serialize transactions instead.
+func lockTicketRow(ctx context.Context, tx *sql.Tx, db *sql.DB, ticketID int) error {
+	query := database.ConvertPlaceholders(`SELECT id FROM ticket WHERE id = ?`)
+	if !isSQLiteDB(db) {
+		query += " FOR UPDATE"
+	}
+	var id int
+	if err := tx.QueryRowContext(ctx, query, ticketID).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTicketNotFound
+		}
+		return fmt.Errorf("lock ticket %d: %w", ticketID, err)
+	}
+	return nil
 }
 
 // GetTicketProcess returns the current process status, available AgentInterface
@@ -182,9 +214,11 @@ func (s *Service) GetTicketProcessForInterface(ctx context.Context, ticketID int
 
 	var ticket *models.Ticket
 	if s.ticketRepo != nil {
-		if t, tErr := s.ticketRepo.GetByID(uint(ticketID)); tErr == nil {
-			ticket = t
+		t, tErr := s.ticketRepo.GetByID(uint(ticketID))
+		if tErr != nil {
+			return nil, fmt.Errorf("load ticket %d: %w", ticketID, tErr)
 		}
+		ticket = t
 	}
 
 	outgoing, err := buildEvaluatedTransitions(ctx, s, def, activityID, ticket)
@@ -194,6 +228,10 @@ func (s *Service) GetTicketProcessForInterface(ctx context.Context, ticketID int
 	dialogs := buildAvailableDialogs(def, activityID, iface)
 	canStep := (def.Process.StateEntityID == StateActive || def.Process.StateEntityID == StateFadeAway) && len(outgoing) > 0
 	isComplete := len(outgoing) == 0
+	stepSLA, err := s.buildStepSLAStatus(ctx, def, ticketID, activityID, isComplete)
+	if err != nil {
+		return nil, err
+	}
 
 	return &TicketProcessStatus{
 		TicketID:             ticketID,
@@ -206,7 +244,7 @@ func (s *Service) GetTicketProcessForInterface(ctx context.Context, ticketID int
 		AvailableDialogs:     dialogs,
 		AvailableTransitions: outgoing,
 		Pipeline:             s.buildPipelineProgress(ctx, def, ticketID, activityID, isComplete),
-		StepSLA:              s.buildStepSLAStatus(ctx, def, ticketID, activityID, isComplete),
+		StepSLA:              stepSLA,
 		CanStep:              canStep,
 		IsComplete:           isComplete,
 	}, nil
@@ -268,6 +306,37 @@ func (s *Service) stepProcessInternal(
 	userID int,
 ) (*TicketProcessStatus, []string, error) {
 	transitionEntityID = strings.TrimSpace(transitionEntityID)
+	if s == nil || s.repo == nil || s.repo.db == nil {
+		return nil, nil, errors.New("process service is not initialized")
+	}
+	// Read-validate-write in one transaction: lock the ticket row, re-read
+	// the current activity from the DB (the caller's hint may be stale
+	// under concurrency), validate the transition against that state, then
+	// write fields/history/SLA through the transaction. Any error —
+	// including a failing transition action — rolls the advance back.
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockTicketRow(ctx, tx, s.repo.db, ticket.ID); err != nil {
+		return nil, nil, err
+	}
+	procID, actualCurrentID, err := s.repo.getTicketProcessFieldsWith(ctx, tx, ticket.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if procID == "" {
+		return nil, nil, ErrTicketNotInProcess
+	}
+	if procID != def.Process.EntityID {
+		return nil, nil, fmt.Errorf("%w: ticket is enrolled in %s, not %s", ErrInvalidTransition, procID, def.Process.EntityID)
+	}
+	if actualCurrentID == "" {
+		actualCurrentID = def.Process.Config.StartActivity
+	}
+	currentActivityID = actualCurrentID
+
 	stepMap, ok := def.Process.Config.Path[currentActivityID]
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: activity %s has no outgoing transitions", ErrInvalidTransition, currentActivityID)
@@ -276,14 +345,12 @@ func (s *Service) stepProcessInternal(
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: %s from activity %s", ErrInvalidTransition, transitionEntityID, currentActivityID)
 	}
-
 	nextActivityID := strings.TrimSpace(step.ActivityEntityID)
 	if nextActivityID == "" {
 		return nil, nil, fmt.Errorf("%w: transition %s has empty target activity", ErrInvalidTransition, transitionEntityID)
 	}
-
 	if tr := def.Transitions[transitionEntityID]; tr != nil && len(tr.Config.Condition) > 0 {
-		snap, snapErr := s.loadTicketSnapshot(ctx, ticket)
+		snap, snapErr := s.loadTicketSnapshot(ctx, tx, ticket)
 		if snapErr != nil {
 			return nil, nil, snapErr
 		}
@@ -292,41 +359,53 @@ func (s *Service) stepProcessInternal(
 		}
 	}
 
-	if err := s.repo.SetTicketProcessFields(ctx, ticket.ID, def.Process.EntityID, nextActivityID, userID); err != nil {
+	if err := s.repo.setTicketProcessFieldsWith(ctx, tx, ticket.ID, def.Process.EntityID, nextActivityID, userID); err != nil {
 		return nil, nil, err
 	}
-
 	prevActivityName := activityDisplayName(def, currentActivityID)
 	nextActivityName := activityDisplayName(def, nextActivityID)
 	transitionName := transitionDisplayName(def, transitionEntityID)
 	now := time.Now().UTC()
-
-	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
 		formatDynamicFieldHistoryName(FieldActivityID, nextActivityID, currentActivityID)); err != nil {
 		return nil, nil, fmt.Errorf("record activity field history: %w", err)
 	}
-
 	stepMsg := fmt.Sprintf("Process %q: %s -> %s (via %s)", def.Process.Name, prevActivityName, nextActivityName, transitionName)
-	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeProcessStep, stepMsg); err != nil {
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeProcessStep, stepMsg); err != nil {
 		return nil, nil, fmt.Errorf("record process step history: %w", err)
 	}
-
-	executed, err := s.executeTransitionActions(ctx, ticket, def, step.TransitionAction, userID)
+	executed, err := s.executeTransitionActions(ctx, tx, ticket, def, step.TransitionAction, userID)
 	if err != nil {
 		return nil, executed, err
 	}
-
 	isTerminalNext := len(def.Process.Config.Path[nextActivityID]) == 0
-	if err := s.applyStepSLA(ctx, ticket, def, nextActivityID, isTerminalNext, now, userID); err != nil {
+	if err := s.applyStepSLAFields(ctx, tx, ticket, def, nextActivityID, isTerminalNext, now, userID); err != nil {
 		return nil, executed, err
 	}
-
+	if err := tx.Commit(); err != nil {
+		return nil, executed, err
+	}
+	if err := s.rebuildStepEscalationIndex(ctx, ticket, userID); err != nil {
+		return nil, executed, err
+	}
 	status, err := s.GetTicketProcessForInterface(ctx, ticket.ID, InterfaceAgent)
 	return status, executed, err
 }
 
 func (s *Service) recordHistory(
 	ctx context.Context,
+	ticket *models.Ticket,
+	userID int,
+	at time.Time,
+	historyType string,
+	name string,
+) error {
+	return s.recordHistoryWith(ctx, nil, ticket, userID, at, historyType, name)
+}
+
+func (s *Service) recordHistoryWith(
+	ctx context.Context,
+	exec interface{},
 	ticket *models.Ticket,
 	userID int,
 	at time.Time,
@@ -342,7 +421,7 @@ func (s *Service) recordHistory(
 		ownerID = *ticket.UserID
 	}
 
-	return s.ticketRepo.AddTicketHistoryEntry(ctx, nil, models.TicketHistoryInsert{
+	return s.ticketRepo.AddTicketHistoryEntry(ctx, exec, models.TicketHistoryInsert{
 		TicketID:    ticket.ID,
 		TypeID:      typeID,
 		QueueID:     ticket.QueueID,

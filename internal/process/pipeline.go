@@ -142,9 +142,9 @@ func (s *Service) buildPipelineProgress(
 					}
 					actID = strings.TrimSpace(actID)
 					if actID != "" {
-						if _, ok := enteredAt[actID]; !ok {
-							enteredAt[actID] = at
-						}
+						// Rows are ordered ASC by time/id, so overwriting
+						// keeps the latest visit, not the first.
+						enteredAt[actID] = at
 					}
 				}
 			}
@@ -181,7 +181,7 @@ func (s *Service) buildPipelineProgress(
 		case id == currentActID:
 			status = "current"
 		case currentIdx >= 0 && i < currentIdx:
-			if _, visited := enteredAt[id]; visited || i == 0 {
+			if _, visited := enteredAt[id]; visited {
 				status = "completed"
 				completedCount++
 			} else {
@@ -254,6 +254,11 @@ func (s *Service) CreatePipeline(ctx context.Context, req PipelineCreateRequest,
 		return nil, fmt.Errorf("%w: pipeline requires at least 2 stages", ErrInvalidProcessExport)
 	}
 
+	// Omitted state defaults to active (S1) for first-party pipeline creation;
+	// imported OTRS exports stay strict and reject a missing state.
+	if strings.TrimSpace(req.StateEntityID) == "" {
+		req.StateEntityID = "S1"
+	}
 	stateID := normalizeStateEntityID(req.StateEntityID, "")
 	if !IsValidState(stateID) {
 		return nil, fmt.Errorf("%w: unsupported state_entity_id %q", ErrInvalidProcessExport, stateID)
@@ -529,8 +534,11 @@ func (s *Service) GetProcessPipelineBoard(ctx context.Context, processEntityID s
 				bt.StepSLAWarning = true
 			}
 		}
-		total++
+		// Only placed tickets count toward the total, so TotalTickets
+		// always agrees with the sum of the stage columns; tickets on an
+		// unknown activity are excluded rather than inflating it.
 		if idx, ok := stageIdx[actID]; ok {
+			total++
 			stages[idx].Tickets = append(stages[idx].Tickets, bt)
 			stages[idx].TicketCount++
 			if stages[idx].IsTerminal {

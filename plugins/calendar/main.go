@@ -291,7 +291,9 @@ func dbExec(query string, args ...any) (int64, error) {
 	var out struct {
 		Affected int64 `json:"affected"`
 	}
-	_ = json.Unmarshal(resp, &out)
+	if err := json.Unmarshal(resp, &out); err != nil {
+		return 0, fmt.Errorf("decode db_exec result: %w", err)
+	}
 	return out.Affected, nil
 }
 
@@ -348,19 +350,19 @@ type calendarMeta struct {
 }
 
 type calendarRecord struct {
-	ID              int64            `json:"id"`
-	GroupID         int64            `json:"group_id"`
-	GroupName       string           `json:"group_name,omitempty"`
-	Name            string           `json:"name"`
-	Color           string           `json:"color"`
-	SaltString      string           `json:"salt_string"`
-	ValidID         int64            `json:"valid_id"`
-	CreateBy        int64            `json:"create_by"`
-	Access          string           `json:"access"` // ro | rw
-	SharedUsers     []shareGrant     `json:"shared_users"`
+	ID              int64             `json:"id"`
+	GroupID         int64             `json:"group_id"`
+	GroupName       string            `json:"group_name,omitempty"`
+	Name            string            `json:"name"`
+	Color           string            `json:"color"`
+	SaltString      string            `json:"salt_string"`
+	ValidID         int64             `json:"valid_id"`
+	CreateBy        int64             `json:"create_by"`
+	Access          string            `json:"access"` // ro | rw
+	SharedUsers     []shareGrant      `json:"shared_users"`
 	SharedGroups    []groupShareGrant `json:"shared_groups"`
-	EscalationRules []escalationRule `json:"escalation_rules"`
-	SubscribePath   string           `json:"subscribe_path"`
+	EscalationRules []escalationRule  `json:"escalation_rules"`
+	SubscribePath   string            `json:"subscribe_path"`
 }
 
 type appointmentItem struct {
@@ -535,14 +537,45 @@ func joinInt64CSV(ids []int64) string {
 	return strings.Join(parts, ",")
 }
 
-func parseTimestamp(s string) (time.Time, bool) {
+var cachedServerLoc *time.Location
+
+// serverLocation returns the host's local zone, resolved once from the
+// host time_now call (the guest has no timezone data). All stored
+// datetimes are server-zone wall times; naive client values are
+// interpreted in this zone and offset-bearing values are converted
+// into it before storage.
+func serverLocation() *time.Location {
+	if cachedServerLoc != nil {
+		return cachedServerLoc
+	}
+	cachedServerLoc = time.UTC
+	resp, err := callHost("time_now", map[string]any{})
+	if err == nil {
+		var out struct {
+			Now string `json:"now"`
+		}
+		if json.Unmarshal(resp, &out) == nil && out.Now != "" {
+			if t, err := time.Parse(time.RFC3339Nano, out.Now); err == nil && t.Location() != nil {
+				cachedServerLoc = t.Location()
+			}
+		}
+	}
+	return cachedServerLoc
+}
+
+// normalizeClientTime parses a client-supplied time (datetime-local
+// naive value or RFC 3339 with offset) into the server zone. Naive
+// values are taken as server-zone wall times; offset-bearing values
+// are converted, so the result always formats to the same instant.
+func normalizeClientTime(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return time.Time{}, false
 	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.In(serverLocation()), true
+	}
 	layouts := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
 		"2006-01-02 15:04:05",
 		"2006-01-02T15:04:05",
 		"2006-01-02 15:04",
@@ -550,11 +583,17 @@ func parseTimestamp(s string) (time.Time, bool) {
 		"2006-01-02",
 	}
 	for _, l := range layouts {
-		if t, err := time.Parse(l, s); err == nil {
+		if t, err := time.ParseInLocation(l, s, serverLocation()); err == nil {
 			return t, true
 		}
 	}
 	return time.Time{}, false
+}
+
+func parseTimestamp(s string) (time.Time, bool) {
+	// Stored datetimes are server-zone wall times; inputs are
+	// normalized into the server zone (see normalizeClientTime).
+	return normalizeClientTime(s)
 }
 
 func formatDBTime(t time.Time) string {
@@ -562,11 +601,25 @@ func formatDBTime(t time.Time) string {
 }
 
 func formatWallTime(t time.Time) string {
-	return t.Format("2006-01-02 15:04:05")
+	return t.In(serverLocation()).Format("2006-01-02 15:04:05")
 }
 
 func formatRFC3339Wall(t time.Time) string {
-	return t.Format("2006-01-02T15:04:05")
+	return t.In(serverLocation()).Format("2006-01-02T15:04:05")
+}
+
+var notifySentColumnEnsured bool
+
+// ensureNotifySentColumn adds the dedicated reminder-sent marker column
+// (notify_custom is an OTRS notification-template field and must not be
+// reused as a sent flag). Idempotent: a duplicate-column error is
+// expected on repeat calls / existing deployments.
+func ensureNotifySentColumn() {
+	if notifySentColumnEnsured {
+		return
+	}
+	notifySentColumnEnsured = true
+	_, _ = dbExec("ALTER TABLE calendar_appointment ADD COLUMN notify_sent SMALLINT NOT NULL DEFAULT 0")
 }
 
 func generateSaltToken(prefix string) string {
@@ -801,41 +854,50 @@ func handleAPIOptions(args map[string]any) string {
 	if err != nil {
 		return errJSON(500, err.Error())
 	}
-	tickets, err := dbQuery(`
-		SELECT t.id, t.tn, t.title, t.queue_id
-		FROM ticket t
-		JOIN ticket_state ts ON ts.id = t.ticket_state_id
-		JOIN ticket_state_type tst ON tst.id = ts.type_id
-		WHERE tst.name IN ('new', 'open', 'pending reminder', 'pending auto')
-		ORDER BY t.id DESC
-		LIMIT 100
-	`)
-	if err != nil {
-		return errJSON(500, err.Error())
-	}
+	// Filter by visible queues inside SQL, before LIMIT: applying the
+	// limit first starved agents whose queues hold no recent tickets.
+	var visibleGroupIDs []any
 	if !isAdmin {
-		perms, _ := loadUserGroupPerms(userID)
+		perms, err := loadUserGroupPerms(userID)
+		if err != nil {
+			return errJSON(500, err.Error())
+		}
 		var visibleQueues []map[string]any
-		visibleGroupSet := map[int64]bool{}
 		for _, q := range queues {
 			gid := asInt64(q["group_id"])
 			if perms[gid] != "" {
 				visibleQueues = append(visibleQueues, q)
-				visibleGroupSet[gid] = true
+				visibleGroupIDs = append(visibleGroupIDs, gid)
 			}
 		}
 		queues = visibleQueues
-		var visibleTickets []map[string]any
-		qMap := map[int64]int64{}
-		for _, q := range visibleQueues {
-			qMap[asInt64(q["id"])] = asInt64(q["group_id"])
+	}
+	ticketQuery := `
+		SELECT t.id, t.tn, t.title, t.queue_id
+		FROM ticket t
+		JOIN ticket_state ts ON ts.id = t.ticket_state_id
+		JOIN ticket_state_type tst ON tst.id = ts.type_id
+		JOIN queue q ON q.id = t.queue_id
+		WHERE tst.name IN ('new', 'open', 'pending reminder', 'pending auto')
+	`
+	var ticketArgs []any
+	if !isAdmin {
+		if len(visibleGroupIDs) == 0 {
+			return jsonString(map[string]any{
+				"groups":  nonNilRows(groups),
+				"users":   nonNilRows(users),
+				"queues":  nonNilRows(queues),
+				"tickets": []map[string]any{},
+			})
 		}
-		for _, t := range tickets {
-			if _, ok := qMap[asInt64(t["queue_id"])]; ok {
-				visibleTickets = append(visibleTickets, t)
-			}
-		}
-		tickets = visibleTickets
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(visibleGroupIDs)), ",")
+		ticketQuery += " AND q.group_id IN (" + ph + ")"
+		ticketArgs = visibleGroupIDs
+	}
+	ticketQuery += " ORDER BY t.id DESC LIMIT 100"
+	tickets, err := dbQuery(ticketQuery, ticketArgs...)
+	if err != nil {
+		return errJSON(500, err.Error())
 	}
 	return jsonString(map[string]any{
 		"groups":  nonNilRows(groups),
@@ -970,6 +1032,15 @@ func handleUpdateCalendar(args map[string]any) string {
 	}
 	groupID := rec.GroupID
 	if gid := asInt64(args["group_id"]); gid > 0 {
+		if !isAdmin {
+			perms, err := loadUserGroupPerms(userID)
+			if err != nil {
+				return errJSON(500, err.Error())
+			}
+			if perms[gid] == "" {
+				return errJSON(403, "cannot assign calendar to a group you do not belong to")
+			}
+		}
 		groupID = gid
 	}
 	nowStr := formatWallTime(hostNow())
@@ -995,9 +1066,29 @@ func handleDeleteCalendar(args map[string]any) string {
 	if access != "rw" {
 		return errJSON(403, "write permission required")
 	}
-	_, _ = dbExec("DELETE FROM calendar_appointment_ticket WHERE calendar_id = ?", calID)
-	_, _ = dbExec("UPDATE calendar_appointment SET parent_id = NULL WHERE calendar_id = ?", calID)
-	_, _ = dbExec("DELETE FROM calendar_appointment WHERE calendar_id = ?", calID)
+	// Null parent_id on ALL children of this calendar's appointments
+	// first (they may live in other calendars); selecting IDs first
+	// avoids MySQL error 1093 on self-referencing UPDATEs.
+	apptRows, err := dbQuery("SELECT id FROM calendar_appointment WHERE calendar_id = ?", calID)
+	if err != nil {
+		return errJSON(500, "delete calendar failed: "+err.Error())
+	}
+	if len(apptRows) > 0 {
+		ids := make([]any, 0, len(apptRows))
+		for _, r := range apptRows {
+			ids = append(ids, asInt64(r["id"]))
+		}
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		if _, err := dbExec("UPDATE calendar_appointment SET parent_id = NULL WHERE parent_id IN ("+ph+")", ids...); err != nil {
+			return errJSON(500, "delete calendar failed: "+err.Error())
+		}
+	}
+	if _, err := dbExec("DELETE FROM calendar_appointment_ticket WHERE calendar_id = ?", calID); err != nil {
+		return errJSON(500, "delete calendar failed: "+err.Error())
+	}
+	if _, err := dbExec("DELETE FROM calendar_appointment WHERE calendar_id = ?", calID); err != nil {
+		return errJSON(500, "delete calendar failed: "+err.Error())
+	}
 	if _, err := dbExec("DELETE FROM calendar WHERE id = ?", calID); err != nil {
 		return errJSON(500, "delete calendar failed: "+err.Error())
 	}
@@ -1099,6 +1190,7 @@ func handleSetEscalationRules(args map[string]any) string {
 	}
 
 	var rules []escalationRule
+	seenRuleIDs := map[string]bool{}
 	if rRaw, ok := args["escalation_rules"].([]any); ok {
 		for idx, item := range rRaw {
 			m, ok := item.(map[string]any)
@@ -1113,9 +1205,7 @@ func handleSetEscalationRules(args map[string]any) string {
 			if id == "" {
 				id = fmt.Sprintf("rule-%d-%d", calID, idx+1)
 			}
-			if len(id) > 32 {
-				id = id[:32]
-			}
+			id = uniqueRuleID(id, seenRuleIDs)
 			dur := asInt(m["duration_minutes"])
 			if dur <= 0 {
 				dur = 30
@@ -1207,7 +1297,7 @@ func appointmentFromRow(r map[string]any, access string) appointmentItem {
 		AllDay:              asBool(r["all_day"]),
 		NotifyTime:          notifyStr,
 		NotifyBeforeMinutes: notifyBefore,
-		NotifySent:          strings.EqualFold(strings.TrimSpace(asString(r["notify_custom"])), "sent"),
+		NotifySent:          notifySentFromRow(r),
 		Recurring:           asBool(r["recurring"]),
 		RecurType:           asString(r["recur_type"]),
 		RecurInterval:       recurInterval,
@@ -1222,6 +1312,16 @@ func appointmentFromRow(r map[string]any, access string) appointmentItem {
 		ResourceIDs:         asInt64Slice(asString(r["resource_id"])),
 		CanEdit:             access == "rw",
 	}
+}
+
+// notifySentFromRow reads the dedicated notify_sent marker, falling
+// back to the legacy notify_custom == "sent" encoding only when the
+// column has not been added yet (key absent from the row).
+func notifySentFromRow(r map[string]any) bool {
+	if v, ok := r["notify_sent"]; ok {
+		return asBool(v)
+	}
+	return strings.EqualFold(strings.TrimSpace(asString(r["notify_custom"])), "sent")
 }
 
 func excludedDateSet(csv string) map[string]bool {
@@ -1324,10 +1424,11 @@ func expandAppointment(item appointmentItem, winStart, winEnd time.Time) []appoi
 }
 
 func baseAppointmentSelect() string {
+	ensureNotifySentColumn()
 	return `
 		SELECT a.id, a.parent_id, a.calendar_id, c.name AS calendar_name, c.color AS calendar_color,
 		       a.unique_id, a.title, a.description, a.location, a.start_time, a.end_time, a.all_day,
-		       a.notify_time, a.notify_template, a.notify_custom, a.notify_custom_unit_count,
+		       a.notify_time, a.notify_template, a.notify_custom, a.notify_sent, a.notify_custom_unit_count,
 		       a.team_id, a.resource_id, a.recurring, a.recur_type, a.recur_count, a.recur_interval,
 		       a.recur_until, a.recur_exclude, a.ticket_appointment_rule_id,
 		       cat.ticket_id AS linked_ticket_id, t.tn AS ticket_number, t.title AS ticket_title
@@ -1471,11 +1572,11 @@ func handleCreateAppointment(args map[string]any) string {
 	if title == "" {
 		return errJSON(400, "title is required")
 	}
-	startT, okS := parseTimestamp(asString(args["start_time"]))
+	startT, okS := normalizeClientTime(asString(args["start_time"]))
 	if !okS {
 		return errJSON(400, "valid start_time is required")
 	}
-	endT, okE := parseTimestamp(asString(args["end_time"]))
+	endT, okE := normalizeClientTime(asString(args["end_time"]))
 	if !okE || !endT.After(startT) {
 		endT = startT.Add(time.Hour)
 	}
@@ -1502,7 +1603,7 @@ func handleCreateAppointment(args map[string]any) string {
 		recurCountArg = rCount
 	}
 	var recurUntilArg any
-	if ut, ok := parseTimestamp(asString(args["recur_until"])); ok {
+	if ut, ok := normalizeClientTime(asString(args["recur_until"])); ok {
 		recurUntilArg = formatWallTime(time.Date(ut.Year(), ut.Month(), ut.Day(), 23, 59, 59, 0, ut.Location()))
 	}
 
@@ -1557,6 +1658,13 @@ func nullableStr(s string) any {
 		return nil
 	}
 	return s
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func nullableInt(n int) any {
@@ -1621,12 +1729,12 @@ func handleUpdateAppointment(args map[string]any) string {
 	if _, ok := args["location"]; ok {
 		loc = asString(args["location"])
 	}
-	startT, _ := parseTimestamp(existing.StartTime)
-	if s, ok := parseTimestamp(asString(args["start_time"])); ok {
+	startT, _ := normalizeClientTime(existing.StartTime)
+	if s, ok := normalizeClientTime(asString(args["start_time"])); ok {
 		startT = s
 	}
-	endT, _ := parseTimestamp(existing.EndTime)
-	if e, ok := parseTimestamp(asString(args["end_time"])); ok {
+	endT, _ := normalizeClientTime(existing.EndTime)
+	if e, ok := normalizeClientTime(asString(args["end_time"])); ok {
 		endT = e
 	}
 	if !endT.After(startT) {
@@ -1679,7 +1787,7 @@ func handleUpdateAppointment(args map[string]any) string {
 	}
 	var recurUntilArg any
 	if recur && rUntil != "" {
-		if ut, ok := parseTimestamp(rUntil); ok {
+		if ut, ok := normalizeClientTime(rUntil); ok {
 			recurUntilArg = formatWallTime(time.Date(ut.Year(), ut.Month(), ut.Day(), 23, 59, 59, 0, ut.Location()))
 		}
 	}
@@ -1693,29 +1801,30 @@ func handleUpdateAppointment(args map[string]any) string {
 		notifyBefore = asInt(args["notify_before_minutes"])
 	}
 	var notifyTimeArg, notifyTplArg any
-	notifySentVal := asString(rows[0]["notify_custom"])
-	if _, ok := args["notify_before_minutes"]; ok || asString(args["start_time"]) != "" {
-		notifySentVal = ""
+	// Rescheduling or changing the reminder invalidates a previous
+	// delivery; clear the dedicated marker, never notify_custom.
+	notifySent := notifySentFromRow(rows[0])
+	if _, ok := args["notify_before_minutes"]; ok || asString(args["start_time"]) != "" || notifyBefore <= 0 {
+		notifySent = false
 	}
 	if notifyBefore > 0 {
 		notifyTimeArg = formatWallTime(startT.Add(-time.Duration(notifyBefore) * time.Minute))
 		notifyTplArg = fmt.Sprintf("%dm", notifyBefore)
-	} else {
-		notifySentVal = ""
 	}
 
+	ensureNotifySentColumn()
 	nowStr := formatWallTime(hostNow())
 	_, err = dbExec(`
 		UPDATE calendar_appointment
 		SET title = ?, description = ?, location = ?,
 		    start_time = ?, end_time = ?, all_day = ?,
-		    notify_time = ?, notify_template = ?, notify_custom = ?, notify_custom_unit_count = ?,
+		    notify_time = ?, notify_template = ?, notify_sent = ?, notify_custom_unit_count = ?,
 		    recurring = ?, recur_type = ?, recur_count = ?, recur_interval = ?, recur_until = ?, recur_exclude = ?,
 		    change_time = ?, change_by = ?
 		WHERE id = ?
 	`, title, desc, loc,
 		formatWallTime(startT), formatWallTime(endT), allDay,
-		notifyTimeArg, notifyTplArg, notifySentVal, notifyBefore,
+		notifyTimeArg, notifyTplArg, boolToInt(notifySent), notifyBefore,
 		recurFlag, nullableStr(normType), recurCountArg, nullableInt(normInterval), recurUntilArg, rExclude,
 		nowStr, userID, apptID)
 	if err != nil {
@@ -1806,7 +1915,10 @@ func handleExcludeOccurrence(args map[string]any) string {
 	if _, err := dbExec("UPDATE calendar_appointment SET recur_exclude = ?, change_time = ?, change_by = ? WHERE id = ?", strings.Join(dates, ","), nowStr, userID, apptID); err != nil {
 		return errJSON(500, err.Error())
 	}
-	reloaded, _ := dbQuery(baseAppointmentSelect()+" WHERE a.id = ?", apptID)
+	reloaded, err := dbQuery(baseAppointmentSelect()+" WHERE a.id = ?", apptID)
+	if err != nil || len(reloaded) == 0 {
+		return errJSON(404, "appointment not found")
+	}
 	return jsonString(map[string]any{"appointment": appointmentFromRow(reloaded[0], access)})
 }
 
@@ -1818,6 +1930,25 @@ func handleTicketAppointments(args map[string]any) string {
 	ticketID := asInt64(args["ticket_id"])
 	if ticketID <= 0 {
 		return errJSON(400, "valid ticket_id is required")
+	}
+
+	// Calendar access alone is not enough: the caller must also be
+	// able to see the ticket's queue (mirror handleAPIOptions).
+	ticketRows, err := dbQuery("SELECT t.queue_id, q.group_id FROM ticket t JOIN queue q ON q.id = t.queue_id WHERE t.id = ?", ticketID)
+	if err != nil {
+		return errJSON(500, err.Error())
+	}
+	if len(ticketRows) == 0 {
+		return errJSON(404, "ticket not found")
+	}
+	if !isAdmin {
+		perms, err := loadUserGroupPerms(userID)
+		if err != nil {
+			return errJSON(500, err.Error())
+		}
+		if perms[asInt64(ticketRows[0]["group_id"])] == "" {
+			return errJSON(403, "ticket access denied")
+		}
 	}
 
 	rows, err := dbQuery(baseAppointmentSelect()+" WHERE cat.ticket_id = ? ORDER BY a.start_time ASC", ticketID)
@@ -1854,6 +1985,9 @@ func handleRunRemindersAPI(args map[string]any) string {
 }
 
 func runRemindersJob() string {
+	ensureNotifySentColumn()
+	// notify_time is stored as a server-zone wall time, so comparing
+	// against the server wall clock is sound.
 	nowStr := formatWallTime(hostNow())
 	rows, err := dbQuery(`
 		SELECT a.id, a.calendar_id, a.title, a.location, a.start_time, a.end_time,
@@ -1866,7 +2000,7 @@ func runRemindersJob() string {
 		WHERE c.valid_id = 1
 		  AND a.notify_time IS NOT NULL
 		  AND a.notify_time <= ?
-		  AND (a.notify_custom IS NULL OR a.notify_custom != 'sent')
+		  AND (a.notify_sent IS NULL OR a.notify_sent = 0)
 	`, nowStr)
 	if err != nil {
 		return jsonString(map[string]any{"sent": 0, "error": err.Error()})
@@ -1916,11 +2050,13 @@ func runRemindersJob() string {
 			}
 			delivered++
 		}
-		if delivered > 0 || len(emails) == 0 {
-			_, _ = dbExec("UPDATE calendar_appointment SET notify_custom = 'sent' WHERE id = ?", apptID)
-			if delivered > 0 {
-				sentCount += delivered
+		// Mark sent only when at least one email actually went out;
+		// zero recipients / all failures stay eligible next run.
+		if delivered > 0 {
+			if _, err := dbExec("UPDATE calendar_appointment SET notify_sent = 1 WHERE id = ?", apptID); err != nil {
+				writeLog(levelWarn, fmt.Sprintf("mark reminder sent for appointment %d failed: %v", apptID, err))
 			}
+			sentCount += delivered
 		}
 	}
 	return jsonString(map[string]any{"processed": len(rows), "sent": sentCount})
@@ -1989,11 +2125,15 @@ func runEscalationSyncJob() string {
 	}
 	totalUpserted, totalRemoved := 0, 0
 	for _, r := range rows {
-		_, rec := resolveCalendarAccess(r, 1, true, nil)
+		actingUserID := asInt64(r["create_by"])
+		if actingUserID <= 0 {
+			actingUserID = resolveSystemUserID()
+		}
+		_, rec := resolveCalendarAccess(r, actingUserID, true, nil)
 		if len(rec.EscalationRules) == 0 {
 			continue
 		}
-		u, rem, syncErr := syncCalendarEscalations(rec, 1)
+		u, rem, syncErr := syncCalendarEscalations(rec, actingUserID)
 		if syncErr != nil {
 			writeLog(levelWarn, fmt.Sprintf("escalation sync for calendar %d failed: %v", rec.ID, syncErr))
 			continue
@@ -2019,12 +2159,23 @@ func escalationColumn(field string) (string, string, bool) {
 	}
 }
 
+// resolveSystemUserID returns the lowest valid user id as a fallback
+// acting user for unattended jobs, instead of hardcoding user 1.
+func resolveSystemUserID() int64 {
+	rows, err := dbQuery("SELECT id FROM users WHERE valid_id = 1 ORDER BY id LIMIT 1")
+	if err != nil || len(rows) == 0 || asInt64(rows[0]["id"]) <= 0 {
+		return 0
+	}
+	return asInt64(rows[0]["id"])
+}
+
 func syncCalendarEscalations(rec calendarRecord, actingUserID int64) (int, int, error) {
+	ensureNotifySentColumn()
 	if actingUserID <= 0 {
 		actingUserID = rec.CreateBy
 	}
 	if actingUserID <= 0 {
-		actingUserID = 1
+		actingUserID = resolveSystemUserID()
 	}
 	now := hostNow()
 	nowStr := formatWallTime(now)
@@ -2088,9 +2239,7 @@ func syncCalendarEscalations(rec calendarRecord, actingUserID int64) (int, int, 
 				title = strings.ReplaceAll(title, "{tn}", tn)
 				title = strings.ReplaceAll(title, "{title}", tTitle)
 			}
-			if len(title) > 255 {
-				title = title[:255]
-			}
+			title = truncateRune(title, 255)
 
 			existing, err := dbQuery(`
 				SELECT appointment_id FROM calendar_appointment_ticket
@@ -2101,17 +2250,25 @@ func syncCalendarEscalations(rec calendarRecord, actingUserID int64) (int, int, 
 				return upserted, removed, err
 			}
 
+			ownerID := asInt64(tk["user_id"])
+			resourceCSV := ""
+			if ownerID > 0 {
+				resourceCSV = strconv.FormatInt(ownerID, 10)
+			}
 			if len(existing) > 0 {
 				apptID := asInt64(existing[0]["appointment_id"])
+				// Refresh resource_id with the current ticket owner so
+				// reminders do not go to a stale owner.
 				_, err = dbExec(`
 					UPDATE calendar_appointment
 					SET title = ?, start_time = ?, end_time = ?,
 					    notify_time = ?, notify_template = ?, notify_custom_unit_count = ?,
+					    resource_id = ?, notify_sent = 0,
 					    change_time = ?, change_by = ?
 					WHERE id = ?
 				`, title, formatWallTime(startT), formatWallTime(endT),
 					notifyTimeArg, notifyTplArg, rule.NotifyBeforeMinutes,
-					nowStr, actingUserID, apptID)
+					resourceCSV, nowStr, actingUserID, apptID)
 				if err != nil {
 					return upserted, removed, err
 				}
@@ -2120,11 +2277,6 @@ func syncCalendarEscalations(rec calendarRecord, actingUserID int64) (int, int, 
 			}
 
 			uniqueID := fmt.Sprintf("gf-esc-%d-%d-%s", rec.ID, ticketID, rule.ID)
-			ownerID := asInt64(tk["user_id"])
-			resourceCSV := ""
-			if ownerID > 0 {
-				resourceCSV = strconv.FormatInt(ownerID, 10)
-			}
 			_, err = dbExec(`
 				INSERT INTO calendar_appointment (
 					calendar_id, unique_id, title, description, location,
@@ -2188,13 +2340,8 @@ func icsEscape(s string) string {
 }
 
 func writeICSLine(b *strings.Builder, line string) {
-	// Fold at 75 octets per RFC 5545 §3.1.
-	for len(line) > 75 {
-		b.WriteString(line[:75])
-		b.WriteString("\r\n ")
-		line = line[75:]
-	}
-	b.WriteString(line)
+	// Fold at 75 octets per RFC 5545 §3.1, on rune boundaries.
+	b.WriteString(foldICSLine(line))
 	b.WriteString("\r\n")
 }
 
@@ -2256,7 +2403,7 @@ func buildICSFeed(calName string, items []appointmentItem) string {
 				rrule += ";COUNT=" + strconv.Itoa(it.RecurCount)
 			} else if it.RecurUntil != "" {
 				if ut, ok := parseTimestamp(it.RecurUntil); ok {
-					rrule += ";UNTIL=" + time.Date(ut.Year(), ut.Month(), ut.Day(), 23, 59, 59, 0, time.UTC).Format("20060102T150405Z")
+					rrule += ";UNTIL=" + time.Date(ut.Year(), ut.Month(), ut.Day(), 23, 59, 59, 0, st.Location()).UTC().Format("20060102T150405Z")
 				}
 			}
 			writeICSLine(&b, "RRULE:"+rrule)
@@ -2268,7 +2415,7 @@ func buildICSFeed(calName string, items []appointmentItem) string {
 					if it.AllDay {
 						exDates = append(exDates, dt.Format("20060102"))
 					} else {
-						combined := time.Date(dt.Year(), dt.Month(), dt.Day(), st.Hour(), st.Minute(), st.Second(), 0, time.UTC)
+						combined := time.Date(dt.Year(), dt.Month(), dt.Day(), st.Hour(), st.Minute(), st.Second(), 0, st.Location()).UTC()
 						exDates = append(exDates, combined.Format("20060102T150405Z"))
 					}
 				}

@@ -742,6 +742,14 @@ function stepTicketProcess(transitionEntityId) {
     const buttons = document.querySelectorAll('#ticket-process-card [data-transition-id]');
     buttons.forEach(b => { b.disabled = true; });
 
+    // On error, only re-enable buttons whose conditions were met; buttons
+    // rendered disabled for unmet conditions must stay disabled.
+    const restoreButtons = () => {
+        buttons.forEach(b => {
+            if (b.getAttribute('data-condition-matched') !== 'false') { b.disabled = false; }
+        });
+    };
+
     apiFetch(`/agent/tickets/${ticketId}/process/step`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -753,12 +761,12 @@ function stepTicketProcess(transitionEntityId) {
             setTimeout(() => location.reload(), 400);
         } else {
             showNotification((data && data.error) || '{{ t("tickets.process.step_failed")|default:"Failed to advance process" }}', 'error');
-            buttons.forEach(b => { b.disabled = false; });
+            restoreButtons();
         }
     })
     .catch(err => {
         showNotification((err && err.message) || '{{ t("tickets.process.step_failed")|default:"Failed to advance process" }}', 'error');
-        buttons.forEach(b => { b.disabled = false; });
+        restoreButtons();
     });
 }
 

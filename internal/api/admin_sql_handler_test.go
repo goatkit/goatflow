@@ -38,6 +38,12 @@ func TestIsAllowedStatement(t *testing.T) {
 		{"SELECT 1; DROP TABLE users", false},
 		{"EXPLAIN ANALYZE DELETE FROM ticket", false},
 		{"explain  analyze select 1", false},
+		{"EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM tickets", false},
+		{"EXPLAIN (ANALYZE) DELETE FROM ticket", false},
+		{"explain ( analyze , buffers ) select 1", false},
+		{"EXPLAIN (ANALYZE, VERBOSE, COSTS) UPDATE tickets SET title='x'", false},
+		{"EXPLAIN (BUFFERS) SELECT * FROM tickets", true},
+		{"EXPLAIN (FORMAT JSON) SELECT * FROM tickets", true},
 		{"", false},
 		{"  ", false},
 	}

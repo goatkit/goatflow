@@ -407,3 +407,84 @@ func TestIsAPIPathAndRequestClassification(t *testing.T) {
 	c.Request.Header.Set("Accept", "application/json")
 	assert.True(t, IsAPIRequestForRateLimit(c))
 }
+
+func TestRateLimiter_EvictStaleBucketsUsesOwnWindow(t *testing.T) {
+	rl := NewRateLimiter()
+	now := time.Now()
+
+	// Hourly bucket (API-token path) idle 15 minutes: past the old fixed
+	// 10-minute cutoff, but well inside its own 1h window.
+	allowed, _, _ := rl.Take("token:hourly", 2, time.Hour)
+	require.True(t, allowed)
+	rl.mu.Lock()
+	rl.buckets["token:hourly"].lastRefill = now.Add(-15 * time.Minute)
+	rl.buckets["token:hourly"].tokens = 0 // spent budget must survive eviction
+	rl.mu.Unlock()
+
+	rl.evictStaleBuckets(now)
+	_, exists := rl.buckets["token:hourly"]
+	require.True(t, exists, "hourly bucket idle 15m must be retained")
+	allowed, _, _ = rl.Take("token:hourly", 2, time.Hour)
+	assert.False(t, allowed, "retained hourly bucket must not grant a fresh budget")
+
+	// A per-minute bucket idle 15 minutes is stale and must be evicted.
+	allowed, _, _ = rl.Take("session:minute", 5, time.Minute)
+	require.True(t, allowed)
+	rl.mu.Lock()
+	rl.buckets["session:minute"].lastRefill = now.Add(-15 * time.Minute)
+	rl.mu.Unlock()
+	rl.evictStaleBuckets(now)
+	_, exists = rl.buckets["session:minute"]
+	assert.False(t, exists, "minute bucket idle 15m must be evicted")
+
+	// Hourly bucket past its own window is evicted.
+	rl.mu.Lock()
+	rl.buckets["token:hourly"].lastRefill = now.Add(-61 * time.Minute)
+	rl.mu.Unlock()
+	rl.evictStaleBuckets(now)
+	_, exists = rl.buckets["token:hourly"]
+	assert.False(t, exists, "hourly bucket idle >1h must be evicted")
+}
+
+func TestIsAPIRequestForRateLimit_HTMXPageNavigationExempt(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+
+	c.Request = httptest.NewRequest(http.MethodGet, "/admin/tickets", nil)
+	c.Request.Header.Set("HX-Request", "true")
+	c.Request.Header.Set("Accept", "text/html")
+	assert.False(t, IsAPIRequestForRateLimit(c), "HTMX page navigation must not count against the API budget")
+
+	// HTMX requests to /api/ paths are still API requests.
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
+	c.Request.Header.Set("HX-Request", "true")
+	assert.True(t, IsAPIRequestForRateLimit(c))
+
+	// Non-HTMX JSON request to a page path still counts.
+	c.Request = httptest.NewRequest(http.MethodGet, "/admin/tickets", nil)
+	c.Request.Header.Set("Accept", "application/json")
+	assert.True(t, IsAPIRequestForRateLimit(c))
+}
+
+func TestAllowSessionAPIRequest_HTMXPageNavigationExempt(t *testing.T) {
+	ResetSessionAPIRateLimiter()
+	t.Cleanup(ResetSessionAPIRateLimiter)
+	t.Setenv("RATE_LIMIT_ENABLED", "true")
+	t.Setenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "1")
+
+	router := gin.New()
+	router.GET("/admin/tickets", func(c *gin.Context) {
+		c.Set("user_id", uint(9))
+		if !AllowSessionAPIRequest(c) {
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	for i := range 3 {
+		req := httptest.NewRequest(http.MethodGet, "/admin/tickets", nil)
+		req.Header.Set("HX-Request", "true")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusOK, w.Code, "HTMX navigation %d must be exempt", i+1)
+	}
+}

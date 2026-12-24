@@ -181,3 +181,85 @@ func TestBreakerConcurrentRaceAndGaugeAccounting(t *testing.T) {
 	assert.Equal(t, StateClosed, b.State())
 	assert.Equal(t, 0.0, testutil.ToFloat64(circuitBreakerOpen.WithLabelValues("test_race")))
 }
+
+func TestBreakerStaleHalfOpenProbeCannotRetripClosedBreaker(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+
+	b := New(Config{
+		Dependency:          "test_stale_probe",
+		Name:                "test_stale_probe:host",
+		Enabled:             boolPtr(true),
+		FailureThreshold:    1,
+		SuccessThreshold:    1,
+		Cooldown:            10 * time.Second,
+		HalfOpenMaxRequests: 2,
+		Now:                 clock,
+	})
+	t.Cleanup(b.Reset)
+
+	boom := errors.New("connection refused")
+	require.ErrorIs(t, b.Execute(func() error { return boom }), boom)
+	require.Equal(t, StateOpen, b.State())
+
+	advance(10 * time.Second)
+	probe1, err := b.Allow()
+	require.NoError(t, err)
+	probe2, err := b.Allow()
+	require.NoError(t, err)
+
+	// First probe closes the breaker; second probe was issued in the
+	// previous half-open generation and must be ignored on completion.
+	probe1(nil)
+	require.Equal(t, StateClosed, b.State())
+	probe2(boom)
+	assert.Equal(t, StateClosed, b.State(), "stale probe failure must not re-trip a closed breaker")
+	assert.True(t, b.CanAttempt())
+}
+
+func TestBreakerStaleHalfOpenProbeCannotCloseRetrippedBreaker(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+
+	b := New(Config{
+		Dependency:          "test_stale_probe_close",
+		Name:                "test_stale_probe_close:host",
+		Enabled:             boolPtr(true),
+		FailureThreshold:    1,
+		SuccessThreshold:    2,
+		Cooldown:            10 * time.Second,
+		HalfOpenMaxRequests: 2,
+		Now:                 clock,
+	})
+	t.Cleanup(b.Reset)
+
+	boom := errors.New("connection refused")
+	require.ErrorIs(t, b.Execute(func() error { return boom }), boom)
+
+	advance(10 * time.Second)
+	probe1, err := b.Allow()
+	require.NoError(t, err)
+	probe2, err := b.Allow()
+	require.NoError(t, err)
+
+	// First probe re-trips; a second half-open cycle starts afterwards.
+	probe1(boom)
+	require.Equal(t, StateOpen, b.State())
+	advance(10 * time.Second)
+	newProbe, err := b.Allow()
+	require.NoError(t, err)
+
+	// The stale success from the previous generation must not count
+	// toward the new generation's success threshold.
+	probe2(nil)
+	newProbe(nil)
+	assert.Equal(t, StateHalfOpen, b.State(), "stale probe success must not count toward the new half-open generation")
+
+	// Two genuine successes in the new generation close the breaker.
+	require.NoError(t, b.Execute(func() error { return nil }))
+	assert.Equal(t, StateClosed, b.State())
+}

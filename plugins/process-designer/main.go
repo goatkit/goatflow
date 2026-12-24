@@ -114,6 +114,14 @@ func gk_malloc(size uint32) uint32 {
 }
 
 //export gk_free
+// gk_free is intentionally a no-op. gk_malloc returns a pointer into a
+// TinyGo Go-heap slice (make([]byte, size)), so there is no explicit free
+// primitive to call: the GC reclaims the buffer when it becomes unreachable.
+// The host has no free API of its own either (its only guest imports are
+// host_call and log); it calls this export at most once per pointer it
+// allocated via gk_malloc, and the guest never calls gk_free itself, so
+// there is no double-free path. Keeping this as a no-op (rather than
+// tracking allocations) is therefore explicit and safe.
 func gk_free(ptr uint32) {}
 
 //export gk_register
@@ -239,25 +247,27 @@ func dbExec(query string, args ...any) (int64, error) {
 	var out struct {
 		Affected int64 `json:"affected"`
 	}
-	_ = json.Unmarshal(resp, &out)
+	if err := json.Unmarshal(resp, &out); err != nil {
+		return 0, fmt.Errorf("decode db_exec result: %w", err)
+	}
 	return out.Affected, nil
 }
 
+// hostNow returns the host's current time. The host's time_now call returns
+// {"now": "<RFC3339Nano>"} (see internal/platform/plugin/hostcall.go); any
+// other shape, a malformed timestamp, or a host-call failure falls back to
+// the guest clock.
 func hostNow() time.Time {
 	resp, err := callHost("time_now", map[string]any{})
 	if err == nil {
 		var out struct {
-			UnixNano int64  `json:"unix_nano"`
-			RFC3339  string `json:"rfc3339"`
+			Now string `json:"now"`
 		}
-		if json.Unmarshal(resp, &out) == nil {
-			if out.RFC3339 != "" {
-				if parsed, pErr := time.Parse(time.RFC3339, out.RFC3339); pErr == nil {
+		if json.Unmarshal(resp, &out) == nil && out.Now != "" {
+			for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+				if parsed, pErr := time.Parse(layout, out.Now); pErr == nil {
 					return parsed.UTC()
 				}
-			}
-			if out.UnixNano > 0 {
-				return time.Unix(0, out.UnixNano).UTC()
 			}
 		}
 	}
@@ -290,7 +300,10 @@ func validationErrJSON(msg string, fieldErrors map[string]string) string {
 func requireAdmin(args map[string]any) (int64, bool) {
 	uid := asInt64(args["_user_id"])
 	if uid <= 0 {
-		uid = 1
+		// No authenticated user identity: refuse rather than attributing
+		// the change to a fabricated uid (previously defaulted to 1).
+		// All callers translate ok==false into a 403.
+		return 0, false
 	}
 	isAdmin := asBool(args["_is_admin"])
 	if !isAdmin {

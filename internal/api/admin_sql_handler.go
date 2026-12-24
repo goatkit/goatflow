@@ -11,7 +11,9 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 )
 
-var explainAnalyzeRe = regexp.MustCompile(`(?i)\bEXPLAIN\s+ANALYZE\b`)
+// Blocks both `EXPLAIN ANALYZE ...` and PostgreSQL's parenthesized
+// `EXPLAIN (ANALYZE, BUFFERS) ...` form, which also executes the query.
+var explainAnalyzeRe = regexp.MustCompile(`(?i)\bEXPLAIN\s+(?:ANALYZE\b|\(\s*ANALYZE\b)`)
 
 // adminSQLRequest is the request body for the admin SQL endpoint.
 type adminSQLRequest struct {

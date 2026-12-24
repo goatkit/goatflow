@@ -100,6 +100,13 @@ email:
         password: ""
         auth_type: none # none, plain, login, cram-md5
         tls: false
+        # Verify the SMTP server's TLS certificate. Default false (changed
+        # from true in 0.12.0 / commit 4fa7da1f): deployments upgrading
+        # from an older release that relied on the previous insecure
+        # default will fail TLS verification against self-signed or
+        # internal-CA relays until they set skip_verify: true explicitly
+        # (or install a trusted CA). Only set true for internal,
+        # self-signed relays you control.
         skip_verify: false
     templates:
         path: /app/templates/email

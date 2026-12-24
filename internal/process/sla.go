@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -35,15 +36,22 @@ func resolveStepSLAConfig(def *ProcessDefinition, activityID string) *StepSLACon
 }
 
 func (s *Service) resolveTicketCalendar(ctx context.Context, ticket *models.Ticket, override string) string {
+	if s == nil || s.repo == nil {
+		return strings.TrimSpace(override)
+	}
+	return s.resolveTicketCalendarWith(ctx, s.repo.db, ticket, override)
+}
+
+func (s *Service) resolveTicketCalendarWith(ctx context.Context, q processQuerier, ticket *models.Ticket, override string) string {
 	if trimmed := strings.TrimSpace(override); trimmed != "" {
 		return trimmed
 	}
-	if s == nil || s.repo == nil || s.repo.db == nil || ticket == nil {
+	if s == nil || s.repo == nil || q == nil || ticket == nil {
 		return ""
 	}
 	var calName string
 	if ticket.SLAID != nil && *ticket.SLAID > 0 {
-		err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 			SELECT COALESCE(calendar_name, '') FROM sla WHERE id = ?
 		`), *ticket.SLAID).Scan(&calName)
 		if err == nil && strings.TrimSpace(calName) != "" {
@@ -51,7 +59,7 @@ func (s *Service) resolveTicketCalendar(ctx context.Context, ticket *models.Tick
 		}
 	}
 	if ticket.QueueID > 0 {
-		err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 			SELECT COALESCE(calendar_name, '') FROM queue WHERE id = ?
 		`), ticket.QueueID).Scan(&calName)
 		if err == nil && strings.TrimSpace(calName) != "" {
@@ -73,17 +81,53 @@ func (s *Service) applyStepSLA(
 	if s == nil || s.repo == nil || s.repo.db == nil || ticket == nil {
 		return nil
 	}
+	if err := s.applyStepSLAFields(ctx, s.repo.db, ticket, def, activityID, isTerminal, enteredAt, userID); err != nil {
+		return err
+	}
+	return s.rebuildStepEscalationIndex(ctx, ticket, userID)
+}
+
+func (s *Service) rebuildStepEscalationIndex(ctx context.Context, ticket *models.Ticket, userID int) error {
+	if s == nil || s.repo == nil || s.repo.db == nil || ticket == nil {
+		return nil
+	}
+	if err := escalation.NewService(s.repo.db).TicketEscalationIndexBuild(ctx, ticket.ID, userID); err != nil {
+		return fmt.Errorf("rebuild ticket escalation index: %w", err)
+	}
+	return nil
+}
+
+// applyStepSLAFields writes the step-SLA dynamic fields and history through
+// querier q (a *sql.Tx when called from StartProcess/StepProcess) without
+// rebuilding the escalation index; callers commit first, then rebuild.
+func (s *Service) applyStepSLAFields(
+	ctx context.Context,
+	q processQuerier,
+	ticket *models.Ticket,
+	def *ProcessDefinition,
+	activityID string,
+	isTerminal bool,
+	enteredAt time.Time,
+	userID int,
+) error {
+	if s == nil || s.repo == nil || q == nil || ticket == nil {
+		return nil
+	}
 	if enteredAt.IsZero() {
 		enteredAt = time.Now().UTC()
 	}
-
-	prev, err := s.repo.GetTicketStepSLAFields(ctx, ticket.ID)
+	// History writes go through the transaction when q is a *sql.Tx.
+	var exec any
+	if tx, ok := q.(*sql.Tx); ok {
+		exec = tx
+	}
+	prev, err := s.repo.getTicketStepSLAFieldsWith(ctx, q, ticket.ID)
 	if err != nil {
 		return err
 	}
 	if prev.DeadlineUnix > 0 && prev.DeadlineUnix <= enteredAt.Unix() {
 		stopMsg := fmt.Sprintf("Process %q: step deadline stopped for ticket #%s", def.Process.Name, ticket.TicketNumber)
-		if histErr := s.recordHistory(ctx, ticket, userID, enteredAt, HistoryTypeStepSLAStop, stopMsg); histErr != nil {
+		if histErr := s.recordHistoryWith(ctx, exec, ticket, userID, enteredAt, HistoryTypeStepSLAStop, stopMsg); histErr != nil {
 			return fmt.Errorf("record step sla stop history: %w", histErr)
 		}
 	}
@@ -95,14 +139,14 @@ func (s *Service) applyStepSLA(
 			prevSLA = *ticket.SLAID
 		}
 		if prevSLA != cfg.SLAID {
-			if _, updErr := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+			if _, updErr := q.ExecContext(ctx, database.ConvertPlaceholders(`
 				UPDATE ticket SET sla_id = ?, change_time = ?, change_by = ? WHERE id = ?
 			`), cfg.SLAID, enteredAt, userID, ticket.ID); updErr != nil {
 				return fmt.Errorf("update ticket sla for step %s: %w", activityID, updErr)
 			}
 			slaVal := cfg.SLAID
 			ticket.SLAID = &slaVal
-			if histErr := s.recordHistory(ctx, ticket, userID, enteredAt, "SLAUpdate",
+			if histErr := s.recordHistoryWith(ctx, exec, ticket, userID, enteredAt, "SLAUpdate",
 				fmt.Sprintf("%%%%%d%%%%%d", cfg.SLAID, prevSLA)); histErr != nil {
 				return fmt.Errorf("record step sla ticket sla history: %w", histErr)
 			}
@@ -111,7 +155,7 @@ func (s *Service) applyStepSLA(
 
 	escSvc := escalation.NewService(s.repo.db)
 	if !isTerminal && cfg != nil && cfg.DeadlineMinutes > 0 {
-		calName := s.resolveTicketCalendar(ctx, ticket, cfg.Calendar)
+		calName := s.resolveTicketCalendarWith(ctx, q, ticket, cfg.Calendar)
 		deadlineAt, dErr := escSvc.AddWorkingMinutes(ctx, calName, enteredAt, cfg.DeadlineMinutes)
 		if dErr != nil {
 			return fmt.Errorf("compute step deadline for %s: %w", activityID, dErr)
@@ -128,17 +172,13 @@ func (s *Service) applyStepSLA(
 			}
 			notifyUnix = notifyAt.Unix()
 		}
-		if err := s.repo.SetTicketStepSLAFields(ctx, ticket.ID, enteredAt.Unix(), deadlineAt.Unix(), notifyUnix, calName, userID); err != nil {
+		if err := s.repo.setTicketStepSLAFieldsWith(ctx, q, ticket.ID, enteredAt.Unix(), deadlineAt.Unix(), notifyUnix, calName, userID); err != nil {
 			return err
 		}
 	} else {
-		if err := s.repo.SetTicketStepSLAFields(ctx, ticket.ID, enteredAt.Unix(), 0, 0, "", userID); err != nil {
+		if err := s.repo.setTicketStepSLAFieldsWith(ctx, q, ticket.ID, enteredAt.Unix(), 0, 0, "", userID); err != nil {
 			return err
 		}
-	}
-
-	if err := escSvc.TicketEscalationIndexBuild(ctx, ticket.ID, userID); err != nil {
-		return fmt.Errorf("rebuild ticket escalation index: %w", err)
 	}
 	return nil
 }
@@ -149,17 +189,17 @@ func (s *Service) buildStepSLAStatus(
 	ticketID int,
 	activityID string,
 	isComplete bool,
-) *StepSLAStatus {
+) (*StepSLAStatus, error) {
 	if s == nil || s.repo == nil || def == nil || ticketID <= 0 {
-		return nil
+		return nil, nil
 	}
 	cfg := resolveStepSLAConfig(def, activityID)
 	fields, err := s.repo.GetTicketStepSLAFields(ctx, ticketID)
 	if err != nil {
-		fields = TicketStepSLAFields{}
+		return nil, fmt.Errorf("load step SLA fields for ticket %d: %w", ticketID, err)
 	}
 	if cfg == nil && fields.DeadlineUnix <= 0 {
-		return nil
+		return nil, nil
 	}
 
 	st := &StepSLAStatus{
@@ -194,7 +234,7 @@ func (s *Service) buildStepSLAStatus(
 			}
 		}
 	}
-	return st
+	return st, nil
 }
 
 // GetProcessStepSLAs returns ordered activity step SLA configurations for a process.
@@ -249,6 +289,15 @@ func (s *Service) SetProcessStepSLAs(
 		return nil, err
 	}
 
+	// Validate and marshal every entry before writing anything, so a bad
+	// entry cannot leave a partial set of preferences behind. Sorted by
+	// activity ID for deterministic write order.
+	type pendingSLAWrite struct {
+		prefKey string
+		rawYAML string
+		remove  bool
+	}
+	pending := make([]pendingSLAWrite, 0, len(steps))
 	for aid, cfg := range steps {
 		trimmedID := strings.TrimSpace(aid)
 		if _, ok := def.Activities[trimmedID]; !ok {
@@ -266,16 +315,32 @@ func (s *Service) SetProcessStepSLAs(
 		cfg.Calendar = strings.TrimSpace(cfg.Calendar)
 		prefKey := PrefStepSLAPrefix + trimmedID
 		if cfg.DeadlineMinutes == 0 && cfg.SLAID == 0 && cfg.Calendar == "" && cfg.NotifyPercent == 0 {
-			if err := s.repo.DeleteProcessPreference(ctx, def.Process.EntityID, prefKey); err != nil {
-				return nil, err
-			}
+			pending = append(pending, pendingSLAWrite{prefKey: prefKey, remove: true})
 			continue
 		}
 		rawYAML, mErr := MarshalConfigYAML(cfg)
 		if mErr != nil {
 			return nil, mErr
 		}
-		if err := s.repo.SetProcessPreference(ctx, def.Process.EntityID, prefKey, string(rawYAML)); err != nil {
+		pending = append(pending, pendingSLAWrite{prefKey: prefKey, rawYAML: string(rawYAML)})
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].prefKey < pending[j].prefKey })
+	if len(pending) > 0 {
+		tx, err := s.repo.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		for _, w := range pending {
+			if w.remove {
+				if err := deleteProcessPreferenceWith(ctx, tx, def.Process.EntityID, w.prefKey); err != nil {
+					return nil, err
+				}
+			} else if err := setProcessPreferenceWith(ctx, tx, def.Process.EntityID, w.prefKey, w.rawYAML); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
 			return nil, err
 		}
 	}

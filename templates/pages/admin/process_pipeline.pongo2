@@ -78,28 +78,28 @@
             </div>
             <div class="p-4 space-y-3 flex-1">
                 {% if stage.Tickets and stage.Tickets|length > 0 %}
-                    {% for t in stage.Tickets %}
-                    <a href="/ticket/{{ t.TicketID }}"
-                       data-testid="pipeline-ticket-{{ t.TicketID }}"
+                    {% for tk in stage.Tickets %}
+                    <a href="/ticket/{{ tk.TicketID }}"
+                       data-testid="pipeline-ticket-{{ tk.TicketID }}"
                        class="block p-3 rounded-lg transition-colors border"
                        style="background: var(--gk-bg-subtle); border-color: var(--gk-border-subtle);">
                         <div class="flex items-center justify-between gap-2 mb-1">
-                            <span class="text-xs font-mono font-semibold" style="color: var(--gk-primary);">#{{ t.TicketNumber }}</span>
-                            <span class="text-xs px-1.5 py-0.5 rounded gk-badge-neutral">{{ t.PriorityName }}</span>
+                            <span class="text-xs font-mono font-semibold" style="color: var(--gk-primary);">#{{ tk.TicketNumber }}</span>
+                            <span class="text-xs px-1.5 py-0.5 rounded gk-badge-neutral">{{ tk.PriorityName }}</span>
                         </div>
-                        <div class="text-sm font-medium line-clamp-2 mb-2" style="color: var(--gk-text-primary);">{{ t.Title }}</div>
+                        <div class="text-sm font-medium line-clamp-2 mb-2" style="color: var(--gk-text-primary);">{{ tk.Title }}</div>
                         <div class="flex items-center justify-between text-xs" style="color: var(--gk-text-muted);">
-                            <span>{{ t.StateName }}</span>
-                            {% if t.OwnerLogin %}
-                            <span>{{ t.OwnerLogin }}</span>
+                            <span>{{ tk.StateName }}</span>
+                            {% if tk.OwnerLogin %}
+                            <span>{{ tk.OwnerLogin }}</span>
                             {% endif %}
                         </div>
-                        {% if t.StepDeadlineText %}
+                        {% if tk.StepDeadlineText %}
                         <div class="mt-2 flex items-center justify-between text-xs">
-                            <span style="color: var(--gk-text-muted);">{{ t.StepDeadlineText }}</span>
-                            {% if t.StepSLABreached %}
+                            <span style="color: var(--gk-text-muted);">{{ tk.StepDeadlineText }}</span>
+                            {% if tk.StepSLABreached %}
                             <span class="gk-badge-danger px-1.5 py-0.5 rounded">{{ t("tickets.process.step_sla_breached")|default:"Breached" }}</span>
-                            {% elif t.StepSLAWarning %}
+                            {% elif tk.StepSLAWarning %}
                             <span class="gk-badge-warning px-1.5 py-0.5 rounded">{{ t("tickets.process.step_sla_warning")|default:"Warning" }}</span>
                             {% endif %}
                         </div>

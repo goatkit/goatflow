@@ -23,6 +23,7 @@ func actionShortModule(module string) string {
 
 func (s *Service) executeTransitionActions(
 	ctx context.Context,
+	q processQuerier,
 	ticket *models.Ticket,
 	def *ProcessDefinition,
 	actionIDs []string,
@@ -32,10 +33,6 @@ func (s *Service) executeTransitionActions(
 		return nil, nil
 	}
 
-	snap, err := s.loadTicketSnapshot(ctx, ticket)
-	if err != nil {
-		return nil, err
-	}
 	cfRepo := customfields.NewRepositoryWithDB(s.repo.db)
 	executed := make([]string, 0, len(actionIDs))
 	now := time.Now().UTC()
@@ -50,14 +47,23 @@ func (s *Service) executeTransitionActions(
 			continue
 		}
 
-		summary, execErr := s.executeSingleTransitionAction(ctx, ticket, snap, cfRepo, ta, userID, now)
+		// Re-load the snapshot for every action: earlier actions mutate the
+		// ticket (state, queue, owner, dynamic/custom fields), and tokens
+		// such as <OTRS_TICKET_State> must resolve against the updated state,
+		// not the pre-action snapshot. Reading through q (the step
+		// transaction) sees the tx's own uncommitted writes.
+		snap, err := s.loadTicketSnapshot(ctx, q, ticket)
+		if err != nil {
+			return executed, err
+		}
+		summary, execErr := s.executeSingleTransitionAction(ctx, q, ticket, snap, cfRepo, ta, userID, now)
 		if execErr != nil {
 			return executed, fmt.Errorf("transition action %s (%s): %w", ta.EntityID, ta.Config.Module, execErr)
 		}
 		if summary != "" {
 			executed = append(executed, summary)
 			histMsg := fmt.Sprintf("Process %q: action %q (%s)", def.Process.Name, ta.Name, summary)
-			if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeTransitionAction, histMsg); err != nil {
+			if err := s.recordHistoryWith(ctx, q, ticket, userID, now, HistoryTypeTransitionAction, histMsg); err != nil {
 				return executed, fmt.Errorf("record transition action history: %w", err)
 			}
 		}
@@ -68,6 +74,7 @@ func (s *Service) executeTransitionActions(
 
 func (s *Service) executeSingleTransitionAction(
 	ctx context.Context,
+	q processQuerier,
 	ticket *models.Ticket,
 	snap *ticketSnapshot,
 	cfRepo *customfields.Repository,
@@ -96,13 +103,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM ticket_state WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM ticket_state WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown ticket state %q", val)
 		}
-		if err := s.ticketRepo.UpdateStatus(uint(ticket.ID), uint(id), uint(userID)); err != nil {
+		if err := s.ticketRepo.UpdateStatusWith(ctx, q, uint(ticket.ID), uint(id), uint(userID)); err != nil {
 			return "", err
 		}
 		ticket.TicketStateID = id
@@ -113,13 +120,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM queue WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM queue WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown queue %q", val)
 		}
-		if err := s.ticketRepo.UpdateQueue(uint(ticket.ID), uint(id), uint(userID)); err != nil {
+		if err := s.ticketRepo.UpdateQueueWith(ctx, q, uint(ticket.ID), uint(id), uint(userID)); err != nil {
 			return "", err
 		}
 		ticket.QueueID = id
@@ -130,13 +137,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM users WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM users WHERE valid_id = 1 AND LOWER(login) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown owner user %q", val)
 		}
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET user_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), id, now, userID, ticket.ID); err != nil {
 			return "", err
@@ -149,13 +156,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM users WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM users WHERE valid_id = 1 AND LOWER(login) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown responsible user %q", val)
 		}
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET responsible_user_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), id, now, userID, ticket.ID); err != nil {
 			return "", err
@@ -168,13 +175,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM ticket_priority WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM ticket_priority WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown priority %q", val)
 		}
-		if err := s.ticketRepo.UpdatePriority(uint(ticket.ID), uint(id), uint(userID)); err != nil {
+		if err := s.ticketRepo.UpdatePriorityWith(ctx, q, uint(ticket.ID), uint(id), uint(userID)); err != nil {
 			return "", err
 		}
 		ticket.TicketPriorityID = id
@@ -185,13 +192,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM ticket_type WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM ticket_type WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown type %q", val)
 		}
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET type_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), id, now, userID, ticket.ID); err != nil {
 			return "", err
@@ -204,7 +211,7 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET title = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), val, now, userID, ticket.ID); err != nil {
 			return "", err
@@ -217,13 +224,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM service WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM service WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown service %q", val)
 		}
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET service_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), id, now, userID, ticket.ID); err != nil {
 			return "", err
@@ -236,13 +243,13 @@ func (s *Service) executeSingleTransitionAction(
 		if !ok {
 			return "", nil
 		}
-		id, resolved := s.resolveLookupID(ctx,
+		id, resolved := s.resolveLookupID(ctx, q, 
 			`SELECT id FROM sla WHERE valid_id = 1 AND id = ?`,
 			`SELECT id FROM sla WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, val)
 		if !resolved {
 			return "", fmt.Errorf("unknown sla %q", val)
 		}
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET sla_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), id, now, userID, ticket.ID); err != nil {
 			return "", err
@@ -285,7 +292,7 @@ func (s *Service) executeSingleTransitionAction(
 				return "", err
 			}
 			if prep.RawText != prep.OldText {
-				if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
+				if err := s.recordHistoryWith(ctx, q, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
 					formatDynamicFieldHistoryName(df.Name, prep.RawText, prep.OldText)); err != nil {
 					return "", err
 				}
@@ -376,7 +383,7 @@ func (s *Service) executeSingleTransitionAction(
 				senderID = constants.ArticleSenderCustomer
 			}
 		}
-		aid, err := s.insertDialogArticle(ctx, ticket.ID, &pendingArticleInsert{
+		aid, err := s.insertDialogArticle(ctx, q, ticket.ID, &pendingArticleInsert{
 			Subject:     subject,
 			Body:        body,
 			SenderID:    senderID,
@@ -389,6 +396,6 @@ func (s *Service) executeSingleTransitionAction(
 		return fmt.Sprintf("Article #%d", aid), nil
 
 	default:
-		return "", nil
+		return "", fmt.Errorf("unknown transition action module %q", ta.Config.Module)
 	}
 }

@@ -319,7 +319,7 @@ plugin-build-wasm:
 			wasm_name=$$(echo $$name | sed 's/-wasm$$//'); \
 			echo "  Building $$name -> $${wasm_name}.wasm..."; \
 			$(CONTAINER_CMD) run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e TMPDIR=/tmp -v "$$PWD/tmp:/tmp" -v "$$PWD/$$dir:/src" -w /src tinygo/tinygo:0.32.0 \
-				tinygo build -o $${wasm_name}.wasm -target wasi -scheduler=none main.go; \
+				env GO111MODULE=off tinygo build -o $${wasm_name}.wasm -target wasi -scheduler=none .; \
 		fi; \
 	done
 	@printf "✅ WASM plugins built\n"

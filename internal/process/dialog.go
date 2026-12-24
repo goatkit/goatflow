@@ -156,7 +156,16 @@ func isCustomerDisallowedField(key string) bool {
 }
 
 // GetActivityDialog builds a renderable dialog specification with options and current ticket values.
+// It enforces dialog RequiredLock/Permission only where identity is known
+// (see GetActivityDialogForUser); use the ForUser variant for callers that
+// know the acting user.
 func (s *Service) GetActivityDialog(ctx context.Context, ticketID int, dialogEntityID string, iface string) (*DialogSpec, error) {
+	return s.GetActivityDialogForUser(ctx, ticketID, dialogEntityID, iface, 0)
+}
+
+// GetActivityDialogForUser is GetActivityDialog with the acting user ID,
+// used to enforce RequiredLock (ticket locked by this user) and Permission.
+func (s *Service) GetActivityDialogForUser(ctx context.Context, ticketID int, dialogEntityID string, iface string, userID int) (*DialogSpec, error) {
 	if s == nil || s.repo == nil || s.ticketRepo == nil {
 		return nil, errors.New("process service is not initialized")
 	}
@@ -168,7 +177,7 @@ func (s *Service) GetActivityDialog(ctx context.Context, ticketID int, dialogEnt
 	}
 	iface = normalizeInterface(iface)
 
-	ticket, def, actID, dlg, err := s.loadEnrolledDialog(ctx, ticketID, dialogEntityID, iface)
+	ticket, def, actID, dlg, err := s.loadEnrolledDialogForUser(ctx, ticketID, dialogEntityID, iface, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +248,7 @@ func (s *Service) SubmitActivityDialog(ctx context.Context, req DialogSubmitRequ
 		userID = 1
 	}
 
-	ticket, def, actID, dlg, err := s.loadEnrolledDialog(ctx, req.TicketID, req.DialogEntityID, iface)
+	ticket, def, actID, dlg, err := s.loadEnrolledDialogForUser(ctx, req.TicketID, req.DialogEntityID, iface, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +373,16 @@ func (s *Service) loadEnrolledDialog(
 	dialogEntityID string,
 	iface string,
 ) (*models.Ticket, *ProcessDefinition, string, *ActivityDialog, error) {
+	return s.loadEnrolledDialogForUser(ctx, ticketID, dialogEntityID, iface, 0)
+}
+
+func (s *Service) loadEnrolledDialogForUser(
+	ctx context.Context,
+	ticketID int,
+	dialogEntityID string,
+	iface string,
+	userID int,
+) (*models.Ticket, *ProcessDefinition, string, *ActivityDialog, error) {
 	ticket, err := s.ticketRepo.GetByID(uint(ticketID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -416,7 +435,87 @@ func (s *Service) loadEnrolledDialog(
 	if !dialogAllowedForInterface(dlg, iface) {
 		return nil, nil, "", nil, fmt.Errorf("%w: %s does not allow %s", ErrDialogForbidden, dialogEntityID, iface)
 	}
+	if err := s.enforceDialogAccess(ctx, ticket, dlg, iface, userID); err != nil {
+		return nil, nil, "", nil, err
+	}
 	return ticket, def, actID, dlg, nil
+}
+
+// enforceDialogAccess checks the dialog's RequiredLock and Permission
+// settings against the ticket and acting user.
+//
+//   - RequiredLock != 0 requires the ticket to be locked; when the acting
+//     user is known, the lock holder (ticket.user_id, set by LockTicket)
+//     must be that user. With an unknown actor only lock presence is checked.
+//   - Permission: empty means unrestricted. "admin" requires membership of
+//     the admin group, "agent"/"customer" require the matching interface
+//     with a known user, and any other value is a permission_key the user
+//     must hold in some group (group_user). Unknown actors fail closed.
+func (s *Service) enforceDialogAccess(ctx context.Context, ticket *models.Ticket, dlg *ActivityDialog, iface string, userID int) error {
+	if ticket == nil || dlg == nil {
+		return ErrDialogNotFound
+	}
+	if int(dlg.Config.RequiredLock) != 0 {
+		if ticket.TicketLockID == models.TicketUnlocked {
+			return fmt.Errorf("%w: dialog %s requires a locked ticket", ErrDialogForbidden, dlg.EntityID)
+		}
+		if userID > 0 && (ticket.UserID == nil || *ticket.UserID != userID) {
+			return fmt.Errorf("%w: dialog %s requires the ticket to be locked by user %d", ErrDialogForbidden, dlg.EntityID, userID)
+		}
+	}
+	perm := strings.TrimSpace(dlg.Config.Permission)
+	if perm == "" {
+		return nil
+	}
+	switch strings.ToLower(perm) {
+	case "admin":
+		if userID <= 0 || !s.userInGroup(ctx, userID, "admin") {
+			return fmt.Errorf("%w: dialog %s requires admin permission", ErrDialogForbidden, dlg.EntityID)
+		}
+		return nil
+	case "agent":
+		if iface != InterfaceAgent || userID <= 0 || !s.userExists(ctx, userID) {
+			return fmt.Errorf("%w: dialog %s requires agent permission", ErrDialogForbidden, dlg.EntityID)
+		}
+		return nil
+	case "customer":
+		if iface != InterfaceCustomer {
+			return fmt.Errorf("%w: dialog %s requires customer permission", ErrDialogForbidden, dlg.EntityID)
+		}
+		return nil
+	default:
+		if userID <= 0 || !s.userHasPermissionKey(ctx, userID, perm) {
+			return fmt.Errorf("%w: dialog %s requires permission %q", ErrDialogForbidden, dlg.EntityID, perm)
+		}
+		return nil
+	}
+}
+
+func (s *Service) userExists(ctx context.Context, userID int) bool {
+	var count int
+	err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		SELECT COUNT(*) FROM users WHERE id = ? AND valid_id = 1
+	`), userID).Scan(&count)
+	return err == nil && count > 0
+}
+
+func (s *Service) userInGroup(ctx context.Context, userID int, groupName string) bool {
+	var count int
+	err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		SELECT COUNT(*) FROM group_user gu
+		JOIN groups g ON g.id = gu.group_id
+		WHERE gu.user_id = ? AND LOWER(g.name) = LOWER(?)
+	`), userID, groupName).Scan(&count)
+	return err == nil && count > 0
+}
+
+func (s *Service) userHasPermissionKey(ctx context.Context, userID int, permissionKey string) bool {
+	var count int
+	err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		SELECT COUNT(*) FROM group_user
+		WHERE user_id = ? AND LOWER(permission_key) = LOWER(?)
+	`), userID, permissionKey).Scan(&count)
+	return err == nil && count > 0
 }
 
 func orderedDialogFields(dlg *ActivityDialog) []parsedDialogField {
@@ -846,7 +945,7 @@ func (s *Service) validateAndPrepareField(
 		updates.Title = &valStr
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "Title")
 	case "Queue":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM queue WHERE valid_id = 1 AND id = ?`, `SELECT id FROM queue WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM queue WHERE valid_id = 1 AND id = ?`, `SELECT id FROM queue WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid queue %q", valStr)
 			return
@@ -854,7 +953,7 @@ func (s *Service) validateAndPrepareField(
 		updates.QueueID = &id
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "Queue")
 	case "State":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM ticket_state WHERE valid_id = 1 AND id = ?`, `SELECT id FROM ticket_state WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM ticket_state WHERE valid_id = 1 AND id = ?`, `SELECT id FROM ticket_state WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid state %q", valStr)
 			return
@@ -862,7 +961,7 @@ func (s *Service) validateAndPrepareField(
 		updates.StateID = &id
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "State")
 	case "Priority":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM ticket_priority WHERE valid_id = 1 AND id = ?`, `SELECT id FROM ticket_priority WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM ticket_priority WHERE valid_id = 1 AND id = ?`, `SELECT id FROM ticket_priority WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid priority %q", valStr)
 			return
@@ -870,7 +969,7 @@ func (s *Service) validateAndPrepareField(
 		updates.PriorityID = &id
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "Priority")
 	case "Type":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM ticket_type WHERE valid_id = 1 AND id = ?`, `SELECT id FROM ticket_type WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM ticket_type WHERE valid_id = 1 AND id = ?`, `SELECT id FROM ticket_type WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid type %q", valStr)
 			return
@@ -878,7 +977,7 @@ func (s *Service) validateAndPrepareField(
 		updates.TypeID = &id
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "Type")
 	case "Service":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM service WHERE valid_id = 1 AND id = ?`, `SELECT id FROM service WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM service WHERE valid_id = 1 AND id = ?`, `SELECT id FROM service WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid service %q", valStr)
 			return
@@ -886,7 +985,7 @@ func (s *Service) validateAndPrepareField(
 		updates.ServiceID = &id
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "Service")
 	case "SLA":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM sla WHERE valid_id = 1 AND id = ?`, `SELECT id FROM sla WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM sla WHERE valid_id = 1 AND id = ?`, `SELECT id FROM sla WHERE valid_id = 1 AND LOWER(name) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid SLA %q", valStr)
 			return
@@ -894,7 +993,7 @@ func (s *Service) validateAndPrepareField(
 		updates.SLAID = &id
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "SLA")
 	case "Owner":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM users WHERE valid_id = 1 AND id = ?`, `SELECT id FROM users WHERE valid_id = 1 AND LOWER(login) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM users WHERE valid_id = 1 AND id = ?`, `SELECT id FROM users WHERE valid_id = 1 AND LOWER(login) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid owner %q", valStr)
 			return
@@ -902,7 +1001,7 @@ func (s *Service) validateAndPrepareField(
 		updates.OwnerID = &id
 		updates.UpdatedKeys = append(updates.UpdatedKeys, "Owner")
 	case "Responsible":
-		id, ok := s.resolveLookupID(ctx, `SELECT id FROM users WHERE valid_id = 1 AND id = ?`, `SELECT id FROM users WHERE valid_id = 1 AND LOWER(login) = LOWER(?)`, valStr)
+		id, ok := s.resolveLookupID(ctx, s.repo.db, `SELECT id FROM users WHERE valid_id = 1 AND id = ?`, `SELECT id FROM users WHERE valid_id = 1 AND LOWER(login) = LOWER(?)`, valStr)
 		if !ok {
 			fieldErrors[entry.Key] = fmt.Sprintf("invalid responsible user %q", valStr)
 			return
@@ -990,7 +1089,7 @@ func (s *Service) applyPreparedDialogUpdates(
 
 	articleID := 0
 	if u.Article != nil {
-		aid, err := s.insertDialogArticle(ctx, ticket.ID, u.Article, userID, now)
+		aid, err := s.insertDialogArticle(ctx, s.repo.db, ticket.ID, u.Article, userID, now)
 		if err != nil {
 			return 0, err
 		}
@@ -1012,26 +1111,40 @@ func (s *Service) applyPreparedDialogUpdates(
 	return articleID, nil
 }
 
+// insertDialogArticle inserts an article + its mime content through q. When
+// q is the step transaction it joins it: the article's FK on ticket_id
+// would otherwise block on the parent row lock held by the transaction.
 func (s *Service) insertDialogArticle(
 	ctx context.Context,
+	q processQuerier,
 	ticketID int,
 	art *pendingArticleInsert,
 	userID int,
 	now time.Time,
 ) (int, error) {
-	aid64, err := database.GetAdapter().InsertWithReturning(s.repo.db, database.ConvertPlaceholders(`
+	articleQuery := database.ConvertPlaceholders(`
 		INSERT INTO article (
 			ticket_id, article_sender_type_id, communication_channel_id,
 			is_visible_for_customer, search_index_needs_rebuild,
 			create_time, create_by, change_time, change_by
 		) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
 		RETURNING id
-	`), ticketID, art.SenderID, art.ChannelID, art.CustomerVis, now, userID, now, userID)
+	`)
+	var aid64 int64
+	var err error
+	if tx, ok := q.(*sql.Tx); ok {
+		aid64, err = database.GetAdapter().InsertWithReturningTx(tx, articleQuery, ticketID, art.SenderID, art.ChannelID, art.CustomerVis, now, userID, now, userID)
+	} else {
+		aid64, err = database.GetAdapter().InsertWithReturning(s.repo.db, articleQuery, ticketID, art.SenderID, art.ChannelID, art.CustomerVis, now, userID, now, userID)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("insert dialog article: %w", err)
 	}
 
-	_, err = s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+	if q == nil {
+		q = s.repo.db
+	}
+	_, err = q.ExecContext(ctx, database.ConvertPlaceholders(`
 		INSERT INTO article_data_mime (
 			article_id, a_from, a_subject, a_body, a_content_type,
 			incoming_time, create_time, create_by, change_time, change_by
@@ -1105,28 +1218,42 @@ func (s *Service) loadOTRSDynamicFieldAndValue(ctx context.Context, name string,
 }
 
 func (s *Service) writeOTRSDynamicFieldValue(ctx context.Context, ticketID int, df preparedDynamicFieldWrite) error {
-	if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+	// DELETE+INSERT must be atomic: a failed insert must not leave the
+	// field with no value at all.
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin dynamic field %s write: %w", df.Field.Name, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 		DELETE FROM dynamic_field_value WHERE field_id = ? AND object_id = ?
 	`), df.Field.ID, ticketID); err != nil {
 		return fmt.Errorf("clear dynamic field %s value: %w", df.Field.Name, err)
 	}
 
-	if df.DateVal != nil {
-		_, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+	var insertErr error
+	switch {
+	case df.DateVal != nil:
+		_, insertErr = tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO dynamic_field_value (field_id, object_id, value_date) VALUES (?, ?, ?)
 		`), df.Field.ID, ticketID, *df.DateVal)
-		return err
-	}
-	if df.BoolInt != nil {
-		_, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+	case df.BoolInt != nil:
+		_, insertErr = tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO dynamic_field_value (field_id, object_id, value_int) VALUES (?, ?, ?)
 		`), df.Field.ID, ticketID, *df.BoolInt)
-		return err
+	default:
+		_, insertErr = tx.ExecContext(ctx, database.ConvertPlaceholders(`
+			INSERT INTO dynamic_field_value (field_id, object_id, value_text) VALUES (?, ?, ?)
+		`), df.Field.ID, ticketID, df.RawText)
 	}
-	_, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
-		INSERT INTO dynamic_field_value (field_id, object_id, value_text) VALUES (?, ?, ?)
-	`), df.Field.ID, ticketID, df.RawText)
-	return err
+	if insertErr != nil {
+		return fmt.Errorf("insert dynamic field %s value: %w", df.Field.Name, insertErr)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit dynamic field %s value: %w", df.Field.Name, err)
+	}
+	return nil
 }
 
 func validateAndBuildOTRSDynamicField(df *otrsDynamicFieldDef, val any, oldText string) (preparedDynamicFieldWrite, error) {
@@ -1413,18 +1540,21 @@ func (s *Service) queryUserOptions(ctx context.Context) ([]DialogFieldOption, er
 	return opts, rows.Err()
 }
 
-func (s *Service) resolveLookupID(ctx context.Context, idQuery, nameQuery, raw string) (int, bool) {
+func (s *Service) resolveLookupID(ctx context.Context, q processQuerier, idQuery, nameQuery, raw string) (int, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return 0, false
 	}
+	if q == nil {
+		q = s.repo.db
+	}
 	var id int
 	if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-		if err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(idQuery), n).Scan(&id); err == nil && id > 0 {
+		if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(idQuery), n).Scan(&id); err == nil && id > 0 {
 			return id, true
 		}
 	}
-	if err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(nameQuery), raw).Scan(&id); err == nil && id > 0 {
+	if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(nameQuery), raw).Scan(&id); err == nil && id > 0 {
 		return id, true
 	}
 	return 0, false

@@ -29,9 +29,15 @@ type ticketSnapshot struct {
 	Fields     map[string][]string
 }
 
-func (s *Service) loadTicketSnapshot(ctx context.Context, ticket *models.Ticket) (*ticketSnapshot, error) {
+// loadTicketSnapshot reads through q so callers inside a transaction see
+// their own uncommitted writes (e.g. a state change from an earlier
+// transition action) instead of a stale snapshot from another connection.
+func (s *Service) loadTicketSnapshot(ctx context.Context, q processQuerier, ticket *models.Ticket) (*ticketSnapshot, error) {
 	if ticket == nil {
 		return nil, ErrTicketNotFound
+	}
+	if q == nil {
+		q = s.repo.db
 	}
 	snap := &ticketSnapshot{
 		Ticket: ticket,
@@ -41,7 +47,7 @@ func (s *Service) loadTicketSnapshot(ctx context.Context, ticket *models.Ticket)
 	var (
 		qName, sName, sType, pName, tName, svcName, slaName, ownerLogin, respLogin, lockName sql.NullString
 	)
-	err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+	err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 		SELECT
 			q.name, ts.name, tst.name, tp.name, tt.name,
 			svc.name, sl.name, ou.login, ru.login, tl.name
@@ -114,12 +120,14 @@ func (s *Service) loadTicketSnapshot(ctx context.Context, ticket *models.Ticket)
 		snap.add("CustomerUserID", *ticket.CustomerUserID)
 	}
 
-	// Load OTRS dynamic field values.
-	dfRows, dfErr := s.repo.db.QueryContext(ctx, database.ConvertPlaceholders(`
+	// Load OTRS dynamic field values. object_id is a shared bigint namespace
+	// across object types, so restrict to Ticket rows — other objects with the
+	// same numeric id would otherwise leak into transition conditionals.
+	dfRows, dfErr := q.QueryContext(ctx, database.ConvertPlaceholders(`
 		SELECT df.name, df.field_type, dfv.value_text, dfv.value_date, dfv.value_int
 		FROM dynamic_field_value dfv
 		INNER JOIN dynamic_field df ON df.id = dfv.field_id
-		WHERE dfv.object_id = ?
+		WHERE dfv.object_id = ? AND df.object_type = 'Ticket'
 	`), ticket.ID)
 	if dfErr == nil {
 		defer dfRows.Close()
@@ -236,7 +244,7 @@ func buildEvaluatedTransitions(
 
 		if snap == nil && ticket != nil && s != nil && s.repo != nil {
 			var err error
-			snap, err = s.loadTicketSnapshot(ctx, ticket)
+			snap, err = s.loadTicketSnapshot(ctx, s.repo.db, ticket)
 			if err != nil {
 				return nil, err
 			}
@@ -282,7 +290,11 @@ func evaluateTransition(tr *Transition, snap *ticketSnapshot) (hasConditions boo
 		}
 	}
 	if len(results) == 0 {
-		return false, true
+		// A non-empty Condition that produced no evaluable groups (malformed
+		// group keys, non-map entries) must not silently disable the guard:
+		// treat it as conditions present but not matched. Empty Condition
+		// already returned early above.
+		return true, false
 	}
 	return true, combineBoolResults(tr.Config.ConditionLinking, results)
 }

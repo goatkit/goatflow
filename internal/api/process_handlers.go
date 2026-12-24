@@ -16,6 +16,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/routing"
 	"github.com/goatkit/goatflow/internal/process"
+	"github.com/goatkit/goatflow/internal/service"
 	"github.com/goatkit/goatflow/internal/services"
 )
 
@@ -97,18 +98,48 @@ func processErrorStatus(err error) int {
 	}
 }
 
+// processErrorMessage maps a process error to a client-safe generic message.
+// The underlying error (which may contain internal details) is logged
+// server-side by respondProcessError and never sent to clients.
+func processErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, process.ErrProcessNotFound),
+		errors.Is(err, process.ErrTicketNotFound),
+		errors.Is(err, process.ErrDialogNotFound),
+		errors.Is(err, process.ErrTemplateNotFound):
+		return "not found"
+	case errors.Is(err, process.ErrDialogForbidden):
+		return "forbidden"
+	case errors.Is(err, process.ErrDialogValidation):
+		return "validation failed"
+	case errors.Is(err, process.ErrInvalidProcessExport), errors.Is(err, process.ErrInvalidTransition):
+		return "invalid request"
+	case errors.Is(err, process.ErrProcessExists),
+		errors.Is(err, process.ErrTemplateExists),
+		errors.Is(err, process.ErrProcessNotActive),
+		errors.Is(err, process.ErrProcessInactive),
+		errors.Is(err, process.ErrTicketAlreadyInProcess),
+		errors.Is(err, process.ErrTicketNotInProcess),
+		errors.Is(err, process.ErrTransitionConditionNotMet):
+		return "conflict"
+	default:
+		return "internal server error"
+	}
+}
+
 func respondProcessError(c *gin.Context, err error) {
+	log.Printf("process error: %v", err)
 	status := processErrorStatus(err)
 	var valErr *process.DialogValidationError
 	if errors.As(err, &valErr) {
 		c.JSON(status, gin.H{
 			"success":      false,
-			"error":        valErr.Error(),
+			"error":        processErrorMessage(err),
 			"field_errors": valErr.FieldErrors,
 		})
 		return
 	}
-	c.JSON(status, gin.H{"success": false, "error": err.Error()})
+	c.JSON(status, gin.H{"success": false, "error": processErrorMessage(err)})
 }
 
 func boolParamTrue(val string) bool {
@@ -174,6 +205,9 @@ func readProcessImportPayloadFromRequest(c *gin.Context) ([]byte, process.Import
 		if body.DryRun != nil {
 			opts.DryRun = *body.DryRun
 		}
+		if len(body.YAML) > maxProcessImportBytes {
+			return nil, opts, errors.New("import payload exceeds 2 MiB limit")
+		}
 		return []byte(body.YAML), opts, nil
 	}
 
@@ -220,6 +254,9 @@ func readProcessImportPayloadFromRequest(c *gin.Context) ([]byte, process.Import
 	}
 
 	if yamlText := c.PostForm("yaml_content"); strings.TrimSpace(yamlText) != "" {
+		if len(yamlText) > maxProcessImportBytes {
+			return nil, opts, errors.New("import payload exceeds 2 MiB limit")
+		}
 		return []byte(yamlText), opts, nil
 	}
 
@@ -375,10 +412,27 @@ func handleAgentTicketProcessStep(c *gin.Context) {
 
 	status, err := svc.StepProcess(c.Request.Context(), ticketID, transitionEntityID, GetUserIDFromCtx(c, 1))
 	if err != nil {
-		c.JSON(processErrorStatus(err), gin.H{"success": false, "error": err.Error()})
+		respondStepError(c, svc, ticketID, err, "process")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "process": status})
+}
+
+// respondStepError reports a step failure. When the transition condition is
+// unmet the client needs the fresh status (with per-transition matched flags)
+// to restore condition-unmet buttons to disabled instead of re-enabling them.
+func respondStepError(c *gin.Context, svc *process.Service, ticketID int, err error, statusKey string) {
+	if errors.Is(err, process.ErrTransitionConditionNotMet) {
+		if status, serr := svc.GetTicketProcess(c.Request.Context(), ticketID); serr == nil && status != nil {
+			c.JSON(http.StatusConflict, gin.H{
+				"success": false,
+				"error":   processErrorMessage(err),
+				statusKey: status,
+			})
+			return
+		}
+	}
+	respondProcessError(c, err)
 }
 
 // HandleAPIListProcesses handles GET /api/v1/processes.
@@ -518,7 +572,7 @@ func HandleAPIStepTicketProcess(c *gin.Context) {
 
 	status, err := svc.StepProcess(c.Request.Context(), ticketID, transitionEntityID, GetUserIDFromCtx(c, 1))
 	if err != nil {
-		respondProcessError(c, err)
+		respondStepError(c, svc, ticketID, err, "data")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": status})
@@ -655,45 +709,89 @@ func HandleAPISubmitTicketProcessDialog(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
 }
 
-func resolveCustomerProcessTicket(c *gin.Context) (*process.Service, int, string, string, bool) {
+// resolveCustomerProcessTicket resolves the ticket and the owning customer.
+// It returns the service, ticket ID, customer login, customer email and the
+// customer's own customer_user ID so submissions are attributed to that
+// customer rather than a placeholder account.
+func resolveCustomerProcessTicket(c *gin.Context) (*process.Service, int, string, string, int, bool) {
 	if !requireCustomerAuth(c) {
-		return nil, 0, "", "", false
+		return nil, 0, "", "", 0, false
 	}
 	db, err := database.GetDB()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
-		return nil, 0, "", "", false
+		return nil, 0, "", "", 0, false
 	}
 	ticketID, err := resolveTicketID(c.Request.Context(), db, c.Param("id"))
 	if errors.Is(err, errTicketNotFound) {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Ticket not found"})
-		return nil, 0, "", "", false
+		return nil, 0, "", "", 0, false
 	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to resolve ticket"})
-		return nil, 0, "", "", false
+		return nil, 0, "", "", 0, false
 	}
 
 	username := c.GetString("username")
 	var exists bool
 	if err := db.QueryRowContext(c.Request.Context(), database.ConvertPlaceholders(`
 		SELECT EXISTS(SELECT 1 FROM ticket WHERE id = ? AND customer_user_id = ?)
-	`), ticketID, username).Scan(&exists); err != nil || !exists {
+	`), ticketID, username).Scan(&exists); err != nil {
+		log.Printf("resolveCustomerProcessTicket: ownership check failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to verify ticket access"})
+		return nil, 0, "", "", 0, false
+	}
+	if !exists {
 		c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "Access denied"})
-		return nil, 0, "", "", false
+		return nil, 0, "", "", 0, false
 	}
 
+	var customerID int
 	var customerEmail string
-	_ = db.QueryRowContext(c.Request.Context(), database.ConvertPlaceholders(`
-		SELECT COALESCE(email, '') FROM customer_user WHERE login = ?
-	`), username).Scan(&customerEmail)
+	if err := db.QueryRowContext(c.Request.Context(), database.ConvertPlaceholders(`
+		SELECT id, COALESCE(email, '') FROM customer_user WHERE login = ?
+	`), username).Scan(&customerID, &customerEmail); err != nil {
+		log.Printf("resolveCustomerProcessTicket: customer lookup failed for %q: %v", username, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to load customer"})
+		return nil, 0, "", "", 0, false
+	}
 
-	return process.NewService(db), ticketID, username, customerEmail, true
+	return process.NewService(db), ticketID, username, customerEmail, customerID, true
+}
+
+// customerVisibleTransitions restricts a dialog spec to transitions customers
+// may take: unconditional transitions only. Condition-gated transitions are
+// evaluated server-side for agents and must not leak their evaluation state
+// (matched/unmatched) to the customer portal.
+func customerVisibleTransitions(spec *process.DialogSpec) {
+	if spec == nil {
+		return
+	}
+	visible := make([]process.AvailableTransition, 0, len(spec.AvailableTransitions))
+	for _, tr := range spec.AvailableTransitions {
+		if tr.HasConditions {
+			continue
+		}
+		visible = append(visible, tr)
+	}
+	spec.AvailableTransitions = visible
+	if spec.AutoAdvanceTransitionID != "" {
+		allowed := false
+		for _, tr := range visible {
+			if tr.TransitionEntityID == spec.AutoAdvanceTransitionID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			spec.AutoAdvanceTransitionID = ""
+		}
+	}
 }
 
 // handleCustomerTicketProcessDialogGet handles GET /customer/tickets/:id/process/dialogs/:dialog_id.
 func handleCustomerTicketProcessDialogGet(c *gin.Context) {
-	svc, ticketID, _, _, ok := resolveCustomerProcessTicket(c)
+	svc, ticketID, _, _, _, ok := resolveCustomerProcessTicket(c)
 	if !ok {
 		return
 	}
@@ -702,12 +800,13 @@ func handleCustomerTicketProcessDialogGet(c *gin.Context) {
 		respondProcessError(c, err)
 		return
 	}
+	customerVisibleTransitions(spec)
 	c.JSON(http.StatusOK, gin.H{"success": true, "dialog": spec})
 }
 
 // handleCustomerTicketProcessDialogSubmit handles POST /customer/tickets/:id/process/dialogs/:dialog_id.
 func handleCustomerTicketProcessDialogSubmit(c *gin.Context) {
-	svc, ticketID, username, customerEmail, ok := resolveCustomerProcessTicket(c)
+	svc, ticketID, username, customerEmail, customerID, ok := resolveCustomerProcessTicket(c)
 	if !ok {
 		return
 	}
@@ -716,7 +815,31 @@ func handleCustomerTicketProcessDialogSubmit(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "invalid request body"})
 		return
 	}
+	if strings.TrimSpace(payload.TransitionEntityID) != "" {
+		spec, err := svc.GetActivityDialog(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceCustomer)
+		if err != nil {
+			respondProcessError(c, err)
+			return
+		}
+		customerVisibleTransitions(spec)
+		allowed := false
+		for _, tr := range spec.AvailableTransitions {
+			if tr.TransitionEntityID == payload.TransitionEntityID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "transition is not available for this dialog"})
+			return
+		}
+	}
 
+	// ActorUserID must be a users.id: article and ticket_history create_by
+	// columns carry FKs to users, and customer_user.id is not a users.id
+	// (see the system-user convention in customer_routes.go). Customer
+	// identity is carried by CustomerLogin/CustomerEmail instead.
+	_ = customerID
 	res, err := svc.SubmitActivityDialog(c.Request.Context(), process.DialogSubmitRequest{
 		TicketID:           ticketID,
 		DialogEntityID:     c.Param("dialog_id"),
@@ -796,6 +919,133 @@ func HandleAPICreatePipeline(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": res})
 }
 
+// filterPipelineBoardForUser restricts a pipeline board to tickets in queues
+// the current user may read (ro), mirroring the agent ticket-list visibility
+// rules: queue admins see everything; other users only see tickets in their
+// accessible queues. DB failures fail closed.
+func filterPipelineBoardForUser(c *gin.Context, db *sql.DB, board *process.PipelineBoard) (*process.PipelineBoard, error) {
+	if board == nil {
+		return board, nil
+	}
+	var hasTickets bool
+	for _, stage := range board.Stages {
+		if len(stage.Tickets) > 0 {
+			hasTickets = true
+			break
+		}
+	}
+	if !hasTickets {
+		return board, nil
+	}
+
+	allowed, err := visibleQueueIDsForUser(c, db)
+	if err != nil {
+		return nil, err
+	}
+	if allowed == nil {
+		// Queue admin: no filtering.
+		return board, nil
+	}
+	allowedSet := make(map[uint]struct{}, len(allowed))
+	for _, id := range allowed {
+		allowedSet[id] = struct{}{}
+	}
+
+	// Resolve each board ticket's queue in one query.
+	ids := make([]int, 0)
+	for _, stage := range board.Stages {
+		for _, tk := range stage.Tickets {
+			ids = append(ids, tk.TicketID)
+		}
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := db.QueryContext(c.Request.Context(), database.ConvertPlaceholders(
+		"SELECT id, queue_id FROM ticket WHERE id IN ("+strings.Join(placeholders, ", ")+")"), args...)
+	if err != nil {
+		return nil, fmt.Errorf("load ticket queues for pipeline board: %w", err)
+	}
+	queueByTicket := make(map[int]uint, len(ids))
+	for rows.Next() {
+		var tid int
+		var qid uint
+		if err := rows.Scan(&tid, &qid); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan ticket queue for pipeline board: %w", err)
+		}
+		queueByTicket[tid] = qid
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate ticket queues for pipeline board: %w", err)
+	}
+	rows.Close()
+
+	total, completed := 0, 0
+	for i := range board.Stages {
+		kept := board.Stages[i].Tickets[:0]
+		for _, tk := range board.Stages[i].Tickets {
+			if _, ok := allowedSet[queueByTicket[tk.TicketID]]; !ok {
+				continue
+			}
+			kept = append(kept, tk)
+		}
+		if kept == nil {
+			kept = []process.PipelineBoardTicket{}
+		}
+		board.Stages[i].Tickets = kept
+		board.Stages[i].TicketCount = len(kept)
+		total += len(kept)
+		if board.Stages[i].IsTerminal {
+			completed += len(kept)
+		}
+	}
+	board.TotalTickets = total
+	board.CompletedTickets = completed
+	board.CompletionPercent = 0
+	if total > 0 {
+		board.CompletionPercent = (completed * 100) / total
+	}
+	return board, nil
+}
+
+// visibleQueueIDsForUser returns the queue IDs the user may read, or nil when
+// the user is a queue admin (unrestricted). The middleware-populated context
+// values win when present; otherwise the queue access service is consulted.
+func visibleQueueIDsForUser(c *gin.Context, db *sql.DB) ([]uint, error) {
+	if val, exists := c.Get("is_queue_admin"); exists {
+		if admin, ok := val.(bool); ok && admin {
+			return nil, nil
+		}
+	}
+	if val, exists := c.Get("accessible_queue_ids"); exists {
+		if ids, ok := val.([]uint); ok {
+			return ids, nil
+		}
+	}
+	userID := GetUserIDFromCtx(c, 0)
+	if userID <= 0 {
+		return []uint{}, nil
+	}
+	access := service.NewQueueAccessService(db)
+	isAdmin, err := access.IsAdmin(c.Request.Context(), uint(userID))
+	if err != nil {
+		return nil, fmt.Errorf("check queue admin status: %w", err)
+	}
+	if isAdmin {
+		return nil, nil
+	}
+	ids, err := access.GetAccessibleQueueIDs(c.Request.Context(), uint(userID), "ro")
+	if err != nil {
+		return nil, fmt.Errorf("load accessible queues: %w", err)
+	}
+	return ids, nil
+}
+
 // HandleAPIGetProcessPipeline handles GET /api/v1/processes/:entity_id/pipeline.
 func HandleAPIGetProcessPipeline(c *gin.Context) {
 	svc, err := getProcessService()
@@ -807,6 +1057,18 @@ func HandleAPIGetProcessPipeline(c *gin.Context) {
 	board, err := svc.GetProcessPipelineBoard(c.Request.Context(), c.Param("entity_id"))
 	if err != nil {
 		respondProcessError(c, err)
+		return
+	}
+	db, dbErr := database.GetDB()
+	if dbErr != nil || db == nil {
+		log.Printf("HandleAPIGetProcessPipeline: database unavailable: %v", dbErr)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection failed"})
+		return
+	}
+	board, err = filterPipelineBoardForUser(c, db, board)
+	if err != nil {
+		log.Printf("HandleAPIGetProcessPipeline: queue visibility filter failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to load pipeline board"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": board})
@@ -849,9 +1111,9 @@ type lookupOption struct {
 	Name string
 }
 
-func loadProcessLookupOptions(ctx context.Context, db *sql.DB, table string) []lookupOption {
+func loadProcessLookupOptions(ctx context.Context, db *sql.DB, table string) ([]lookupOption, error) {
 	if db == nil {
-		return nil
+		return nil, errors.New("database unavailable")
 	}
 	var query string
 	switch table {
@@ -864,21 +1126,25 @@ func loadProcessLookupOptions(ctx context.Context, db *sql.DB, table string) []l
 	case "service":
 		query = `SELECT id, name FROM service WHERE valid_id = 1 ORDER BY name, id`
 	default:
-		return nil
+		return nil, fmt.Errorf("unknown lookup table %q", table)
 	}
 	rows, err := db.QueryContext(ctx, database.ConvertPlaceholders(query))
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("load %s lookup options: %w", table, err)
 	}
 	defer rows.Close()
 	var out []lookupOption
 	for rows.Next() {
 		var opt lookupOption
-		if err := rows.Scan(&opt.ID, &opt.Name); err == nil {
-			out = append(out, opt)
+		if err := rows.Scan(&opt.ID, &opt.Name); err != nil {
+			return nil, fmt.Errorf("scan %s lookup option: %w", table, err)
 		}
+		out = append(out, opt)
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate %s lookup options: %w", table, err)
+	}
+	return out, nil
 }
 
 // handleAdminProcessSLAPage renders GET /admin/processes/:entity_id/sla.
@@ -902,11 +1168,22 @@ func handleAdminProcessSLAPage(c *gin.Context) {
 		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load step SLAs")
 		return
 	}
-	db, _ := database.GetDB()
+	db, dbErr := database.GetDB()
+	if dbErr != nil || db == nil {
+		log.Printf("handleAdminProcessSLAPage: database unavailable: %v", dbErr)
+		sendErrorResponse(c, http.StatusInternalServerError, "Database connection failed")
+		return
+	}
+	slaOptions, err := loadProcessLookupOptions(c.Request.Context(), db, "sla")
+	if err != nil {
+		log.Printf("handleAdminProcessSLAPage: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load SLA lookup options")
+		return
+	}
 	getPongo2Renderer().HTML(c, http.StatusOK, "pages/admin/process_sla.pongo2", pongo2.Context{
 		"Process":    def.Process,
 		"Steps":      steps,
-		"SLAs":       loadProcessLookupOptions(c.Request.Context(), db, "sla"),
+		"SLAs":       slaOptions,
 		"User":       getUserMapForTemplate(c),
 		"ActivePage": "admin",
 	})
@@ -951,14 +1228,43 @@ func handleAdminProcessTemplatesPage(c *gin.Context) {
 		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load processes")
 		return
 	}
-	db, _ := database.GetDB()
+	db, dbErr := database.GetDB()
+	if dbErr != nil || db == nil {
+		log.Printf("handleAdminProcessTemplatesPage: database unavailable: %v", dbErr)
+		sendErrorResponse(c, http.StatusInternalServerError, "Database connection failed")
+		return
+	}
+	queues, err := loadProcessLookupOptions(ctx, db, "queue")
+	if err != nil {
+		log.Printf("handleAdminProcessTemplatesPage: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load queue lookup options")
+		return
+	}
+	priorities, err := loadProcessLookupOptions(ctx, db, "ticket_priority")
+	if err != nil {
+		log.Printf("handleAdminProcessTemplatesPage: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load priority lookup options")
+		return
+	}
+	servicesList, err := loadProcessLookupOptions(ctx, db, "service")
+	if err != nil {
+		log.Printf("handleAdminProcessTemplatesPage: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load service lookup options")
+		return
+	}
+	slaOptions, err := loadProcessLookupOptions(ctx, db, "sla")
+	if err != nil {
+		log.Printf("handleAdminProcessTemplatesPage: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to load SLA lookup options")
+		return
+	}
 	getPongo2Renderer().HTML(c, http.StatusOK, "pages/admin/process_templates.pongo2", pongo2.Context{
 		"Templates":  templates,
 		"Processes":  processes,
-		"Queues":     loadProcessLookupOptions(ctx, db, "queue"),
-		"Priorities": loadProcessLookupOptions(ctx, db, "ticket_priority"),
-		"Services":   loadProcessLookupOptions(ctx, db, "service"),
-		"SLAs":       loadProcessLookupOptions(ctx, db, "sla"),
+		"Queues":     queues,
+		"Priorities": priorities,
+		"Services":   servicesList,
+		"SLAs":       slaOptions,
 		"User":       getUserMapForTemplate(c),
 		"ActivePage": "admin",
 	})
@@ -1024,17 +1330,21 @@ func instantiateTemplateHTTP(c *gin.Context) {
 		targetQueueID = 1
 	}
 	userID := GetUserIDFromCtx(c, 1)
-	if db, dbErr := database.GetDB(); dbErr == nil && db != nil {
-		permSvc := services.NewPermissionService(db)
-		allowed, pErr := permSvc.CanCreate(userID, targetQueueID)
-		if pErr != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to verify queue permissions"})
-			return
-		}
-		if !allowed {
-			c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "No create permission on target queue"})
-			return
-		}
+	db, dbErr := database.GetDB()
+	if dbErr != nil || db == nil {
+		log.Printf("instantiateTemplateHTTP: database unavailable: %v", dbErr)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to verify queue permissions"})
+		return
+	}
+	allowed, permErr := checkTemplateInstantiatePermission(c.Request.Context(), services.NewPermissionService(db), userID, targetQueueID)
+	if permErr != nil {
+		log.Printf("instantiateTemplateHTTP: queue permission check failed: %v", permErr)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to verify queue permissions"})
+		return
+	}
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "error": "No create permission on target queue"})
+		return
 	}
 
 	res, err := svc.InstantiateTemplate(c.Request.Context(), c.Param("entity_id"), req, userID)
@@ -1047,6 +1357,20 @@ func instantiateTemplateHTTP(c *gin.Context) {
 		"data":         res,
 		"redirect_url": fmt.Sprintf("/ticket/%d", res.TicketID),
 	})
+}
+
+// checkTemplateInstantiatePermission reports whether userID may create
+// tickets in targetQueueID. Any DB error is returned (fail closed) so the
+// caller denies instantiation instead of skipping the check.
+func checkTemplateInstantiatePermission(ctx context.Context, permSvc *services.PermissionService, userID, targetQueueID int) (bool, error) {
+	if permSvc == nil {
+		return false, errors.New("permission service unavailable")
+	}
+	allowed, err := permSvc.CanCreate(userID, targetQueueID)
+	if err != nil {
+		return false, err
+	}
+	return allowed, nil
 }
 
 // handleAgentInstantiateProcessTemplate handles POST /agent/processes/templates/:entity_id/instantiate.

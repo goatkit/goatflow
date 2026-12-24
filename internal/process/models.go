@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -154,22 +155,83 @@ func MarshalConfigYAML(v any) ([]byte, error) {
 // UnmarshalConfig decodes a pm_*.config or layout blob stored as YAML or JSON.
 // JSON payloads (both OTRS PascalCase and GoatFlow snake_case keys) are accepted
 // transparently so JSON rows convert to canonical YAML on next save.
+//
+// Decoding runs into a fresh temporary value and only assigns to out on
+// success, so a failed second decode attempt can never partially overwrite
+// fields decoded by a first attempt.
 func UnmarshalConfig(raw []byte, out any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
 	}
 	if trimmed[0] == '{' || trimmed[0] == '[' {
-		jsonErr := json.Unmarshal(trimmed, out)
-		yamlErr := yaml.Unmarshal(trimmed, out)
-		if yamlErr != nil && jsonErr != nil {
-			return fmt.Errorf("unmarshal process config: %w", yamlErr)
+		// JSON and YAML key spellings differ (snake_case vs PascalCase), so
+		// decode both into separate temps and merge: a key the JSON decoder
+		// skipped (e.g. PascalCase) is filled from the YAML decode, and a
+		// key the YAML decoder skipped keeps its JSON value. Each decode is
+		// all-or-nothing into its own temp, so a failing pass can never
+		// partially overwrite the other pass's result.
+		jsonTmp, jsonErr := decodeConfigTemp(trimmed, out, json.Unmarshal)
+		yamlTmp, yamlErr := decodeConfigTemp(trimmed, out, yaml.Unmarshal)
+		switch {
+		case jsonErr == nil && yamlErr == nil:
+			mergeNonZeroFields(jsonTmp, yamlTmp)
+			assignConfigTemp(out, jsonTmp)
+			return nil
+		case jsonErr == nil:
+			assignConfigTemp(out, jsonTmp)
+			return nil
+		case yamlErr == nil:
+			assignConfigTemp(out, yamlTmp)
+			return nil
+		default:
+			return errors.New("unmarshal process config: invalid JSON or YAML")
 		}
-		return nil
 	}
-	if err := yaml.Unmarshal(trimmed, out); err != nil {
-		return fmt.Errorf("unmarshal process config: %w", err)
+	return decodeConfigIntoTemp(trimmed, out, yaml.Unmarshal)
+}
+
+// decodeConfigTemp decodes trimmed into a fresh value of out's element type
+// and returns it (without assigning to out).
+func decodeConfigTemp(trimmed []byte, out any, decode func([]byte, any) error) (reflect.Value, error) {
+	rv := reflect.ValueOf(out)
+	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return reflect.Value{}, errors.New("unmarshal process config: out must be a non-nil pointer")
 	}
+	tmp := reflect.New(rv.Type().Elem())
+	if err := decode(trimmed, tmp.Interface()); err != nil {
+		return reflect.Value{}, err
+	}
+	return tmp, nil
+}
+
+func assignConfigTemp(out any, tmp reflect.Value) {
+	reflect.ValueOf(out).Elem().Set(tmp.Elem())
+}
+
+// mergeNonZeroFields copies every non-zero exported field from src into dst.
+func mergeNonZeroFields(dst, src reflect.Value) {
+	dv, sv := dst.Elem(), src.Elem()
+	if dv.Kind() != reflect.Struct || sv.Kind() != reflect.Struct || dv.Type() != sv.Type() {
+		return
+	}
+	for i := range dv.NumField() {
+		if dv.Field(i).CanSet() && !sv.Field(i).IsZero() {
+			dv.Field(i).Set(sv.Field(i))
+		}
+	}
+}
+
+func decodeConfigIntoTemp(trimmed []byte, out any, decode func([]byte, any) error) error {
+	rv := reflect.ValueOf(out)
+	if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return errors.New("unmarshal process config: out must be a non-nil pointer")
+	}
+	tmp := reflect.New(rv.Type().Elem())
+	if err := decode(trimmed, tmp.Interface()); err != nil {
+		return err
+	}
+	rv.Elem().Set(tmp.Elem())
 	return nil
 }
 

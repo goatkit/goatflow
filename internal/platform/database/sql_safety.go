@@ -45,13 +45,22 @@ func IsSQLQuery(s string) bool {
 // only by whitespace or comments is accepted; any non-whitespace token after an
 // unquoted ';' is flagged as a stacked query.
 func CheckStackedQuery(query string) error {
+	return checkStackedQuery(query, IsMySQL())
+}
+
+func checkStackedQuery(query string, mysqlEscapes bool) error {
 	inString := false
 
 	for i := 0; i < len(query); i++ {
 		c := query[i]
 
 		if inString {
-			if c == '\\' && i+1 < len(query) {
+			// Backslash escapes a quote only under MySQL's default string
+			// semantics. PostgreSQL (standard_conforming_strings=on, the
+			// default since 9.1) treats backslash as a literal, so 'a\'
+			// closes the string there; applying MySQL escapes on the
+			// PostgreSQL path would hide a following ';' from the scan.
+			if mysqlEscapes && c == '\\' && i+1 < len(query) {
 				i++
 				continue
 			}

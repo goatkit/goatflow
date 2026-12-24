@@ -61,6 +61,8 @@ func newTBAFixture(t *testing.T) *tbaFixture {
 			sql  string
 			args []any
 		}{
+			// mail_queue references article; children must go first.
+			{"DELETE FROM mail_queue WHERE article_id IN (SELECT id FROM article WHERE ticket_id IN (SELECT id FROM ticket WHERE queue_id IN (" + qp + ")))", qargs},
 			{"DELETE FROM article_data_mime WHERE article_id IN (SELECT id FROM article WHERE ticket_id IN (SELECT id FROM ticket WHERE queue_id IN (" + qp + ")))", qargs},
 			{"DELETE FROM ticket_history WHERE ticket_id IN (SELECT id FROM ticket WHERE queue_id IN (" + qp + "))", qargs},
 			{"DELETE FROM article WHERE ticket_id IN (SELECT id FROM ticket WHERE queue_id IN (" + qp + "))", qargs},
