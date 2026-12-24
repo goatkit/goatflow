@@ -7,6 +7,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- **OIDC sign-in requires a verified email** and group claims can no longer grant the `admin` group (allow-list only); SAML provisioning requires a real company ID. Group membership is now synced authoritatively, so IdP-side demotion propagates.
+- **API tokens are scope-checked on `/api/v1/*`** and re-validate the owner's `valid_id` on every use; admin access is derived from current group membership rather than the JWT claim. Customer logout now kills token-bound sessions, and 2FA completion re-checks account validity.
+- **Plugin isolation hardening:** custom-field access is permission-gated and prefix-isolated; `SELECT … INTO` is treated as a write; PDF rendering requires a permission and is size-capped; plugin extraction is atomic; `RenderMarkdownToPdf` is bounded. `SecureConfigGet/Set` and `PublishEvent` are permission-gated.
+- **SMTP `LOGIN` authentication is refused over plaintext**; email headers reject CR/LF injection. The generated `.env` is written `0600`.
+
+### Fixed
+- **Process engine:** step/start are serialized in one transaction with a ticket-row lock; transition actions, history, and SLA writes run on the same connection; `DeleteProcess` clears enrolled tickets; template instantiation and setup-assistant provisioning are atomic; malformed transition conditions fail closed; `RequiredLock`/`Permission` dialog config is enforced.
+- **Data layer:** PostgreSQL adapter converts `?` placeholders (system-maintenance CRUD was broken on PostgreSQL); `group_user` gains a unique key with upsert-based grants; `sysconfig` cache refreshes on write and reset; ticket-number retries use savepoints on PostgreSQL.
+- **Deletion:** customer-group anonymisation/restore/hard-delete work end to end; queue hard-delete removes child rows in one transaction; recycle-bin restore/removal are organisation-scoped.
+- **Coverage gates:** the coverage floor now tracks `active_release` (0.20.0, 80%) and `prepare-release` advances it; the perf-regression gate runs at the baseline profile; `GOATFLOW_TRUSTED_PROXIES` is wired into the main compose files.
+
 ### Changed
 - **SMTP `email.smtp.skip_verify` now defaults to `false`** (was `true` before the 0.12.0 OWASP hardening, commit `4fa7da1f`). Upgrading deployments that relied on the old default will fail TLS verification against self-signed or internal-CA SMTP relays until they set `email.smtp.skip_verify: true` explicitly in `config/config.yaml` (or install a trusted CA). Only re-enable it for internal, self-signed relays you control.
 

@@ -18,7 +18,9 @@ var (
 
 	gzipReaderPool = sync.Pool{
 		New: func() interface{} {
-			reader, _ := gzip.NewReader(nil)
+			// Seed with a valid empty gzip stream: NewReader(nil) panics,
+			// and decompress() always Reset()s the pooled reader before use.
+			reader, _ := gzip.NewReader(bytes.NewReader([]byte{0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0}))
 			return reader
 		},
 	}
