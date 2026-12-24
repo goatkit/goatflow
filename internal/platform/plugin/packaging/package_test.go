@@ -525,6 +525,68 @@ func TestPackagePluginErrors(t *testing.T) {
 	})
 }
 
+// TestExtractPluginBadZipLeavesLiveDirIntact: a failed extraction must not
+// touch the previously installed plugin directory (or leave staging dirs).
+func TestExtractPluginBadZipLeavesLiveDirIntact(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetDir := filepath.Join(tmpDir, "plugins")
+
+	writeZip := func(t *testing.T, path, manifestYAML string, entries map[string]string) {
+		t.Helper()
+		zf, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := zip.NewWriter(zf)
+		mw, _ := w.Create("plugin.yaml")
+		_, _ = mw.Write([]byte(manifestYAML))
+		for name, content := range entries {
+			fw, _ := w.Create(name)
+			_, _ = fw.Write([]byte(content))
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := zf.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	good := filepath.Join(tmpDir, "good.zip")
+	writeZip(t, good, "name: demo\nversion: 1.0.0\nruntime: wasm\n", map[string]string{"demo.wasm": "v1"})
+	if _, err := ExtractPlugin(good, targetDir); err != nil {
+		t.Fatalf("good extract: %v", err)
+	}
+	live := filepath.Join(targetDir, "demo", "demo.wasm")
+	if got, _ := os.ReadFile(live); string(got) != "v1" {
+		t.Fatalf("live wasm = %q, want v1", got)
+	}
+
+	// Bad zip: a good entry followed by a path-traversal entry.
+	bad := filepath.Join(tmpDir, "bad.zip")
+	writeZip(t, bad, "name: demo\nversion: 2.0.0\nruntime: wasm\n", map[string]string{
+		"demo.wasm":    "v2-poison",
+		"../evil.wasm": "evil",
+	})
+	if _, err := ExtractPlugin(bad, targetDir); err == nil {
+		t.Fatal("bad zip extracted without error")
+	}
+	if got, _ := os.ReadFile(live); string(got) != "v1" {
+		t.Errorf("live wasm changed to %q, want v1", got)
+	}
+	entries, _ := os.ReadDir(targetDir)
+	if len(entries) != 1 || entries[0].Name() != "demo" {
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("targetDir entries = %v, want [demo] (no staging leftovers)", names)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "evil.wasm")); err == nil {
+		t.Error("traversal entry escaped the plugin directory")
+	}
+}
+
 func TestExtractPluginErrors(t *testing.T) {
 	tmpDir := t.TempDir()
 

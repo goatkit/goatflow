@@ -168,6 +168,21 @@ func CustomerPortalGate(jwtManager *auth.JWTManager) gin.HandlerFunc {
 		role, identified := c.Get("user_role")
 		isCustomer := identified && role == "Customer"
 
+		// A JWT outlives account changes: re-check that the customer
+		// still exists and is valid, so disabling or deleting a
+		// customer_user revokes portal access on the next request
+		// instead of only at token expiry.
+		if isCustomer && !customerStillValid(db, c.GetString("customer_login")) {
+			if wantsHTML(c) {
+				c.Redirect(http.StatusFound, "/customer/login")
+				c.Abort()
+				return
+			}
+			c.JSON(http.StatusForbidden, gin.H{"error": "customer access required"})
+			c.Abort()
+			return
+		}
+
 		var cfg sysconfig.CustomerPortalConfig
 		if isCustomer {
 			cfg, err = sysconfig.LoadCustomerPortalConfigForCustomerUser(db, c.GetString("customer_login"))
@@ -209,6 +224,18 @@ func CustomerPortalGate(jwtManager *auth.JWTManager) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// customerStillValid reports whether a customer_user row exists for the
+// login with valid_id = 1. Any lookup failure fails closed.
+func customerStillValid(db *sql.DB, login string) bool {
+	if db == nil || strings.TrimSpace(login) == "" {
+		return false
+	}
+	var one int
+	err := db.QueryRow(database.ConvertPlaceholders(
+		`SELECT 1 FROM customer_user WHERE LOWER(login) = LOWER(?) AND valid_id = 1 LIMIT 1`), login).Scan(&one)
+	return err == nil && one == 1
 }
 
 func respondPortalDisabled(c *gin.Context, cfg sysconfig.CustomerPortalConfig) {

@@ -22,6 +22,23 @@ func (p *startedPlugin) Call(context.Context, string, json.RawMessage) (json.Raw
 	return nil, nil
 }
 
+// TestWasmLaunchLimitsRecordsCPUMillis: the WASM runtime cannot enforce a
+// CPU throttle, but the policy's CPUMillis must still be propagated into
+// the launch limits (documented gap, bounded by the call timeout).
+func TestWasmLaunchLimitsRecordsCPUMillis(t *testing.T) {
+	got := wasmLaunchLimits(plugin.ResourcePolicy{MemoryMB: 64, CPUMillis: 250})
+	if got.CPUMillis != 250 {
+		t.Errorf("wasmLaunchLimits CPUMillis = %d, want 250", got.CPUMillis)
+	}
+	if got.MemoryMB != 64 {
+		t.Errorf("wasmLaunchLimits MemoryMB = %d, want 64", got.MemoryMB)
+	}
+	def := wasmLaunchLimits(plugin.ResourcePolicy{})
+	if def.CPUMillis != plugin.DefaultCPUMillis {
+		t.Errorf("default wasmLaunchLimits CPUMillis = %d, want %d", def.CPUMillis, plugin.DefaultCPUMillis)
+	}
+}
+
 // TestStartPluginRelaunchesOnlyWhenLaunchLimitsChange: a plugin is started
 // a second time, under the limits its registration resolves to, only when
 // those differ from the ones it was started with.
@@ -67,7 +84,7 @@ func TestStartPluginRelaunchesOnlyWhenLaunchLimitsChange(t *testing.T) {
 			name:       "network permission is no WASM launch limit",
 			registered: &plugin.ResourceRequest{Permissions: network},
 			limits:     wasmLaunchLimits, wantStarts: 1,
-			want: plugin.LaunchLimits{MemoryMB: 512},
+			want: plugin.LaunchLimits{MemoryMB: 512, CPUMillis: 1000},
 		},
 		{
 			name:       "stored policy beats declarations",
@@ -81,7 +98,7 @@ func TestStartPluginRelaunchesOnlyWhenLaunchLimitsChange(t *testing.T) {
 			preName: "p-file",
 			stored:  &plugin.ResourcePolicy{MemoryMB: 32},
 			limits:  wasmLaunchLimits, wantStarts: 2,
-			want: plugin.LaunchLimits{MemoryMB: 32},
+			want: plugin.LaunchLimits{MemoryMB: 32, CPUMillis: 1000},
 		},
 	}
 	for _, tt := range tests {

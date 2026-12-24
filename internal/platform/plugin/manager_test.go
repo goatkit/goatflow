@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/goatkit/goatflow/internal/platform/plugin"
@@ -22,6 +23,11 @@ type logEntry struct {
 }
 
 func (m *mockHostAPI) DBQuery(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
+	// Enable/Disable persist through savePluginSwitch, which looks up a
+	// sysconfig_default row by name.
+	if strings.Contains(query, "SELECT id FROM sysconfig_default") {
+		return []map[string]any{{"id": int64(1)}}, nil
+	}
 	return nil, nil
 }
 

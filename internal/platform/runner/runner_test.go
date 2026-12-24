@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,4 +183,88 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buf.String()
+}
+
+type panickingTask struct {
+	runs atomic.Int32
+}
+
+func (p *panickingTask) Name() string           { return "panicking" }
+func (p *panickingTask) Schedule() string       { return "* * * * * *" }
+func (p *panickingTask) Timeout() time.Duration { return time.Minute }
+func (p *panickingTask) Run(_ context.Context) error {
+	p.runs.Add(1)
+	panic("boom")
+}
+
+// A panicking task must be recovered and scheduled again, not crash the process.
+func TestRunnerPanickingTaskDoesNotKillRunner(t *testing.T) {
+	task := &panickingTask{}
+	cancel, done := startRunner(t, task, 2*time.Second, true)
+	defer cancel()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for task.runs.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if task.runs.Load() < 2 {
+		t.Fatalf("panicking task ran %d times, want at least 2 (recovered and rescheduled)", task.runs.Load())
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Start returned %v, want nil clean stop", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Start did not return after cancel")
+	}
+}
+
+// executeTask itself must recover a panic (defence in depth beyond cron.Recover).
+func TestExecuteTaskRecoversPanic(t *testing.T) {
+	r := NewRunner(NewTaskRegistry(), time.Second)
+	r.logger = slog.New(slog.DiscardHandler)
+	// Must not panic.
+	r.executeTask(context.Background(), &panickingTask{})
+}
+
+type blockingOverlapTask struct {
+	runs    atomic.Int32
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingOverlapTask) Name() string           { return "overlap" }
+func (b *blockingOverlapTask) Schedule() string       { return "* * * * * *" }
+func (b *blockingOverlapTask) Timeout() time.Duration { return 5 * time.Minute }
+func (b *blockingOverlapTask) Run(_ context.Context) error {
+	b.runs.Add(1)
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return nil
+}
+
+func TestRunnerSkipsOverlappingRun(t *testing.T) {
+	task := &blockingOverlapTask{started: make(chan struct{}), release: make(chan struct{})}
+	cancel, done := startRunner(t, task, 3*time.Second, true)
+
+	select {
+	case <-task.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task never started")
+	}
+	// Give at least one subsequent tick a chance to (incorrectly) start.
+	time.Sleep(1600 * time.Millisecond)
+	if got := task.runs.Load(); got != 1 {
+		t.Fatalf("task started %d runs while first still blocked, want 1 (SkipIfStillRunning)", got)
+	}
+	close(task.release)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Start did not return after release+cancel")
+	}
 }

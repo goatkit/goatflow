@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -54,6 +55,9 @@ func Configure() *slog.Logger {
 		outPath = strings.TrimSpace(os.Getenv("LOG_FILE_PATH"))
 	}
 
+	// Close the previous sink first: re-Configuring must not leak the
+	// previous log file handle.
+	closeCurrentLogFile()
 	out, closeFn := openOutput(outPath)
 	if closeFn != nil {
 		registerCleanup(closeFn)
@@ -137,22 +141,51 @@ func (j *jsonStdlibWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// closeHooks lets tests observe that the log file gets closed.
-var closeHooks []func()
+// closeMu guards closeHooks/currentCloseFn. closeHooks holds at most the
+// current sink's close function: re-Configure replaces (and closes) the
+// previous one instead of accumulating handles.
+var (
+	closeMu      sync.Mutex
+	closeHooks   []func()
+	currentClose func()
+)
 
+// registerCleanup makes closeFn the current sink closer, replacing any
+// previous registration (the previous sink is closed by Configure).
 func registerCleanup(closeFn func()) {
 	if closeFn == nil {
 		return
 	}
-	closeHooks = append(closeHooks, closeFn)
+	closeMu.Lock()
+	currentClose = closeFn
+	closeHooks = []func(){closeFn}
+	closeMu.Unlock()
+}
+
+// closeCurrentLogFile closes and forgets the current sink, if any.
+func closeCurrentLogFile() {
+	closeMu.Lock()
+	prev := currentClose
+	currentClose = nil
+	if len(closeHooks) == 1 {
+		closeHooks = nil
+	}
+	closeMu.Unlock()
+	if prev != nil {
+		prev()
+	}
 }
 
 // RunCleanupHooks closes any managed log files. Called from main on exit.
 func RunCleanupHooks() {
-	for _, fn := range closeHooks {
+	closeMu.Lock()
+	fns := closeHooks
+	closeHooks = nil
+	currentClose = nil
+	closeMu.Unlock()
+	for _, fn := range fns {
 		fn()
 	}
-	closeHooks = nil
 }
 
 // openOutput resolves LOG_OUTPUT. When a log file cannot be opened the

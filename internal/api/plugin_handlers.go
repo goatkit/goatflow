@@ -1504,11 +1504,17 @@ func checkPackageSignature(zipPath string) error {
 	if err != nil {
 		return err
 	}
-	if pkg.BinaryPath == "" {
-		// Template/asset-only plugins still require a signed ZIP archive when signatures are required.
-		return pluginVerifier.Check(zipPath)
+	// Always verify the ZIP archive itself (as the marketplace does), not
+	// just the binary inside it: a signed binary repackaged into an
+	// unsigned zip must not install. When a binary is present it is
+	// checked too.
+	if err := pluginVerifier.Check(zipPath); err != nil {
+		return err
 	}
-	return pluginVerifier.Check(pkg.BinaryPath)
+	if pkg.BinaryPath != "" {
+		return pluginVerifier.Check(pkg.BinaryPath)
+	}
+	return nil
 }
 
 // saveUploadedSignature writes the optional "signature" upload to path.

@@ -180,13 +180,13 @@ func main() {
 	}
 	log.Printf("Article storage: %s", storage.Active().Backend)
 
-	// Get database connection
+	// Get database connection. The server serves DB-backed routes and its
+	// health check pings the DB, so a missing connection is fatal in every
+	// mode (previously only runner mode failed fast and the server bound
+	// and returned 500s).
 	db, dbErr := database.GetDB()
 	if dbErr != nil {
-		log.Printf("Failed to get database connection: %v", dbErr)
-		if *mode == "runner" {
-			log.Fatal("Database connection required for runner mode")
-		}
+		log.Fatalf("Database connection required: %v", dbErr)
 	}
 
 	// Run database migrations automatically on startup

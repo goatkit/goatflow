@@ -27,18 +27,43 @@ type Runner struct {
 	stopTimeout time.Duration
 }
 
+// cronSlogLogger adapts *slog.Logger to cron.Logger.
+type cronSlogLogger struct{ *slog.Logger }
+
+func (l cronSlogLogger) Info(msg string, keysAndValues ...interface{}) {
+	if l.Logger != nil {
+		l.Logger.Info(msg, keysAndValues...)
+	}
+}
+
+func (l cronSlogLogger) Error(err error, msg string, keysAndValues ...interface{}) {
+	if l.Logger != nil {
+		l.Logger.Error(msg, append([]interface{}{"error", err}, keysAndValues...)...)
+	}
+}
+
 // NewRunner creates a new task runner. stopTimeout bounds how long Start
 // waits for running tasks to return once they have been cancelled.
 // Log lines go through the process-wide slog logger, so they follow
 // LOG_FORMAT, LOG_LEVEL and LOG_OUTPUT.
+//
+// Jobs run under Recover (a panicking task must not take down the process)
+// and SkipIfStillRunning (a long run must not overlap its next tick).
 func NewRunner(registry *TaskRegistry, stopTimeout time.Duration) *Runner {
 	if stopTimeout <= 0 {
 		stopTimeout = DefaultStopTimeout
 	}
+	logger := slog.Default().With("component", "runner")
 	return &Runner{
-		cron:        cron.New(cron.WithSeconds()),
+		cron: cron.New(
+			cron.WithSeconds(),
+			cron.WithChain(
+				cron.Recover(cronSlogLogger{Logger: logger}),
+				cron.SkipIfStillRunning(cronSlogLogger{Logger: logger}),
+			),
+		),
 		registry:    registry,
-		logger:      slog.Default().With("component", "runner"),
+		logger:      logger,
 		stopTimeout: stopTimeout,
 	}
 }
@@ -98,7 +123,7 @@ func (r *Runner) executeTask(ctx context.Context, task Task) {
 	r.logger.InfoContext(taskCtx, "executing task", "task", task.Name())
 
 	start := time.Now()
-	err := task.Run(taskCtx)
+	err := runTaskSafely(taskCtx, task)
 	duration := time.Since(start)
 
 	if tracing.Enabled() {
@@ -113,6 +138,18 @@ func (r *Runner) executeTask(ctx context.Context, task Task) {
 	} else {
 		r.logger.InfoContext(taskCtx, "task completed", "task", task.Name(), "duration", duration.String())
 	}
+}
+
+// runTaskSafely runs a task, converting a panic into an error so a faulty
+// task cannot crash the process (the cron Recover chain is a second net;
+// this also protects direct executeTask callers).
+func runTaskSafely(ctx context.Context, task Task) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("task %s panicked: %v", task.Name(), r)
+		}
+	}()
+	return task.Run(ctx)
 }
 
 // stop prevents new runs and waits up to the stop timeout for running tasks.

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,50 @@ const (
 	maxGIResponseBodyBytes = 10 << 20 // 10 MiB
 	maxGIErrorPreviewBytes = 512
 )
+
+// parseGITimeout parses a configured Timeout: a bare number means seconds
+// ("30" -> 30s), anything else is parsed as-is ("30s", "500ms"). The old
+// code always appended "s", turning "30s" into the invalid "30ss".
+func parseGITimeout(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	if _, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+		return time.ParseDuration(strings.TrimSpace(s) + "s")
+	}
+	return time.ParseDuration(strings.TrimSpace(s))
+}
+
+// readBoundedBody reads at most maxGIResponseBodyBytes and errors when the
+// body exceeds it, reading one byte past the limit so an oversized body
+// fails instead of being silently truncated.
+func readBoundedBody(resp *http.Response) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxGIResponseBodyBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if int64(len(data)) > maxGIResponseBodyBytes {
+		return nil, fmt.Errorf("response body exceeds the %d MiB limit", maxGIResponseBodyBytes>>20)
+	}
+	return data, nil
+}
+
+// applyTimeout derives a request-scoped timeout context from config.Timeout.
+// An invalid value is an error, not a silently dropped timeout.
+func applyTimeout(ctx context.Context, req *http.Request, timeout string) (*http.Request, context.CancelFunc, error) {
+	if strings.TrimSpace(timeout) == "" {
+		return req, nil, nil
+	}
+	d, err := parseGITimeout(timeout)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid timeout %q: %w", timeout, err)
+	}
+	if d <= 0 {
+		return req, nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, d)
+	return req.WithContext(ctx), cancel, nil
+}
 
 // RESTTransport implements the Transport interface for HTTP REST APIs.
 type RESTTransport struct {
@@ -94,13 +139,13 @@ func (t *RESTTransport) Execute(ctx context.Context, config models.TransportHTTP
 	}
 
 	// Apply per-request timeout via context without mutating shared t.client.
-	if config.Timeout != "" {
-		if timeout, err := time.ParseDuration(config.Timeout + "s"); err == nil && timeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-			req = req.WithContext(ctx)
-		}
+	var cancel context.CancelFunc
+	req, cancel, err = applyTimeout(ctx, req, config.Timeout)
+	if err != nil {
+		return nil, err
+	}
+	if cancel != nil {
+		defer cancel()
 	}
 
 	// Execute request
@@ -111,9 +156,9 @@ func (t *RESTTransport) Execute(ctx context.Context, config models.TransportHTTP
 	defer resp.Body.Close()
 
 	// Read bounded response body
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGIResponseBodyBytes))
+	respBody, err := readBoundedBody(resp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
 
 	// Build response
@@ -235,22 +280,24 @@ func (t *RESTTransport) applyAuth(req *http.Request, auth models.AuthConfig) err
 		}
 
 	case "Bearer":
-		// OAuth2 Bearer token (already obtained)
-		if auth.OAuth2ClientID != "" {
-			// For OAuth2, the token should be pre-fetched and stored
-			// This is a simplified implementation
+		// A pre-fetched bearer token is carried in APIKey; there is no
+		// token-exchange flow in this transport.
+		if auth.APIKey == "" {
+			return fmt.Errorf("Bearer authentication configured but no token (set api_key to a pre-fetched token)")
 		}
+		req.Header.Set("Authorization", "Bearer "+auth.APIKey)
 
 	case "OAuth2":
-		// OAuth2 client credentials flow would be implemented here
-		// For now, skip - full OAuth2 support is a larger feature
+		return fmt.Errorf("OAuth2 authentication is not supported by this transport: fetch a token and use Bearer instead")
 
 	case "JWT":
-		// JWT authentication would be implemented here
-		// Requires JWT library and key management
+		return fmt.Errorf("JWT authentication is not supported by this transport")
 
 	case "":
 		// No authentication
+
+	default:
+		return fmt.Errorf("unsupported authentication type %q", auth.AuthType)
 	}
 
 	return nil
@@ -279,9 +326,9 @@ func (t *RESTTransport) ExecuteRaw(ctx context.Context, method, url string, head
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGIResponseBodyBytes))
+	respBody, err := readBoundedBody(resp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
 
 	response := &Response{

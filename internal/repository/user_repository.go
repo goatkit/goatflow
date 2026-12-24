@@ -349,26 +349,56 @@ func (r *UserRepository) GetUserGroups(userID uint) ([]string, error) {
 	return groups, nil
 }
 
-// AddUserToGroup adds a user to an existing group by name. Uses INSERT ... SELECT so it only inserts when the group exists and is active (valid_id=1). Groups not found locally are silently skipped.
+// AddUserToGroup adds a user to an existing group by name. Uses INSERT ... SELECT so it only inserts when the group exists and is active (valid_id=1). Groups not found locally are silently skipped, and an existing membership is not duplicated (group_user has no unique key).
 func (r *UserRepository) AddUserToGroup(userID uint, groupName string) error {
-	query := database.ConvertPlaceholders(
-		`INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
-		 SELECT ?, g.id, 'rw', NOW(), 1, NOW(), 1
-		 FROM groups g WHERE g.name = ? AND g.valid_id = 1`,
-	)
-	_, err := r.db.Exec(query, int(userID), groupName)
+	_, err := addUserToGroup(r.db, userID, groupName)
 	return err
 }
 
-// SyncGroups assigns a user to all matching local groups. Failures on individual groups are logged but don't abort the flow.
+// addUserToGroup inserts one membership on the given handle (*sql.DB or *sql.Tx).
+func addUserToGroup(db interface {
+	Exec(query string, args ...interface{}) (sql.Result, error)
+}, userID uint, groupName string) (sql.Result, error) {
+	query := database.ConvertPlaceholders(
+		`INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
+		 SELECT ?, g.id, 'rw', NOW(), 1, NOW(), 1
+		 FROM groups g
+		 WHERE g.name = ? AND g.valid_id = 1
+		   AND NOT EXISTS (SELECT 1 FROM group_user gu WHERE gu.user_id = ? AND gu.group_id = g.id)`,
+	)
+	return db.Exec(query, int(userID), groupName, int(userID))
+}
+
+// SyncGroups makes the user's group memberships exactly groupNames:
+// memberships absent from the list are deleted, listed groups (that
+// exist and are active) are inserted. An empty list clears all
+// memberships. This is the authoritative sync IdP flows rely on, so a
+// group removed at the IdP (including "admin") is revoked locally.
 func (r *UserRepository) SyncGroups(userID uint, groupNames []string) error {
-	if len(groupNames) == 0 {
-		return nil
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(database.ConvertPlaceholders(`DELETE FROM group_user WHERE user_id = ?`), int(userID)); err != nil {
+		return fmt.Errorf("clear group memberships for user %d: %w", userID, err)
+	}
+	seen := make(map[string]bool, len(groupNames))
 	for _, name := range groupNames {
-		if err := r.AddUserToGroup(userID, name); err != nil {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if _, err := addUserToGroup(tx, userID, name); err != nil {
+			// Unknown/inactive groups are skipped by the INSERT ... SELECT;
+			// a real failure is logged but does not abort the sync, matching
+			// the previous per-group behaviour.
 			log.Printf("WARN: failed to add user %d to group %s: %v", userID, name, err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit group sync for user %d: %w", userID, err)
 	}
 	return nil
 }

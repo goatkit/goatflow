@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"net/smtp"
 	"strconv"
 	"strings"
 	"testing"
@@ -266,5 +267,111 @@ func TestSMTPProvider_Authentication(t *testing.T) {
 				t.Error("Expected provider to be created")
 			}
 		})
+	}
+}
+
+func TestLoginAuthStartRejectsNonTLS(t *testing.T) {
+	a := &loginAuth{username: "u", password: "p"}
+	if _, _, err := a.Start(&smtp.ServerInfo{TLS: false}); err == nil {
+		t.Fatal("LOGIN Start over non-TLS must be rejected")
+	}
+	if _, _, err := a.Start(nil); err == nil {
+		t.Fatal("LOGIN Start with nil ServerInfo must be rejected")
+	}
+	proto, _, err := a.Start(&smtp.ServerInfo{TLS: true})
+	if err != nil {
+		t.Fatalf("LOGIN Start over TLS: %v", err)
+	}
+	if proto != "LOGIN" {
+		t.Fatalf("proto = %q, want LOGIN", proto)
+	}
+}
+
+func TestSMTPProvider_SendRejectsCRLFSubject(t *testing.T) {
+	cfg := &config.EmailConfig{Enabled: true, From: "test@example.com"}
+	cfg.SMTP.Host = "127.0.0.1"
+	cfg.SMTP.Port = 1
+	provider := NewSMTPProvider(cfg)
+	err := provider.Send(context.Background(), EmailMessage{
+		To: []string{"r@example.com"}, Subject: "Hi\r\nBcc: evil@example.com", Body: "x",
+	})
+	if err == nil {
+		t.Fatal("CRLF subject must be rejected")
+	}
+	err = provider.Send(context.Background(), EmailMessage{
+		To: []string{"r@example.com\nBcc: evil@example.com"}, Subject: "Hi", Body: "x",
+	})
+	if err == nil {
+		t.Fatal("CRLF recipient must be rejected")
+	}
+}
+
+func TestSMTPProvider_SendDisabledReturnsError(t *testing.T) {
+	for _, cfg := range []*config.EmailConfig{
+		nil,
+		{Enabled: false},
+		{Enabled: true, From: "a@example.com"},
+	} {
+		// third case is enabled but has no host; disabled cases must error
+		// without dialing. Only assert disabled/nil here.
+		if cfg != nil && cfg.Enabled {
+			continue
+		}
+		provider := NewSMTPProvider(cfg)
+		if err := provider.Send(context.Background(), EmailMessage{To: []string{"r@example.com"}, Subject: "s", Body: "b"}); err == nil {
+			t.Fatalf("disabled provider (cfg=%v) returned nil error", cfg)
+		}
+	}
+}
+
+func TestSMTPProvider_SendCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := &config.EmailConfig{Enabled: true, From: "test@example.com"}
+	cfg.SMTP.Host = "127.0.0.1"
+	cfg.SMTP.Port = 1
+	provider := NewSMTPProvider(cfg)
+	err := provider.Send(ctx, EmailMessage{To: []string{"r@example.com"}, Subject: "s", Body: "b"})
+	if err == nil {
+		t.Fatal("cancelled context must abort Send")
+	}
+	if !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("error = %v, want context canceled", err)
+	}
+}
+
+func TestEncodeSubjectNonASCII(t *testing.T) {
+	enc := encodeSubject("Grüße aus Zürich")
+	if !strings.HasPrefix(enc, "=?UTF-8?B?") || !strings.HasSuffix(enc, "?=") {
+		t.Fatalf("non-ASCII subject not encoded: %q", enc)
+	}
+	if strings.ContainsAny(enc, "\r\n") {
+		t.Fatalf("encoded subject contains CRLF: %q", enc)
+	}
+	if got := encodeSubject("Plain Subject"); got != "Plain Subject" {
+		t.Fatalf("ASCII subject changed: %q", got)
+	}
+}
+
+func TestAuthenticateRejectsPlaintextLoginAndUnknownAuth(t *testing.T) {
+	// login with TLS mode none must be refused before any network use.
+	cfg := &config.EmailConfig{Enabled: true, From: "test@example.com"}
+	cfg.SMTP.Host = "127.0.0.1"
+	cfg.SMTP.Port = 1
+	cfg.SMTP.User = "u"
+	cfg.SMTP.Password = "p"
+	cfg.SMTP.AuthType = "login"
+	cfg.SMTP.TLSMode = "none"
+	p := NewSMTPProvider(cfg).(*SMTPProvider)
+	if err := p.authenticate(nil); err == nil {
+		t.Fatal("plaintext LOGIN must be refused")
+	}
+	cfg.SMTP.AuthType = "bogus"
+	if err := p.authenticate(nil); err == nil {
+		t.Fatal("unknown auth type must be refused")
+	}
+	cfg.SMTP.AuthType = "none"
+	if err := p.authenticate(nil); err != nil {
+		t.Fatalf("explicit none auth must skip auth: %v", err)
 	}
 }

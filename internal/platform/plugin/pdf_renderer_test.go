@@ -106,6 +106,24 @@ func TestRenderMarkdownToPdfFetchesNoRemoteImages(t *testing.T) {
 	}
 }
 
+func TestRenderMarkdownToPdfOversizedMarkdown(t *testing.T) {
+	ts, _ := newFakeBrowserless(t, "%PDF-1.4 fake")
+	h := NewProdHostAPI(WithPdfRenderer(testRenderer(ts)))
+	if _, err := h.RenderMarkdownToPdf(context.Background(), strings.Repeat("a", maxPdfMarkdownBytes+1), PdfRenderOptions{}); err == nil {
+		t.Fatal("oversized markdown: allowed, want error")
+	}
+}
+
+func TestRenderMarkdownToPdfOversizedResponse(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(make([]byte, pluginHTTPMaxResponseBytes+1))
+	}))
+	t.Cleanup(ts.Close)
+	if _, err := testRenderer(ts).RenderMarkdownToPdf(context.Background(), "# Hi", PdfRenderOptions{}); err == nil {
+		t.Fatal("oversized pdf response: allowed, want error")
+	}
+}
+
 func TestRenderMarkdownToPdfUnconfigured(t *testing.T) {
 	h := NewProdHostAPI()
 	// ProdHostAPI defaults to a renderer, so forcing nil lets us check the guard.

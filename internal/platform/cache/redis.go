@@ -3,11 +3,12 @@ package cache
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/goatkit/goatflow/internal/platform/tracing"
@@ -62,104 +63,181 @@ type CacheConfig struct {
 	WriteTimeout time.Duration
 }
 
+// sharedCacheMetrics is created exactly once: promauto-style re-registration
+// on every NewRedisCache would panic on the second call.
+var (
+	sharedMetricsOnce sync.Once
+	sharedMetrics     *CacheMetrics
+)
+
+func sharedCacheMetrics() *CacheMetrics {
+	sharedMetricsOnce.Do(func() {
+		sharedMetrics = &CacheMetrics{
+			hits: prometheus.NewCounter(prometheus.CounterOpts{
+				Name: "cache_hits_total",
+				Help: "Total number of cache hits",
+			}),
+			misses: prometheus.NewCounter(prometheus.CounterOpts{
+				Name: "cache_misses_total",
+				Help: "Total number of cache misses",
+			}),
+			errors: prometheus.NewCounter(prometheus.CounterOpts{
+				Name: "cache_errors_total",
+				Help: "Total number of cache errors",
+			}),
+			sets: prometheus.NewCounter(prometheus.CounterOpts{
+				Name: "cache_sets_total",
+				Help: "Total number of cache sets",
+			}),
+			deletes: prometheus.NewCounter(prometheus.CounterOpts{
+				Name: "cache_deletes_total",
+				Help: "Total number of cache deletes",
+			}),
+			latency: prometheus.NewHistogram(prometheus.HistogramOpts{
+				Name:    "cache_operation_duration_seconds",
+				Help:    "Cache operation latency",
+				Buckets: prometheus.DefBuckets,
+			}),
+		}
+		// Register once, explicitly, with the default registry.
+		prometheus.DefaultRegisterer.MustRegister(
+			sharedMetrics.hits, sharedMetrics.misses, sharedMetrics.errors,
+			sharedMetrics.sets, sharedMetrics.deletes, sharedMetrics.latency,
+		)
+	})
+	return sharedMetrics
+}
+
+// newStandaloneClient builds (but does not ping) a standalone client,
+// wiring MaxRetries and MaxConnAge through.
+func newStandaloneClient(config *CacheConfig) *redis.Client {
+	client := redis.NewClient(&redis.Options{
+		Addr:            config.RedisAddr[0],
+		Password:        config.RedisPassword,
+		DB:              config.RedisDB,
+		DialTimeout:     config.DialTimeout,
+		ReadTimeout:     config.ReadTimeout,
+		WriteTimeout:    config.WriteTimeout,
+		PoolSize:        config.PoolSize,
+		MinIdleConns:    config.MinIdleConns,
+		MaxRetries:      config.MaxRetries,
+		ConnMaxLifetime: config.MaxConnAge,
+	})
+	client.AddHook(tracing.NewRedisHook())
+	return client
+}
+
+// newClusterClient builds (but does not ping) a cluster client, wiring
+// MaxRetries and MaxConnAge through.
+func newClusterClient(config *CacheConfig) *redis.ClusterClient {
+	client := redis.NewClusterClient(&redis.ClusterOptions{
+		Addrs:           config.RedisAddr,
+		Password:        config.RedisPassword,
+		DialTimeout:     config.DialTimeout,
+		ReadTimeout:     config.ReadTimeout,
+		WriteTimeout:    config.WriteTimeout,
+		PoolSize:        config.PoolSize,
+		MinIdleConns:    config.MinIdleConns,
+		MaxRetries:      config.MaxRetries,
+		ConnMaxLifetime: config.MaxConnAge,
+	})
+	client.AddHook(tracing.NewRedisHook())
+	return client
+}
+
 // NewRedisCache creates a new Redis cache instance.
 func NewRedisCache(config *CacheConfig) (*RedisCache, error) {
+	if config == nil {
+		return nil, errors.New("cache config is nil")
+	}
+	if len(config.RedisAddr) == 0 {
+		return nil, errors.New("cache config has no Redis address")
+	}
 	cache := &RedisCache{
 		defaultTTL:  config.DefaultTTL,
 		keyPrefix:   config.KeyPrefix,
 		compression: config.Compression,
 		maxRetries:  config.MaxRetries,
 		isCluster:   config.ClusterMode,
-	}
-
-	// Initialize metrics
-	cache.metrics = &CacheMetrics{
-		hits: promauto.NewCounter(prometheus.CounterOpts{
-			Name: "cache_hits_total",
-			Help: "Total number of cache hits",
-		}),
-		misses: promauto.NewCounter(prometheus.CounterOpts{
-			Name: "cache_misses_total",
-			Help: "Total number of cache misses",
-		}),
-		errors: promauto.NewCounter(prometheus.CounterOpts{
-			Name: "cache_errors_total",
-			Help: "Total number of cache errors",
-		}),
-		sets: promauto.NewCounter(prometheus.CounterOpts{
-			Name: "cache_sets_total",
-			Help: "Total number of cache sets",
-		}),
-		deletes: promauto.NewCounter(prometheus.CounterOpts{
-			Name: "cache_deletes_total",
-			Help: "Total number of cache deletes",
-		}),
-		latency: promauto.NewHistogram(prometheus.HistogramOpts{
-			Name:    "cache_operation_duration_seconds",
-			Help:    "Cache operation latency",
-			Buckets: prometheus.DefBuckets,
-		}),
+		metrics:     sharedCacheMetrics(),
 	}
 
 	if config.ClusterMode {
-		// Create Redis cluster client
-		cache.cluster = redis.NewClusterClient(&redis.ClusterOptions{
-			Addrs:        config.RedisAddr,
-			Password:     config.RedisPassword,
-			DialTimeout:  config.DialTimeout,
-			ReadTimeout:  config.ReadTimeout,
-			WriteTimeout: config.WriteTimeout,
-			PoolSize:     config.PoolSize,
-			MinIdleConns: config.MinIdleConns,
-		})
-		cache.cluster.AddHook(tracing.NewRedisHook())
-
-		// Test cluster connection
+		cache.cluster = newClusterClient(config)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := cache.cluster.Ping(ctx).Err(); err != nil {
+			_ = cache.cluster.Close()
 			return nil, fmt.Errorf("failed to connect to Redis cluster: %w", err)
 		}
 	} else {
-		// Create standard Redis client
-		cache.client = redis.NewClient(&redis.Options{
-			Addr:         config.RedisAddr[0],
-			Password:     config.RedisPassword,
-			DB:           config.RedisDB,
-			DialTimeout:  config.DialTimeout,
-			ReadTimeout:  config.ReadTimeout,
-			WriteTimeout: config.WriteTimeout,
-			PoolSize:     config.PoolSize,
-			MinIdleConns: config.MinIdleConns,
-		})
-		cache.client.AddHook(tracing.NewRedisHook())
-
-		// Test connection
+		cache.client = newStandaloneClient(config)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := cache.client.Ping(ctx).Err(); err != nil {
+			_ = cache.client.Close()
 			return nil, fmt.Errorf("failed to connect to Redis: %w", err)
 		}
 	}
-
 	return cache, nil
 }
 
-// getClient returns the appropriate Redis client.
+// getClient returns the appropriate Redis client, or nil when unconfigured.
+// The typed-pointer checks matter: a nil *redis.Client wrapped in a
+// Cmdable interface would otherwise look non-nil.
 func (rc *RedisCache) getClient() redis.Cmdable {
-	if rc.isCluster {
-		return rc.cluster
+	if rc == nil {
+		return nil
 	}
-	return rc.client
+	if rc.isCluster {
+		if rc.cluster != nil {
+			return rc.cluster
+		}
+		return nil
+	}
+	if rc.client != nil {
+		return rc.client
+	}
+	return nil
+}
+
+// requireClient returns the client or an error when there is none, and
+// guarantees metrics are initialised for callers that record them.
+func (rc *RedisCache) requireClient() (redis.Cmdable, error) {
+	if rc == nil {
+		return nil, errors.New("cache client is nil")
+	}
+	client := rc.getClient()
+	if client == nil {
+		return nil, errors.New("cache client is nil")
+	}
+	if rc.metrics == nil {
+		rc.metrics = sharedCacheMetrics()
+	}
+	return client, nil
+}
+
+// startTimer returns a stop function recording latency; it is a no-op when
+// metrics are unavailable (e.g. a zero-value RedisCache).
+func (rc *RedisCache) startTimer() func() {
+	if rc == nil || rc.metrics == nil || rc.metrics.latency == nil {
+		return func() {}
+	}
+	timer := prometheus.NewTimer(rc.metrics.latency)
+	return func() { timer.ObserveDuration() }
 }
 
 // Get retrieves a value from Redis.
 func (rc *RedisCache) Get(ctx context.Context, key string) (interface{}, error) {
-	timer := prometheus.NewTimer(rc.metrics.latency)
-	defer timer.ObserveDuration()
-
+	defer rc.startTimer()()
+	if rc == nil {
+		return nil, errors.New("cache client is nil")
+	}
 	fullKey := rc.keyPrefix + key
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return nil, err
+	}
 
 	val, err := client.Get(ctx, fullKey).Bytes()
 	if err != nil {
@@ -183,11 +261,15 @@ func (rc *RedisCache) Get(ctx context.Context, key string) (interface{}, error) 
 
 // Set stores a value in Redis.
 func (rc *RedisCache) Set(ctx context.Context, key string, value interface{}, ttl time.Duration) error {
-	timer := prometheus.NewTimer(rc.metrics.latency)
-	defer timer.ObserveDuration()
-
+	defer rc.startTimer()()
+	if rc == nil {
+		return errors.New("cache client is nil")
+	}
 	fullKey := rc.keyPrefix + key
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return err
+	}
 
 	// Serialize value
 	data, err := json.Marshal(value)
@@ -218,13 +300,17 @@ func (rc *RedisCache) Set(ctx context.Context, key string, value interface{}, tt
 
 // Delete removes a value from Redis.
 func (rc *RedisCache) Delete(ctx context.Context, key string) error {
-	timer := prometheus.NewTimer(rc.metrics.latency)
-	defer timer.ObserveDuration()
-
+	defer rc.startTimer()()
+	if rc == nil {
+		return errors.New("cache client is nil")
+	}
 	fullKey := rc.keyPrefix + key
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return err
+	}
 
-	err := client.Del(ctx, fullKey).Err()
+	err = client.Del(ctx, fullKey).Err()
 	if err != nil {
 		rc.metrics.errors.Inc()
 		return err
@@ -236,11 +322,15 @@ func (rc *RedisCache) Delete(ctx context.Context, key string) error {
 
 // Clear removes all keys matching a pattern.
 func (rc *RedisCache) Clear(ctx context.Context, pattern string) error {
-	timer := prometheus.NewTimer(rc.metrics.latency)
-	defer timer.ObserveDuration()
-
+	defer rc.startTimer()()
+	if rc == nil {
+		return errors.New("cache client is nil")
+	}
 	fullPattern := rc.keyPrefix + pattern
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return err
+	}
 
 	// Use SCAN to find keys (safe for production)
 	var cursor uint64
@@ -299,15 +389,19 @@ func (rc *RedisCache) Clear(ctx context.Context, pattern string) error {
 
 // GetMulti retrieves multiple values from Redis.
 func (rc *RedisCache) GetMulti(ctx context.Context, keys []string) (map[string]interface{}, error) {
-	timer := prometheus.NewTimer(rc.metrics.latency)
-	defer timer.ObserveDuration()
-
+	defer rc.startTimer()()
+	if rc == nil {
+		return nil, errors.New("cache client is nil")
+	}
 	result := make(map[string]interface{})
 	if len(keys) == 0 {
 		return result, nil
 	}
 
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return result, err
+	}
 	pipe := client.Pipeline()
 
 	// Add all GET commands to pipeline
@@ -351,14 +445,18 @@ func (rc *RedisCache) GetMulti(ctx context.Context, keys []string) (map[string]i
 
 // SetMulti stores multiple values in Redis.
 func (rc *RedisCache) SetMulti(ctx context.Context, items map[string]interface{}, ttl time.Duration) error {
-	timer := prometheus.NewTimer(rc.metrics.latency)
-	defer timer.ObserveDuration()
-
+	defer rc.startTimer()()
+	if rc == nil {
+		return errors.New("cache client is nil")
+	}
 	if len(items) == 0 {
 		return nil
 	}
 
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return err
+	}
 	pipe := client.Pipeline()
 
 	// Use default TTL if not specified
@@ -386,7 +484,7 @@ func (rc *RedisCache) SetMulti(ctx context.Context, items map[string]interface{}
 	}
 
 	// Execute pipeline
-	_, err := pipe.Exec(ctx)
+	_, err = pipe.Exec(ctx)
 	if err != nil {
 		rc.metrics.errors.Inc()
 		return err
@@ -398,11 +496,15 @@ func (rc *RedisCache) SetMulti(ctx context.Context, items map[string]interface{}
 
 // Exists checks if a key exists in Redis.
 func (rc *RedisCache) Exists(ctx context.Context, key string) (bool, error) {
-	timer := prometheus.NewTimer(rc.metrics.latency)
-	defer timer.ObserveDuration()
-
+	defer rc.startTimer()()
+	if rc == nil {
+		return false, errors.New("cache client is nil")
+	}
 	fullKey := rc.keyPrefix + key
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return false, err
+	}
 
 	exists, err := client.Exists(ctx, fullKey).Result()
 	if err != nil {
@@ -415,8 +517,14 @@ func (rc *RedisCache) Exists(ctx context.Context, key string) (bool, error) {
 
 // TTL returns the TTL of a key.
 func (rc *RedisCache) TTL(ctx context.Context, key string) (time.Duration, error) {
+	if rc == nil {
+		return 0, errors.New("cache client is nil")
+	}
 	fullKey := rc.keyPrefix + key
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return 0, err
+	}
 
 	ttl, err := client.TTL(ctx, fullKey).Result()
 	if err != nil {
@@ -429,10 +537,16 @@ func (rc *RedisCache) TTL(ctx context.Context, key string) (time.Duration, error
 
 // Expire sets a new TTL for a key.
 func (rc *RedisCache) Expire(ctx context.Context, key string, ttl time.Duration) error {
+	if rc == nil {
+		return errors.New("cache client is nil")
+	}
 	fullKey := rc.keyPrefix + key
-	client := rc.getClient()
+	client, err := rc.requireClient()
+	if err != nil {
+		return err
+	}
 
-	err := client.Expire(ctx, fullKey, ttl).Err()
+	err = client.Expire(ctx, fullKey, ttl).Err()
 	if err != nil {
 		rc.metrics.errors.Inc()
 		return err
@@ -472,7 +586,13 @@ func (rc *RedisCache) Invalidate(ctx context.Context, pattern string) error {
 
 // Info returns cache information.
 func (rc *RedisCache) Info(ctx context.Context) (map[string]interface{}, error) {
-	client := rc.getClient()
+	if rc == nil {
+		return nil, errors.New("cache client is nil")
+	}
+	client, err := rc.requireClient()
+	if err != nil {
+		return nil, err
+	}
 
 	info := make(map[string]interface{})
 
@@ -506,21 +626,36 @@ func (rc *RedisCache) Info(ctx context.Context) (map[string]interface{}, error) 
 
 // Pipeline executes a batch of operations.
 func (rc *RedisCache) Pipeline(ctx context.Context, fn func(pipe redis.Pipeliner) error) error {
-	client := rc.getClient()
+	if rc == nil {
+		return errors.New("cache client is nil")
+	}
+	client, err := rc.requireClient()
+	if err != nil {
+		return err
+	}
 	pipe := client.Pipeline()
 
 	if err := fn(pipe); err != nil {
 		return err
 	}
 
-	_, err := pipe.Exec(ctx)
+	_, err = pipe.Exec(ctx)
 	return err
 }
 
 // Close closes the Redis connection.
 func (rc *RedisCache) Close() error {
+	if rc == nil {
+		return errors.New("cache client is nil")
+	}
 	if rc.isCluster {
+		if rc.cluster == nil {
+			return errors.New("cache client is nil")
+		}
 		return rc.cluster.Close()
+	}
+	if rc.client == nil {
+		return errors.New("cache client is nil")
 	}
 	return rc.client.Close()
 }

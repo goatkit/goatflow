@@ -775,8 +775,21 @@ func (s *SandboxedHostAPI) ReadArticleAttachment(ctx context.Context, articleID,
 	return s.inner.ReadArticleAttachment(ctx, articleID, fileID)
 }
 
-// RenderMarkdownToPdf forwards to the inner host.
+// maxPdfMarkdownBytes bounds a single RenderMarkdownToPdf call; the
+// renderer enforces the same cap so direct ProdHostAPI callers are bounded
+// too.
+const maxPdfMarkdownBytes = 1 << 20 // 1 MiB
+
+// RenderMarkdownToPdf forwards to the inner host. Rendering needs a
+// "pdf" write permission (plugins declare {Type: "pdf", Access: "write"})
+// and markdown is capped so one call cannot exhaust the Chromium sidecar.
 func (s *SandboxedHostAPI) RenderMarkdownToPdf(ctx context.Context, markdown string, options plugin.PdfRenderOptions) ([]byte, error) {
+	if err := s.requirePermission("pdf", "write"); err != nil {
+		return nil, err
+	}
+	if len(markdown) > maxPdfMarkdownBytes {
+		return nil, fmt.Errorf("plugin %q: markdown exceeds the %d-byte pdf limit", s.pluginName, maxPdfMarkdownBytes)
+	}
 	s.stats.LastCallAt.Store(time.Now().UnixMilli())
 	ctx = context.WithValue(ctx, PluginCallerKey, s.pluginName)
 	return s.inner.RenderMarkdownToPdf(ctx, markdown, options)

@@ -39,10 +39,24 @@ type fetchWaiter interface {
 }
 type expungeWaiter interface{ Close() error }
 
+// DefaultIMAPFetchBatchSize bounds how many UIDs one FETCH loads, so a
+// large mailbox is not pulled into memory in one go.
+const DefaultIMAPFetchBatchSize = 25
+
+// DefaultIMAPMaxMessageSize bounds a single message body.
+const DefaultIMAPMaxMessageSize = int64(10 << 20) // 10 MiB
+
+// DefaultIMAPMaxTotalSize bounds the total body bytes delivered per Fetch.
+const DefaultIMAPMaxTotalSize = int64(50 << 20) // 50 MiB
+
 // IMAPFetcher streams IMAP/IMAPS mailboxes into the inbound pipeline.
 type IMAPFetcher struct {
 	deleteAfterFetch bool
 	dialTimeout      time.Duration
+	fetchTimeout     time.Duration
+	fetchBatchSize   int
+	maxMessageSize   int64
+	maxTotalSize     int64
 	now              func() time.Time
 	logger           *log.Logger
 	newClient        func(Account) (imapClient, error)
@@ -57,6 +71,10 @@ func NewIMAPFetcher(opts ...IMAPFetcherOption) *IMAPFetcher {
 	f := &IMAPFetcher{
 		deleteAfterFetch: true,
 		dialTimeout:      5 * time.Second,
+		fetchTimeout:     2 * time.Minute,
+		fetchBatchSize:   DefaultIMAPFetchBatchSize,
+		maxMessageSize:   DefaultIMAPMaxMessageSize,
+		maxTotalSize:     DefaultIMAPMaxTotalSize,
 		now:              func() time.Time { return time.Now().UTC() },
 		logger:           log.Default(),
 		breakers:         circuitbreaker.NewRegistry(),
@@ -99,6 +117,34 @@ func WithIMAPDialTimeout(timeout time.Duration) IMAPFetcherOption {
 func withIMAPClientFactory(factory func(Account) (imapClient, error)) IMAPFetcherOption {
 	return func(f *IMAPFetcher) {
 		f.newClient = factory
+	}
+}
+
+// WithIMAPFetchBatchSize bounds UIDs fetched per FETCH command.
+func WithIMAPFetchBatchSize(n int) IMAPFetcherOption {
+	return func(f *IMAPFetcher) {
+		if n > 0 {
+			f.fetchBatchSize = n
+		}
+	}
+}
+
+// WithIMAPMaxMessageSize bounds a single message body (<=0 disables).
+func WithIMAPMaxMessageSize(n int64) IMAPFetcherOption {
+	return func(f *IMAPFetcher) { f.maxMessageSize = n }
+}
+
+// WithIMAPMaxTotalSize bounds total body bytes delivered per Fetch (<=0 disables).
+func WithIMAPMaxTotalSize(n int64) IMAPFetcherOption {
+	return func(f *IMAPFetcher) { f.maxTotalSize = n }
+}
+
+// WithIMAPFetchTimeout bounds the whole Fetch operation (<=0 disables).
+func WithIMAPFetchTimeout(timeout time.Duration) IMAPFetcherOption {
+	return func(f *IMAPFetcher) {
+		if timeout > 0 {
+			f.fetchTimeout = timeout
+		}
 	}
 }
 
@@ -170,57 +216,99 @@ func (f *IMAPFetcher) Fetch(ctx context.Context, account Account, handler Handle
 		return nil
 	}
 
-	uidSet := imap.UIDSetNum(uids...)
+	// Bound the whole fetch; the underlying client has no ctx, so the
+	// deadline is enforced between batches and before each handler call.
+	fetchCtx := ctx
+	if f.fetchTimeout > 0 {
+		var cancel context.CancelFunc
+		fetchCtx, cancel = context.WithTimeout(ctx, f.fetchTimeout)
+		defer cancel()
+	}
+
+	batchSize := f.fetchBatchSize
+	if batchSize <= 0 {
+		batchSize = DefaultIMAPFetchBatchSize
+	}
 	fetchOpts := &imap.FetchOptions{
 		UID:          true,
 		InternalDate: true,
 		BodySection:  []*imap.FetchItemBodySection{{}},
 	}
-	fetchBuffers, err := client.Fetch(uidSet, fetchOpts).Collect()
-	if err != nil {
-		protoErr = fmt.Errorf("imap fetch: %w", err)
-		return protoErr
+
+	var delivered []imap.UID
+	var totalBytes int64
+batchLoop:
+	for start := 0; start < len(uids); start += batchSize {
+		if err := fetchCtx.Err(); err != nil {
+			return err
+		}
+		end := start + batchSize
+		if end > len(uids) {
+			end = len(uids)
+		}
+		batchSet := imap.UIDSetNum(uids[start:end]...)
+		fetchBuffers, err := client.Fetch(batchSet, fetchOpts).Collect()
+		if err != nil {
+			protoErr = fmt.Errorf("imap fetch: %w", err)
+			return protoErr
+		}
+		for _, buf := range fetchBuffers {
+			if err := fetchCtx.Err(); err != nil {
+				return err
+			}
+			body := buf.FindBodySection(&imap.FetchItemBodySection{})
+			if body == nil {
+				continue
+			}
+			uidStr := fmt.Sprintf("%d", buf.UID)
+			if f.maxMessageSize > 0 && int64(len(body)) > f.maxMessageSize {
+				if f.logger != nil {
+					f.logger.Printf("imap fetch: skipping oversized message %s (%d bytes > %d)", uidStr, len(body), f.maxMessageSize)
+				}
+				continue
+			}
+			if f.maxTotalSize > 0 && totalBytes+int64(len(body)) > f.maxTotalSize {
+				if f.logger != nil {
+					f.logger.Printf("imap fetch: total size cap reached, stopping fetch")
+				}
+				break batchLoop
+			}
+			totalBytes += int64(len(body))
+			received := buf.InternalDate
+			if received.IsZero() {
+				received = f.now()
+			}
+			msg := &FetchedMessage{
+				Connector:  f.Name(),
+				UID:        uidStr,
+				RemoteID:   buildRemoteID(account, uidStr),
+				ReceivedAt: received,
+				SizeBytes:  int64(len(body)),
+				Raw:        append([]byte(nil), body...),
+				Metadata: map[string]string{
+					"imap_uid":    uidStr,
+					"imap_folder": mailbox,
+				},
+			}
+			msg.WithAccount(account)
+			if err := handler.Handle(fetchCtx, msg); err != nil {
+				return fmt.Errorf("postmaster handler failed for %s: %w", uidStr, err)
+			}
+			delivered = append(delivered, buf.UID)
+		}
 	}
 	// Downstream postmaster handler errors must not trip the IMAP circuit breaker.
 	done(nil)
 
-	for _, buf := range fetchBuffers {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		body := buf.FindBodySection(&imap.FetchItemBodySection{})
-		if body == nil {
-			continue
-		}
-		received := buf.InternalDate
-		if received.IsZero() {
-			received = f.now()
-		}
-		uidStr := fmt.Sprintf("%d", buf.UID)
-		msg := &FetchedMessage{
-			Connector:  f.Name(),
-			UID:        uidStr,
-			RemoteID:   buildRemoteID(account, uidStr),
-			ReceivedAt: received,
-			SizeBytes:  int64(len(body)),
-			Raw:        append([]byte(nil), body...),
-			Metadata: map[string]string{
-				"imap_uid":    uidStr,
-				"imap_folder": mailbox,
-			},
-		}
-		msg.WithAccount(account)
-		if err := handler.Handle(ctx, msg); err != nil {
-			return fmt.Errorf("postmaster handler failed for %s: %w", uidStr, err)
-		}
-	}
-
-	if f.deleteAfterFetch {
+	if f.deleteAfterFetch && len(delivered) > 0 {
+		// Only delete what was actually delivered; oversized / capped-out
+		// messages stay in the mailbox for a later poll.
+		deliveredSet := imap.UIDSetNum(delivered...)
 		store := &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagDeleted}}
-		if err := client.Store(uidSet, store, nil).Close(); err != nil {
+		if err := client.Store(deliveredSet, store, nil).Close(); err != nil {
 			return fmt.Errorf("imap store delete: %w", err)
 		}
-		if err := client.UIDExpunge(uidSet).Close(); err != nil {
+		if err := client.UIDExpunge(deliveredSet).Close(); err != nil {
 			return fmt.Errorf("imap expunge: %w", err)
 		}
 	}

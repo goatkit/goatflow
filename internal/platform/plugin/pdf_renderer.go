@@ -88,6 +88,9 @@ func newPdfSanitizer() *bluemonday.Policy {
 // markdown cannot inject scripts into the rendered page or make Chromium
 // fetch remote resources (see newPdfSanitizer).
 func (r *browserlessPdfRenderer) RenderMarkdownToPdf(ctx context.Context, markdown string, options PdfRenderOptions) ([]byte, error) {
+	if len(markdown) > maxPdfMarkdownBytes {
+		return nil, fmt.Errorf("markdown exceeds the %d-byte pdf limit", maxPdfMarkdownBytes)
+	}
 	var html bytes.Buffer
 	if err := r.md.Convert([]byte(markdown), &html); err != nil {
 		return nil, fmt.Errorf("render markdown to html: %w", err)
@@ -126,9 +129,14 @@ func (r *browserlessPdfRenderer) RenderMarkdownToPdf(ctx context.Context, markdo
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("browserless pdf: %s: %s", resp.Status, string(b))
 	}
-	pdf, err := io.ReadAll(resp.Body)
+	// Cap the response at the same limit HTTPRequest uses, reading one byte
+	// past it so an oversized body errors instead of truncating silently.
+	pdf, err := io.ReadAll(io.LimitReader(resp.Body, pluginHTTPMaxResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(pdf)) > pluginHTTPMaxResponseBytes {
+		return nil, tooLarge(pluginHTTPMaxResponseBytes)
 	}
 	if len(pdf) == 0 {
 		return nil, fmt.Errorf("browserless pdf returned empty body")
@@ -241,6 +249,9 @@ func escapeHTML(s string) string {
 // RenderMarkdownToPdf renders a markdown document to PDF bytes using the
 // platform's configured renderer (headless-Chromium sidecar by default).
 func (h *ProdHostAPI) RenderMarkdownToPdf(ctx context.Context, markdown string, options PdfRenderOptions) ([]byte, error) {
+	if len(markdown) > maxPdfMarkdownBytes {
+		return nil, fmt.Errorf("markdown exceeds the %d-byte pdf limit", maxPdfMarkdownBytes)
+	}
 	if h.pdfRenderer == nil {
 		return nil, fmt.Errorf("pdf renderer not configured")
 	}

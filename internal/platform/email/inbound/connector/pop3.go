@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -46,10 +47,15 @@ func (c *authNoopSkipper) Auth(user, password string) error {
 
 type pop3ConnFactory func(Account) (pop3Connection, error)
 
+// DefaultPOP3MaxMessageSize bounds a single message body.
+const DefaultPOP3MaxMessageSize = int64(10 << 20) // 10 MiB
+
 // POP3Fetcher streams POP3/POP3S mailboxes into the inbound pipeline.
 type POP3Fetcher struct {
 	deleteAfterFetch bool
 	dialTimeout      time.Duration
+	fetchTimeout     time.Duration
+	maxMessageSize   int64
 	now              func() time.Time
 	logger           *log.Logger
 	newConn          pop3ConnFactory
@@ -64,6 +70,8 @@ func NewPOP3Fetcher(opts ...POP3FetcherOption) *POP3Fetcher {
 	f := &POP3Fetcher{
 		deleteAfterFetch: true,
 		dialTimeout:      5 * time.Second,
+		fetchTimeout:     2 * time.Minute,
+		maxMessageSize:   DefaultPOP3MaxMessageSize,
 		now:              func() time.Time { return time.Now().UTC() },
 		logger:           log.Default(),
 		breakers:         circuitbreaker.NewRegistry(),
@@ -99,6 +107,20 @@ func WithPOP3DialTimeout(timeout time.Duration) POP3FetcherOption {
 	return func(f *POP3Fetcher) {
 		if timeout > 0 {
 			f.dialTimeout = timeout
+		}
+	}
+}
+
+// WithPOP3MaxMessageSize bounds a single message body (<=0 disables).
+func WithPOP3MaxMessageSize(n int64) POP3FetcherOption {
+	return func(f *POP3Fetcher) { f.maxMessageSize = n }
+}
+
+// WithPOP3FetchTimeout bounds the whole Fetch operation (<=0 disables).
+func WithPOP3FetchTimeout(timeout time.Duration) POP3FetcherOption {
+	return func(f *POP3Fetcher) {
+		if timeout > 0 {
+			f.fetchTimeout = timeout
 		}
 	}
 }
@@ -171,13 +193,31 @@ func (f *POP3Fetcher) Fetch(ctx context.Context, account Account, handler Handle
 		return nil
 	}
 
+	// Bound the whole fetch; the underlying connection has no ctx, so the
+	// deadline is enforced before/after each network call and the dialer
+	// sets a connection deadline (see defaultConnFactory).
+	fetchCtx := ctx
+	if f.fetchTimeout > 0 {
+		var cancel context.CancelFunc
+		fetchCtx, cancel = context.WithTimeout(ctx, f.fetchTimeout)
+		defer cancel()
+	}
+
 	for _, meta := range msgs {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := fetchCtx.Err(); err != nil {
+			return err
+		}
+		// Reject on the server-reported size before loading the body.
+		if f.maxMessageSize > 0 && int64(meta.Size) > f.maxMessageSize {
+			protoErr = fmt.Errorf("pop3 message %d exceeds max size %d bytes (reported %d)", meta.ID, f.maxMessageSize, meta.Size)
+			return protoErr
 		}
 
 		payload, err := conn.RetrRaw(meta.ID)
 		if err != nil {
+			if fetchCtx.Err() != nil {
+				return fetchCtx.Err()
+			}
 			if isMissingPOP3Message(err) {
 				if f.logger != nil {
 					f.logger.Printf("pop3 retr skipped %d: %v", meta.ID, err)
@@ -185,6 +225,12 @@ func (f *POP3Fetcher) Fetch(ctx context.Context, account Account, handler Handle
 				continue
 			}
 			protoErr = fmt.Errorf("pop3 retr %d: %w", meta.ID, err)
+			return protoErr
+		}
+
+		// Servers can lie about size: re-check the actual payload.
+		if f.maxMessageSize > 0 && int64(payload.Len()) > f.maxMessageSize {
+			protoErr = fmt.Errorf("pop3 message %d exceeds max size %d bytes (actual %d)", meta.ID, f.maxMessageSize, payload.Len())
 			return protoErr
 		}
 
@@ -210,7 +256,7 @@ func (f *POP3Fetcher) Fetch(ctx context.Context, account Account, handler Handle
 		}
 		msg.WithAccount(account)
 
-		if err := handler.Handle(ctx, msg); err != nil {
+		if err := handler.Handle(fetchCtx, msg); err != nil {
 			return fmt.Errorf("postmaster handler failed for %s: %w", uid, err)
 		}
 		if f.deleteAfterFetch {
@@ -244,17 +290,46 @@ func (f *POP3Fetcher) defaultConnFactory(account Account) (pop3Connection, error
 			port = 110
 		}
 	}
-	client := pop3.New(pop3.Opt{
+	opt := pop3.Opt{
 		Host:        account.Host,
 		Port:        port,
 		DialTimeout: f.dialTimeout,
 		TLSEnabled:  usePOP3TLS(account.Type),
-	})
+	}
+	// pop3.Dialer has no ctx: wrap the dialer so a fresh connection gets
+	// an absolute deadline, bounding a hung server mid-fetch.
+	if f.fetchTimeout > 0 {
+		opt.Dialer = &pop3DeadlineDialer{
+			dialer: &net.Dialer{Timeout: f.dialTimeout},
+			// fetchTimeout is an upper bound for the whole Fetch, so a
+			// connection deadline of the same length never fires early
+			// for a single in-flight command in practice, and does fire
+			// for a server that stalls indefinitely.
+			deadline: f.fetchTimeout,
+		}
+	}
+	client := pop3.New(opt)
 	conn, err := client.NewConn()
 	if err != nil {
 		return nil, err
 	}
 	return &authNoopSkipper{Conn: conn}, nil
+}
+
+type pop3DeadlineDialer struct {
+	dialer   *net.Dialer
+	deadline time.Duration
+}
+
+func (d *pop3DeadlineDialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := d.dialer.Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	if d.deadline > 0 {
+		_ = conn.SetDeadline(time.Now().Add(d.deadline))
+	}
+	return conn, nil
 }
 
 func validateAccount(account Account) error {

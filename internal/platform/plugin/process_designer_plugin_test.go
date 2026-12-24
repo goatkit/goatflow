@@ -2,6 +2,7 @@ package plugin_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	_ "github.com/mattn/go-sqlite3"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,9 +40,32 @@ func loadProcessDesignerPlugin(t *testing.T, withDB bool) *plugin.Manager {
 		}
 		db, err := database.GetDB()
 		require.NoError(t, err)
+		// Enable persists the switch via savePluginSwitch, which requires
+		// the sysconfig_default seed row (production seeds it at Register
+		// via seedPluginSwitch). Insert the same full row; tolerate an
+		// existing row from a previous run.
+		_, _ = db.Exec(database.ConvertPlaceholders(`
+			INSERT INTO sysconfig_default
+			(name, description, navigation, is_invisible, is_readonly, is_required, is_valid,
+			 has_configlevel, user_modification_possible, user_modification_active,
+			 xml_content_raw, xml_content_parsed, xml_filename, effective_value,
+			 is_dirty, exclusive_lock_guid, create_by, change_by, create_time, change_time)
+			VALUES (?, ?, ?, 1, 0, 0, 1, 0, 1, 0, '', '', '', ?, 0, '', 1, 1, NOW(), NOW())`),
+			"Plugin::process-designer::Enabled", "Plugin enabled state", "0")
 		prod = plugin.NewProdHostAPI(plugin.WithDB("default", db))
 	} else {
-		prod = plugin.NewProdHostAPI()
+		// DB-less, but with a minimal in-memory sysconfig so Enable can
+		// persist the switch (Enable returns the persistence error).
+		db, err := sql.Open("sqlite3", ":memory:")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		_, err = db.Exec(database.ConvertPlaceholders(`CREATE TABLE sysconfig_default (id INTEGER PRIMARY KEY, name TEXT, is_valid INTEGER, effective_value TEXT)`))
+		require.NoError(t, err)
+		_, err = db.Exec(database.ConvertPlaceholders(`CREATE TABLE sysconfig_modified (sysconfig_default_id INTEGER, name TEXT, user_id INTEGER, effective_value TEXT, is_valid INTEGER, user_modification_active INTEGER, is_dirty INTEGER, reset_to_default INTEGER, create_by INTEGER, change_by INTEGER, create_time TEXT, change_time TEXT)`))
+		require.NoError(t, err)
+		_, err = db.Exec(database.ConvertPlaceholders(`INSERT INTO sysconfig_default (id, name, is_valid, effective_value) VALUES (1, 'Plugin::process-designer::Enabled', 1, '0')`))
+		require.NoError(t, err)
+		prod = plugin.NewProdHostAPI(plugin.WithDB("default", db))
 	}
 	mgr := plugin.NewManager(prod)
 	prod.PluginManager = mgr

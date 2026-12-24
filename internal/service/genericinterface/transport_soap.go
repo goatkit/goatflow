@@ -7,12 +7,34 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/webhook"
 )
+
+// xmlNCName matches an XML NCName without a namespace prefix: names are
+// interpolated as element names, so anything else (e.g. "x</evil>") must
+// be rejected rather than escaped into the markup.
+var xmlNCName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]*$`)
+
+func validateXMLName(kind, name string) error {
+	if !xmlNCName.MatchString(name) {
+		return fmt.Errorf("invalid %s %q: not an XML NCName", kind, name)
+	}
+	return nil
+}
+
+func validateSOAPNamespace(namespace string) error {
+	u, err := url.Parse(namespace)
+	if err != nil || u.Scheme == "" || u.Host == "" || !strings.HasPrefix(u.Scheme, "http") {
+		return fmt.Errorf("invalid SOAP namespace %q: must be an http(s) URL", namespace)
+	}
+	return nil
+}
 
 // SOAPTransport implements the Transport interface for SOAP web services.
 type SOAPTransport struct {
@@ -121,13 +143,13 @@ func (t *SOAPTransport) Execute(ctx context.Context, config models.TransportHTTP
 	}
 
 	// Apply per-request timeout via context without mutating shared t.client.
-	if config.Timeout != "" {
-		if timeout, err := time.ParseDuration(config.Timeout + "s"); err == nil && timeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-			req = req.WithContext(ctx)
-		}
+	var cancel context.CancelFunc
+	req, cancel, err = applyTimeout(ctx, req, config.Timeout)
+	if err != nil {
+		return nil, err
+	}
+	if cancel != nil {
+		defer cancel()
 	}
 
 	// Execute request
@@ -138,9 +160,9 @@ func (t *SOAPTransport) Execute(ctx context.Context, config models.TransportHTTP
 	defer resp.Body.Close()
 
 	// Read bounded response body
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGIResponseBodyBytes))
+	respBody, err := readBoundedBody(resp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
 
 	// Build response
@@ -181,29 +203,54 @@ func (t *SOAPTransport) Execute(ctx context.Context, config models.TransportHTTP
 	return response, nil
 }
 
-// buildSOAPBody creates the SOAP body XML for the request.
+// buildSOAPBody creates the SOAP body XML for the request. Element names
+// must be XML NCNames and the namespace an http(s) URL; the body is built
+// with encoding/xml so values are escaped by the encoder, never by string
+// interpolation of attacker-controlled names.
 func (t *SOAPTransport) buildSOAPBody(config models.TransportHTTPConfig, request *Request) ([]byte, error) {
 	namespace := config.NameSpace
 	if namespace == "" {
 		namespace = "http://tempuri.org/"
 	}
-
-	var buf bytes.Buffer
-
-	// Start operation element with namespace
-	operationName := request.Operation
-	buf.WriteString(fmt.Sprintf(`<%s xmlns="%s">`, operationName, namespace))
-
-	// Add parameters from request data
-	for key, value := range request.Data {
-		buf.WriteString(fmt.Sprintf("<%s>", key))
-		buf.WriteString(t.escapeXML(fmt.Sprintf("%v", value)))
-		buf.WriteString(fmt.Sprintf("</%s>", key))
+	if err := validateSOAPNamespace(namespace); err != nil {
+		return nil, err
+	}
+	if err := validateXMLName("SOAP operation", request.Operation); err != nil {
+		return nil, err
+	}
+	for key := range request.Data {
+		if err := validateXMLName("SOAP parameter", key); err != nil {
+			return nil, err
+		}
 	}
 
-	// Close operation element
-	buf.WriteString(fmt.Sprintf("</%s>", operationName))
-
+	var buf bytes.Buffer
+	enc := xml.NewEncoder(&buf)
+	// The xmlns attribute is an attribute, not an element name; Encoder
+	// escapes its value.
+	if err := enc.EncodeToken(xml.StartElement{
+		Name: xml.Name{Local: request.Operation},
+		Attr: []xml.Attr{{Name: xml.Name{Local: "xmlns"}, Value: namespace}},
+	}); err != nil {
+		return nil, err
+	}
+	for key, value := range request.Data {
+		if err := enc.EncodeToken(xml.StartElement{Name: xml.Name{Local: key}}); err != nil {
+			return nil, err
+		}
+		if err := enc.EncodeToken(xml.CharData(fmt.Sprintf("%v", value))); err != nil {
+			return nil, err
+		}
+		if err := enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: key}}); err != nil {
+			return nil, err
+		}
+	}
+	if err := enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: request.Operation}}); err != nil {
+		return nil, err
+	}
+	if err := enc.Flush(); err != nil {
+		return nil, err
+	}
 	return buf.Bytes(), nil
 }
 
@@ -319,7 +366,10 @@ func (t *SOAPTransport) escapeXML(s string) string {
 	return buf.String()
 }
 
-// applyAuth applies authentication to the request.
+// applyAuth applies authentication to the request. Bearer carries a
+// pre-fetched token in APIKey; OAuth2 and JWT have no token flow in this
+// transport and fail loudly instead of silently sending an unauthenticated
+// request.
 func (t *SOAPTransport) applyAuth(req *http.Request, auth models.AuthConfig) error {
 	switch auth.AuthType {
 	case "BasicAuth":
@@ -334,8 +384,19 @@ func (t *SOAPTransport) applyAuth(req *http.Request, auth models.AuthConfig) err
 			}
 			req.Header.Set(header, auth.APIKey)
 		}
+	case "Bearer":
+		if auth.APIKey == "" {
+			return fmt.Errorf("Bearer authentication configured but no token (set api_key to a pre-fetched token)")
+		}
+		req.Header.Set("Authorization", "Bearer "+auth.APIKey)
+	case "OAuth2":
+		return fmt.Errorf("OAuth2 authentication is not supported by this transport: fetch a token and use Bearer instead")
+	case "JWT":
+		return fmt.Errorf("JWT authentication is not supported by this transport")
 	case "":
 		// No authentication
+	default:
+		return fmt.Errorf("unsupported authentication type %q", auth.AuthType)
 	}
 	return nil
 }

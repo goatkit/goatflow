@@ -19,6 +19,17 @@ type ExecutionContext struct {
 	DB   *SafeDBInterface       `json:"db"`
 }
 
+// Caps on a single lambda query result, so one query cannot exhaust memory
+// by returning an unbounded result set.
+const (
+	MaxLambdaQueryRows  = 1000
+	MaxLambdaQueryBytes = 1 << 20 // 1 MiB of estimated value payload
+)
+
+// defaultLambdaQueryTimeout bounds a query when the caller's context has
+// no earlier deadline.
+const defaultLambdaQueryTimeout = 5 * time.Second
+
 // SafeDBInterface provides read-only database access for lambda functions.
 type SafeDBInterface struct {
 	db     database.IDatabase
@@ -101,8 +112,9 @@ func (e *Engine) ExecuteLambda(code string, execCtx ExecutionContext, config Lam
 	timeoutCtx, cancel := context.WithTimeout(e.ctx, time.Duration(config.TimeoutMs)*time.Millisecond)
 	defer cancel()
 
-	// Inject safe global objects
-	if err := e.injectGlobals(runtime, execCtx); err != nil {
+	// Inject safe global objects, bound to the execution timeout so a
+	// query cannot outlive the lambda itself.
+	if err := e.injectGlobals(runtime, execCtx, timeoutCtx); err != nil {
 		return "", fmt.Errorf("lambda setup error: %w", err)
 	}
 
@@ -149,7 +161,7 @@ func (e *Engine) ExecuteLambda(code string, execCtx ExecutionContext, config Lam
 }
 
 // injectGlobals provides safe access to data and utilities in the JavaScript context.
-func (e *Engine) injectGlobals(runtime *goja.Runtime, execCtx ExecutionContext) error {
+func (e *Engine) injectGlobals(runtime *goja.Runtime, execCtx ExecutionContext, queryCtx context.Context) error {
 	// Set item data directly as JavaScript object
 	if err := runtime.Set("item", execCtx.Item); err != nil {
 		return err
@@ -160,14 +172,14 @@ func (e *Engine) injectGlobals(runtime *goja.Runtime, execCtx ExecutionContext) 
 
 	// Add queryRow method
 	if err := dbObj.Set("queryRow", func(call goja.FunctionCall) goja.Value {
-		return e.handleQueryRow(runtime, call, execCtx.DB)
+		return e.handleQueryRow(runtime, call, execCtx.DB, queryCtx)
 	}); err != nil {
 		return err
 	}
 
 	// Add query method
 	if err := dbObj.Set("query", func(call goja.FunctionCall) goja.Value {
-		return e.handleQuery(runtime, call, execCtx.DB)
+		return e.handleQuery(runtime, call, execCtx.DB, queryCtx)
 	}); err != nil {
 		return err
 	}
@@ -204,127 +216,104 @@ func (e *Engine) injectUtilities(runtime *goja.Runtime) error {
 	})
 }
 
+// jsArgs converts JS arguments preserving Go types via Export(): numbers
+// stay numeric, booleans stay boolean, null stays nil — stringifying them
+// (the old behaviour) broke typed comparisons in SQL.
+func jsArgs(call goja.FunctionCall) []interface{} {
+	args := make([]interface{}, len(call.Arguments)-1)
+	for i := 1; i < len(call.Arguments); i++ {
+		args[i-1] = call.Arguments[i].Export()
+	}
+	return args
+}
+
 // handleQueryRow executes a single-row query safely.
-func (e *Engine) handleQueryRow(runtime *goja.Runtime, call goja.FunctionCall, db *SafeDBInterface) goja.Value {
+func (e *Engine) handleQueryRow(runtime *goja.Runtime, call goja.FunctionCall, db *SafeDBInterface, queryCtx context.Context) goja.Value {
 	if len(call.Arguments) < 1 {
 		return runtime.ToValue("Error: queryRow requires at least 1 argument")
 	}
-
+	if db == nil || db.db == nil {
+		return runtime.ToValue("Error: no database available")
+	}
 	query := call.Arguments[0].String()
-
-	// Validate query is safe (read-only)
 	if !isReadOnlyQuery(query) {
 		return runtime.ToValue("Error: Only SELECT queries are allowed")
 	}
-
-	// Execute query with parameters
-	args := make([]interface{}, len(call.Arguments)-1)
-	for i := 1; i < len(call.Arguments); i++ {
-		args[i-1] = call.Arguments[i].String()
+	if queryCtx == nil {
+		queryCtx = context.Background()
 	}
-
-	result, err := db.QueryRow(query, args...)
+	result, err := db.QueryRowContext(queryCtx, query, jsArgs(call)...)
 	if err != nil {
 		if db.SQLError() != nil {
 			panic(runtime.NewGoError(err))
 		}
 		return runtime.ToValue(fmt.Sprintf("Error: %v", err))
 	}
-
-	// Convert result to JavaScript object
 	if len(result.data) == 0 {
 		return runtime.ToValue("")
 	}
-
-	// For single values, return the value directly
+	// For single values, return the value directly, preserving its type.
 	if len(result.data) == 1 {
 		for _, value := range result.data {
-			return runtime.ToValue(fmt.Sprintf("%v", value))
+			return runtime.ToValue(value)
 		}
 	}
-
-	// For multiple columns, return as object
+	// For multiple columns, return as object.
 	return runtime.ToValue(result.data)
 }
 
 // handleQuery executes a multi-row query safely.
-func (e *Engine) handleQuery(runtime *goja.Runtime, call goja.FunctionCall, db *SafeDBInterface) goja.Value {
+func (e *Engine) handleQuery(runtime *goja.Runtime, call goja.FunctionCall, db *SafeDBInterface, queryCtx context.Context) goja.Value {
 	if len(call.Arguments) < 1 {
 		return runtime.ToValue("Error: query requires at least 1 argument")
 	}
-
+	if db == nil || db.db == nil {
+		return runtime.ToValue("Error: no database available")
+	}
 	query := call.Arguments[0].String()
-
-	// Validate query is safe (read-only)
 	if !isReadOnlyQuery(query) {
 		return runtime.ToValue("Error: Only SELECT queries are allowed")
 	}
-
-	// Execute query with parameters
-	args := make([]interface{}, len(call.Arguments)-1)
-	for i := 1; i < len(call.Arguments); i++ {
-		args[i-1] = call.Arguments[i].String()
+	if queryCtx == nil {
+		queryCtx = context.Background()
 	}
-
-	result, err := db.Query(query, args...)
+	result, err := db.QueryContext(queryCtx, query, jsArgs(call)...)
 	if err != nil {
 		if db.SQLError() != nil {
 			panic(runtime.NewGoError(err))
 		}
 		return runtime.ToValue(fmt.Sprintf("Error: %v", err))
 	}
-
-	// Convert results to JavaScript array
+	// Convert results to JavaScript array.
 	return runtime.ToValue(result.rows)
 }
 
 // QueryRow executes a query that returns a single row inside a read-only transaction.
 func (db *SafeDBInterface) QueryRow(query string, args ...interface{}) (*SafeRow, error) {
-	if !isReadOnlyQuery(query) {
-		return nil, fmt.Errorf("only SELECT queries are allowed")
-	}
-	if err := db.checkPortableSQL(query); err != nil {
-		return nil, err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	tx, err := db.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	row := tx.QueryRow(ctx, query, args...)
-
-	result := &SafeRow{
-		data: make(map[string]interface{}),
-	}
-
-	var value interface{}
-	if err := row.Scan(&value); err != nil {
-		if err == sql.ErrNoRows {
-			return result, nil
-		}
-		return nil, err
-	}
-
-	result.data["value"] = textValue(value)
-	return result, nil
+	return db.QueryRowContext(context.Background(), query, args...)
 }
 
-// Query executes a query that returns multiple rows inside a read-only transaction.
-func (db *SafeDBInterface) Query(query string, args ...interface{}) (*SafeRows, error) {
+// QueryRowContext executes a query that returns a single row inside a
+// read-only transaction, bound to ctx (capped at defaultLambdaQueryTimeout).
+// All returned columns are scanned, not just the first.
+func (db *SafeDBInterface) QueryRowContext(ctx context.Context, query string, args ...interface{}) (*SafeRow, error) {
+	if db == nil || db.db == nil {
+		return nil, fmt.Errorf("no database available")
+	}
 	if !isReadOnlyQuery(query) {
 		return nil, fmt.Errorf("only SELECT queries are allowed")
 	}
 	if err := db.checkPortableSQL(query); err != nil {
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultLambdaQueryTimeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	tx, err := db.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -338,34 +327,118 @@ func (db *SafeDBInterface) Query(query string, args ...interface{}) (*SafeRows, 
 	}
 	defer rows.Close()
 
-	result := &SafeRows{
-		rows: make([]map[string]interface{}, 0),
+	result := &SafeRow{data: make(map[string]interface{})}
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return result, nil // no rows: empty result, as before
+	}
+	columns, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	values := make([]interface{}, len(columns))
+	valuePtrs := make([]interface{}, len(columns))
+	for i := range values {
+		valuePtrs[i] = &values[i]
+	}
+	if err := rows.Scan(valuePtrs...); err != nil {
+		return nil, err
+	}
+	for i, col := range columns {
+		result.data[col] = textValue(values[i])
+	}
+	return result, rows.Err()
+}
+
+// Query executes a query that returns multiple rows inside a read-only transaction.
+func (db *SafeDBInterface) Query(query string, args ...interface{}) (*SafeRows, error) {
+	return db.QueryContext(context.Background(), query, args...)
+}
+
+// QueryContext executes a query inside a read-only transaction, bound to
+// ctx (capped at defaultLambdaQueryTimeout). Results are capped at
+// MaxLambdaQueryRows rows / MaxLambdaQueryBytes estimated payload; hitting
+// a cap is an error, not silent truncation.
+func (db *SafeDBInterface) QueryContext(ctx context.Context, query string, args ...interface{}) (*SafeRows, error) {
+	if db == nil || db.db == nil {
+		return nil, fmt.Errorf("no database available")
+	}
+	if !isReadOnlyQuery(query) {
+		return nil, fmt.Errorf("only SELECT queries are allowed")
+	}
+	if err := db.checkPortableSQL(query); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultLambdaQueryTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
+	tx, err := db.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := &SafeRows{rows: make([]map[string]interface{}, 0)}
 	columns, err := rows.Columns()
 	if err != nil {
 		return nil, err
 	}
 
+	var totalBytes int64
 	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(result.rows) >= MaxLambdaQueryRows {
+			return nil, fmt.Errorf("lambda query result exceeds %d row limit", MaxLambdaQueryRows)
+		}
 		values := make([]interface{}, len(columns))
 		valuePtrs := make([]interface{}, len(columns))
 		for i := range values {
 			valuePtrs[i] = &values[i]
 		}
-
 		if err := rows.Scan(valuePtrs...); err != nil {
 			return nil, err
 		}
-
-		rowData := make(map[string]interface{})
+		rowData := make(map[string]interface{}, len(columns))
 		for i, col := range columns {
 			rowData[col] = textValue(values[i])
+			totalBytes += estimatedSize(values[i])
+		}
+		if totalBytes > MaxLambdaQueryBytes {
+			return nil, fmt.Errorf("lambda query result exceeds %d byte limit", MaxLambdaQueryBytes)
 		}
 		result.rows = append(result.rows, rowData)
 	}
-
 	return result, rows.Err()
+}
+
+// estimatedSize is a cheap payload estimate for the byte cap.
+func estimatedSize(v interface{}) int64 {
+	switch t := v.(type) {
+	case nil:
+		return 0
+	case []byte:
+		return int64(len(t))
+	case string:
+		return int64(len(t))
+	default:
+		return int64(len(fmt.Sprintf("%v", v)))
+	}
 }
 
 // textValue turns driver byte slices into strings: MySQL returns VARCHAR/TEXT
@@ -383,79 +456,105 @@ func NewSafeDBInterface(db database.IDatabase) *SafeDBInterface {
 	return &SafeDBInterface{db: db}
 }
 
-// isReadOnlyQuery validates that a query is safe (read-only).
+var readOnlyDangerousKeywords = []string{
+	"INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE",
+	"TRUNCATE", "REPLACE", "MERGE", "CALL", "EXEC", "EXECUTE",
+	"WITH", "INTO", "PRAGMA", "VACUUM", "ATTACH", "DETACH",
+	"GRANT", "REVOKE", "COPY", "REINDEX",
+}
+
+// isReadOnlyQuery validates that a query is safe (read-only). Comments and
+// string literals are stripped and all whitespace collapsed to a single
+// space before scanning, so `SELECT/**/INTO` or `SELECT\tINTO` cannot
+// smuggle a keyword past the check.
 func isReadOnlyQuery(query string) bool {
-	// Convert to lowercase for case-insensitive checking
-	q := query
-	if len(q) < 6 {
+	norm := normalizeSQLForCheck(query)
+	if norm == "" {
 		return false
 	}
-
-	// Trim whitespace and get first word
-	q = " " + q + " " // Add spaces for boundary checking
-
-	// Allow only SELECT statements
-	// Block INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, etc.
-	dangerous := []string{
-		" INSERT ", " UPDATE ", " DELETE ", " DROP ", " ALTER ",
-		" CREATE ", " TRUNCATE ", " REPLACE ", " MERGE ", " CALL ",
-		" EXEC ", " EXECUTE ", " WITH ",
+	fields := strings.Fields(norm)
+	if len(fields) == 0 || !strings.EqualFold(fields[0], "SELECT") {
+		return false
 	}
-
-	queryUpper := " " + strings.ToUpper(q) + " "
-	for _, danger := range dangerous {
-		if contains(queryUpper, danger) {
+	padded := " " + strings.ToUpper(norm) + " "
+	for _, kw := range readOnlyDangerousKeywords {
+		if strings.Contains(padded, " "+kw+" ") {
 			return false
 		}
 	}
-
-	// Must start with SELECT (after whitespace)
-	trimmed := query
-	for len(trimmed) > 0 && (trimmed[0] == ' ' || trimmed[0] == '\t' || trimmed[0] == '\n') {
-		trimmed = trimmed[1:]
-	}
-
-	if len(trimmed) < 6 {
-		return false
-	}
-
-	return (trimmed[0] == 'S' || trimmed[0] == 's') &&
-		(trimmed[1] == 'E' || trimmed[1] == 'e') &&
-		(trimmed[2] == 'L' || trimmed[2] == 'l') &&
-		(trimmed[3] == 'E' || trimmed[3] == 'e') &&
-		(trimmed[4] == 'C' || trimmed[4] == 'c') &&
-		(trimmed[5] == 'T' || trimmed[5] == 't')
+	return true
 }
 
-// contains checks if s contains substr (case insensitive).
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr ||
-		len(s) > len(substr) && (indexOf(s, substr) >= 0))
-}
-
-// indexOf returns the index of substr in s, -1 if not found (case insensitive).
-func indexOf(s, substr string) int {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		match := true
-		for j := 0; j < len(substr); j++ {
-			if s[i+j] >= 'A' && s[i+j] <= 'Z' {
-				if s[i+j]+32 != substr[j] && s[i+j] != substr[j] {
-					match = false
-					break
-				}
-			} else if s[i+j] >= 'a' && s[i+j] <= 'z' {
-				if s[i+j] != substr[j] && s[i+j]-32 != substr[j] {
-					match = false
-					break
-				}
-			} else if s[i+j] != substr[j] {
-				match = false
-				break
+// normalizeSQLForCheck upper-cases nothing (caller does), collapses every
+// run of whitespace to one space, replaces SQL comments with a space, and
+// replaces string/identifier literals with a placeholder so keywords inside
+// them are neither false positives nor hiding places.
+func normalizeSQLForCheck(query string) string {
+	var b strings.Builder
+	pendingSpace := false
+	flushSpace := func() {
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+	}
+	runes := []rune(query)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		// Line comment: -- ... \n
+		if c == '-' && i+1 < len(runes) && runes[i+1] == '-' {
+			for i < len(runes) && runes[i] != '\n' {
+				i++
 			}
+			pendingSpace = true
+			continue
 		}
-		if match {
-			return i
+		// Block comment: /* ... */
+		if c == '/' && i+1 < len(runes) && runes[i+1] == '*' {
+			i += 2
+			for i+1 < len(runes) && !(runes[i] == '*' && runes[i+1] == '/') {
+				i++
+			}
+			i++ // skip closing '/'
+			pendingSpace = true
+			continue
 		}
+		// String literal '...' ('' is an escaped quote) -> placeholder.
+		if c == '\'' {
+			i++
+			for i < len(runes) {
+				if runes[i] == '\'' {
+					if i+1 < len(runes) && runes[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					break
+				}
+				i++
+			}
+			flushSpace()
+			b.WriteString("'?'")
+			pendingSpace = true
+			continue
+		}
+		// Quoted identifier "..." or `...` -> placeholder.
+		if c == '"' || c == '`' {
+			quote := c
+			i++
+			for i < len(runes) && runes[i] != quote {
+				i++
+			}
+			flushSpace()
+			b.WriteString("`?`")
+			pendingSpace = true
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			pendingSpace = true
+			continue
+		}
+		flushSpace()
+		b.WriteRune(c)
 	}
-	return -1
+	return strings.TrimSpace(b.String())
 }

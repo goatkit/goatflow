@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -29,26 +31,31 @@ type OidcConfig struct {
 	ClaimGroups   string
 	AutoProvision bool
 	UserTable     string
+	// PrivilegedGroupAllowList names the privileged groups (currently
+	// "admin") an IdP group claim may grant. Claim values for privileged
+	// groups not in this list are dropped before syncing; with the default
+	// empty list no claim can grant a privileged group.
+	PrivilegedGroupAllowList []string
 }
 
 // oidcProvider implements both AuthProvider and OIDCProvider interfaces.
 type oidcProvider struct {
-	discoveryURL  string
-	clientID      string
-	clientSecret  string
-	redirectURL   string
-	scopes        string
-	claimEmail    string
-	claimName     string
-	claimGroups   string
-	autoProvision bool
-	userTable     string
-	db            *sql.DB
-	provider      *oidc.Provider
-	stateStore    StateStore
-	oidcClient    *http.Client
-	userRepo      UserLookup
-	name          string
+	discoveryURL             string
+	clientID                 string
+	clientSecret             string
+	redirectURL              string
+	scopes                   string
+	claimEmail               string
+	claimName                string
+	claimGroups              string
+	autoProvision            bool
+	userTable                string
+	db                       *sql.DB
+	stateStore               StateStore
+	privilegedGroupAllowList []string
+	oidcClient               *http.Client
+	userRepo                 UserLookup
+	name                     string
 }
 
 // NewOidcProvider creates a new OIDC provider.
@@ -67,21 +74,22 @@ func NewOidcProvider(cfg *OidcConfig, deps ProviderDependencies) *oidcProvider {
 		client = idpHTTPClient
 	}
 	return &oidcProvider{
-		discoveryURL:  discoveryURL,
-		clientID:      cfg.ClientID,
-		clientSecret:  cfg.ClientSecret,
-		redirectURL:   cfg.RedirectURL,
-		scopes:        scopes,
-		claimEmail:    cfg.ClaimEmail,
-		claimName:     cfg.ClaimName,
-		claimGroups:   cfg.ClaimGroups,
-		autoProvision: cfg.AutoProvision,
-		userTable:     cfg.UserTable,
-		db:            deps.DB,
-		stateStore:    deps.StateStore,
-		oidcClient:    client,
-		userRepo:      deps.UserRepo,
-		name:          "oidc",
+		discoveryURL:             discoveryURL,
+		clientID:                 cfg.ClientID,
+		clientSecret:             cfg.ClientSecret,
+		redirectURL:              cfg.RedirectURL,
+		scopes:                   scopes,
+		claimEmail:               cfg.ClaimEmail,
+		claimName:                cfg.ClaimName,
+		claimGroups:              cfg.ClaimGroups,
+		autoProvision:            cfg.AutoProvision,
+		userTable:                cfg.UserTable,
+		privilegedGroupAllowList: cfg.PrivilegedGroupAllowList,
+		db:                       deps.DB,
+		stateStore:               deps.StateStore,
+		oidcClient:               client,
+		userRepo:                 deps.UserRepo,
+		name:                     "oidc",
 	}
 }
 
@@ -144,7 +152,12 @@ func (p *oidcProvider) StartAuthFlow(ctx context.Context, state, codeVerifier st
 	if err != nil {
 		return "", fmt.Errorf("discover OIDC provider: %w", err)
 	}
-	p.provider = provider
+
+	// Bind the id_token to this login attempt: generate a nonce, send it
+	// with the authorization request and keep it in the state entry so
+	// CompleteAuthFlow can check it against the returned id_token.
+	nonce := generateRandomToken()
+	p.storeNonce(state, nonce)
 
 	oauthCfg := oauth2.Config{
 		ClientID:     p.clientID,
@@ -154,7 +167,28 @@ func (p *oidcProvider) StartAuthFlow(ctx context.Context, state, codeVerifier st
 		Endpoint:     provider.Endpoint(),
 	}
 
-	return oauthCfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(codeVerifier)), nil
+	return oauthCfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(codeVerifier), oauth2.SetAuthURLParam("nonce", nonce)), nil
+}
+
+// storeNonce records the nonce generated for one authorization request in
+// the state entry the handler stored before calling StartAuthFlow. Without
+// a stored entry (no state store, or an unknown state) there is nothing to
+// bind the nonce to and CompleteAuthFlow will fail closed.
+func (p *oidcProvider) storeNonce(state, nonce string) {
+	if p.stateStore == nil {
+		return
+	}
+	entry, ok := p.stateStore.GetState(state)
+	if !ok {
+		return
+	}
+	if _, ok := p.stateStore.ConsumeState(state); !ok {
+		return
+	}
+	entry.Nonce = nonce
+	if err := p.stateStore.StoreState(state, entry); err != nil {
+		log.Printf("oidc: store nonce for state: %v", err)
+	}
 }
 
 // CompleteAuthFlow exchanges an authorization code for a user.
@@ -175,13 +209,13 @@ func (p *oidcProvider) CompleteAuthFlow(ctx context.Context, code, state string)
 		done(idpErr)
 	}()
 
-	if p.provider == nil {
-		var err error
-		p.provider, err = oidc.NewProvider(ctx, p.discoveryURL)
-		if err != nil {
-			idpErr = fmt.Errorf("discover OIDC provider: %w", err)
-			return nil, idpErr
-		}
+	// Discover fresh for this flow: a provider cached on the struct would
+	// be shared between concurrent flows and could serve another flow's
+	// endpoints.
+	provider, err := oidc.NewProvider(ctx, p.discoveryURL)
+	if err != nil {
+		idpErr = fmt.Errorf("discover OIDC provider: %w", err)
+		return nil, idpErr
 	}
 
 	config := oauth2.Config{
@@ -189,7 +223,7 @@ func (p *oidcProvider) CompleteAuthFlow(ctx context.Context, code, state string)
 		ClientSecret: p.clientSecret,
 		Scopes:       splitScopes(p.scopes),
 		RedirectURL:  p.redirectURL,
-		Endpoint:     p.provider.Endpoint(),
+		Endpoint:     provider.Endpoint(),
 	}
 
 	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(codeVerifier))
@@ -204,11 +238,18 @@ func (p *oidcProvider) CompleteAuthFlow(ctx context.Context, code, state string)
 		return nil, idpErr
 	}
 
-	rawIDToken, err := p.provider.Verifier(&oidc.Config{
+	rawIDToken, err := provider.Verifier(&oidc.Config{
 		ClientID: p.clientID,
 	}).Verify(ctx, idToken)
 	if err != nil {
 		idpErr = fmt.Errorf("verify ID token: %w", err)
+		return nil, idpErr
+	}
+	// The id_token must answer the nonce StartAuthFlow sent for this
+	// login; a missing or different nonce means the token was issued for
+	// another flow (or replayed) and must not be trusted.
+	if err := checkIDTokenNonce(entry.Nonce, rawIDToken.Nonce); err != nil {
+		idpErr = err
 		return nil, idpErr
 	}
 	done(nil)
@@ -231,9 +272,12 @@ func (p *oidcProvider) CompleteAuthFlow(ctx context.Context, code, state string)
 		return nil, fmt.Errorf("parse ID token claims: %w", err)
 	}
 
-	email, _ := claimsMap[emailClaimKey].(string)
-	if email == "" {
-		return nil, fmt.Errorf("no %s claim in ID token", emailClaimKey)
+	// The email is the identity key: an IdP may assert any address in the
+	// claim, so it must be explicitly verified before it may match or
+	// provision a local account.
+	email, err := verifiedEmailClaim(claimsMap, emailClaimKey)
+	if err != nil {
+		return nil, err
 	}
 
 	givenName := ""
@@ -283,13 +327,9 @@ func (p *oidcProvider) lookupOrProvisionUser(_ context.Context, email, givenName
 	var err error
 
 	if p.userTable == "customer" {
-		if !p.autoProvision {
-			return nil, fmt.Errorf("user not found and auto-provision is disabled")
-		}
-		user, err = p.createOAuthUser(email, givenName, familyName)
-		if err != nil {
-			return nil, fmt.Errorf("provision customer: %w", err)
-		}
+		// Customers live in customer_user / service_customer_user, not
+		// users: no title update or agent group sync applies to them.
+		return p.lookupOrProvisionCustomer(email, givenName, familyName)
 	} else {
 		existing, repoErr := p.userRepo.GetByLogin(email)
 		if repoErr == nil && existing != nil {
@@ -318,13 +358,74 @@ func (p *oidcProvider) lookupOrProvisionUser(_ context.Context, email, givenName
 		}
 	}
 
+	// SyncGroups is authoritative: memberships absent from the claim set
+	// are removed. Privileged groups are only granted when the operator
+	// allow-listed them, so a claim of "admin" alone cannot escalate.
 	if len(groups) > 0 && p.userRepo != nil {
-		if err := p.userRepo.SyncGroups(user.ID, groups); err != nil {
+		if err := p.userRepo.SyncGroups(user.ID, filterClaimGroups(groups, p.privilegedGroupAllowList)); err != nil {
 			log.Printf("oidc: sync groups for user %d: %v", user.ID, err)
 		}
 	}
 
 	return user, nil
+}
+
+// verifiedEmailClaim returns the email claim only when the IdP marked it
+// verified. A missing or non-true email_verified, or a missing/empty
+// email, is an error: the address must never be trusted as an identity
+// key on the IdP's bare say-so.
+func verifiedEmailClaim(claims map[string]interface{}, emailClaimKey string) (string, error) {
+	email, _ := claims[emailClaimKey].(string)
+	if email == "" {
+		return "", fmt.Errorf("no %s claim in ID token", emailClaimKey)
+	}
+	verified, _ := claims["email_verified"].(bool)
+	if !verified {
+		return "", fmt.Errorf("email claim %q is not verified", emailClaimKey)
+	}
+	return email, nil
+}
+
+// filterClaimGroups returns the IdP group claim values that may be synced
+// locally. Privileged groups ("admin") are dropped unless explicitly
+// allow-listed, so an IdP claim alone can never grant privilege. Empty
+// values and duplicates are removed; order is preserved.
+func filterClaimGroups(groups []string, privilegedAllowList []string) []string {
+	allowed := make(map[string]bool, len(privilegedAllowList))
+	for _, name := range privilegedAllowList {
+		allowed[strings.ToLower(strings.TrimSpace(name))] = true
+	}
+	seen := make(map[string]bool, len(groups))
+	filtered := make([]string, 0, len(groups))
+	for _, name := range groups {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if isPrivilegedGroup(name) && !allowed[strings.ToLower(name)] {
+			continue
+		}
+		if seen[strings.ToLower(name)] {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		filtered = append(filtered, name)
+	}
+	return filtered
+}
+
+func isPrivilegedGroup(name string) bool {
+	return strings.EqualFold(name, "admin")
+}
+
+// checkIDTokenNonce requires the id_token's nonce to equal the one
+// StartAuthFlow stored for this login. An empty expected nonce (no flow
+// stored one) fails closed.
+func checkIDTokenNonce(expected, actual string) error {
+	if expected == "" || actual == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) != 1 {
+		return fmt.Errorf("id_token nonce does not match the authorization request")
+	}
+	return nil
 }
 
 // createOAuthUser persists a new OIDC user.
@@ -371,7 +472,37 @@ func (p *oidcProvider) provisionAgent(email, givenName, familyName string) (*mod
 	return user, nil
 }
 
+// lookupOrProvisionCustomer returns an existing customer assignment or, when
+// auto-provision is on, creates one. service_customer_user has no unique
+// constraint on the login, so the lookup must come first: inserting on
+// every login would duplicate the row, and skipping the lookup would lock
+// out existing customers when auto-provision is off.
+func (p *oidcProvider) lookupOrProvisionCustomer(email, givenName, familyName string) (*models.User, error) {
+	if p.db == nil {
+		return nil, fmt.Errorf("database unavailable for customer provisioning")
+	}
+	var login string
+	err := p.db.QueryRow(database.ConvertPlaceholders(
+		`SELECT customer_user_login FROM service_customer_user WHERE customer_user_login = ? LIMIT 1`), email).Scan(&login)
+	if err == nil {
+		return &models.User{
+			Login: login,
+			Email: email,
+			Title: givenName + " " + familyName,
+			Role:  "Customer",
+		}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("lookup OIDC customer: %w", err)
+	}
+	if !p.autoProvision {
+		return nil, fmt.Errorf("user not found and auto-provision is disabled")
+	}
+	return p.provisionCustomer(email, givenName+" "+familyName, email)
+}
+
 // provisionCustomer creates a customer in the service_customer_user table.
+// Callers must have established the assignment does not already exist.
 func (p *oidcProvider) provisionCustomer(login, name, email string) (*models.User, error) {
 	if p.db == nil {
 		return nil, fmt.Errorf("database unavailable for customer provisioning")

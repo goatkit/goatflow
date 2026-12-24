@@ -60,6 +60,12 @@ type Manager struct {
 	// scheduler is the platform scheduler used for registering plugin jobs.
 	// Set via SetScheduler before calling RegisterPluginJobs.
 	scheduler PlatformScheduler
+
+	// beforeFinalCheck, when set, runs after the initial lookup / lazy
+	// load and before the final enabled/identity re-check in Call and
+	// CallFrom. Test seam only: it simulates a disable or replacement
+	// arriving between the first check and dispatch.
+	beforeFinalCheck func()
 }
 
 type registeredPlugin struct {
@@ -461,8 +467,15 @@ func (m *Manager) savePluginSwitch(ctx context.Context, key string, on bool) err
 		val = "0"
 	}
 
-	// Look up the sysconfig_default ID for this key
+	// Look up the sysconfig_default ID for this key. Seed the row on first
+	// use: only example plugins and app-mode switches are seeded at
+	// registration, so a missing row is normal for other plugins — create
+	// it (with the desired value) rather than failing the save.
 	rows, err := m.host.DBQuery(ctx, `SELECT id FROM sysconfig_default WHERE name = ? LIMIT 1`, key)
+	if err == nil && len(rows) == 0 {
+		m.seedPluginSwitch(ctx, strings.TrimPrefix(strings.TrimSuffix(key, "::Enabled"), "Plugin::"), key, "Plugin enabled state", val)
+		rows, err = m.host.DBQuery(ctx, `SELECT id FROM sysconfig_default WHERE name = ? LIMIT 1`, key)
+	}
 	if err != nil || len(rows) == 0 {
 		return fmt.Errorf("no sysconfig_default entry for %q — seed it first via seedPluginSwitch", key)
 	}
@@ -1022,9 +1035,24 @@ func (e *PluginDisabledError) Error() string {
 // (active organisation) and _lang (UI language) go into the call's context,
 // so the plugin's HostAPI callbacks made with that context run for the
 // caller (see withCallEnvelope).
+// lookupEnabled re-checks, under the lock, that the named plugin is still
+// present and enabled and returns the exact instance to dispatch to. It is
+// the last check before dispatch: a disable or replacement that lands
+// between an earlier lookup and this one wins, so a stale rp captured
+// before a lazy load or a concurrent Disable can never be dispatched to.
+func (m *Manager) lookupEnabled(name string) (*registeredPlugin, bool, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	rp, exists := m.plugins[name]
+	if !exists || !rp.enabled {
+		return nil, exists, false
+	}
+	return rp, true, true
+}
+
 func (m *Manager) Call(ctx context.Context, pluginName, fn string, args []byte) ([]byte, error) {
 	m.mu.RLock()
-	rp, exists := m.plugins[pluginName]
+	_, exists := m.plugins[pluginName]
 	lazyLoader := m.lazyLoader
 	m.mu.RUnlock()
 
@@ -1033,21 +1061,23 @@ func (m *Manager) Call(ctx context.Context, pluginName, fn string, args []byte) 
 		if err := lazyLoader.EnsureLoaded(ctx, pluginName); err != nil {
 			return nil, &PluginNotFoundError{PluginName: pluginName, Function: fn}
 		}
-		// Re-check after lazy load
-		m.mu.RLock()
-		rp, exists = m.plugins[pluginName]
-		m.mu.RUnlock()
-
 		// Notify listeners that a plugin was lazy-loaded (refreshes MCP tools, etc.)
-		if exists && m.OnPluginLoaded != nil {
+		m.mu.RLock()
+		_, loaded := m.plugins[pluginName]
+		m.mu.RUnlock()
+		if loaded && m.OnPluginLoaded != nil {
 			m.OnPluginLoaded()
 		}
 	}
 
+	if m.beforeFinalCheck != nil {
+		m.beforeFinalCheck()
+	}
+	rp, exists, enabled := m.lookupEnabled(pluginName)
 	if !exists {
 		return nil, &PluginNotFoundError{PluginName: pluginName, Function: fn}
 	}
-	if !rp.enabled {
+	if !enabled {
 		return nil, &PluginDisabledError{PluginName: pluginName}
 	}
 
@@ -1060,7 +1090,7 @@ func (m *Manager) Call(ctx context.Context, pluginName, fn string, args []byte) 
 // them: the target runs for the caller's acting user carried in ctx.
 func (m *Manager) CallFrom(ctx context.Context, callerPlugin, targetPlugin, fn string, args []byte) ([]byte, error) {
 	m.mu.RLock()
-	rp, exists := m.plugins[targetPlugin]
+	_, exists := m.plugins[targetPlugin]
 	lazyLoader := m.lazyLoader
 	m.mu.RUnlock()
 
@@ -1073,12 +1103,12 @@ func (m *Manager) CallFrom(ctx context.Context, callerPlugin, targetPlugin, fn s
 				Function:     fn,
 			}
 		}
-		// Re-check after lazy load
-		m.mu.RLock()
-		rp, exists = m.plugins[targetPlugin]
-		m.mu.RUnlock()
 	}
 
+	if m.beforeFinalCheck != nil {
+		m.beforeFinalCheck()
+	}
+	rp, exists, enabled := m.lookupEnabled(targetPlugin)
 	if !exists {
 		return nil, &PluginNotFoundError{
 			PluginName:   targetPlugin,
@@ -1086,7 +1116,7 @@ func (m *Manager) CallFrom(ctx context.Context, callerPlugin, targetPlugin, fn s
 			Function:     fn,
 		}
 	}
-	if !rp.enabled {
+	if !enabled {
 		return nil, &PluginDisabledError{
 			PluginName:   targetPlugin,
 			CallerPlugin: callerPlugin,
@@ -1097,13 +1127,14 @@ func (m *Manager) CallFrom(ctx context.Context, callerPlugin, targetPlugin, fn s
 }
 
 // ReplacePlugin atomically replaces an existing plugin with a new one.
-// This prevents race conditions during hot reload.
+// This prevents race conditions during hot reload. Init and the old
+// instance's Shutdown run without holding m.mu (a plugin's Init or
+// Shutdown may call back into the manager); only the map swap is locked,
+// and it re-verifies the old instance is still the registered one.
 func (m *Manager) ReplacePlugin(ctx context.Context, oldName string, newPlugin Plugin) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	// Check if old plugin exists
+	m.mu.RLock()
 	oldRp, exists := m.plugins[oldName]
+	m.mu.RUnlock()
 	if !exists {
 		return fmt.Errorf("plugin %q not found for replacement", oldName)
 	}
@@ -1131,20 +1162,31 @@ func (m *Manager) ReplacePlugin(ctx context.Context, oldName string, newPlugin P
 	}
 	applyCallTimeout(newPlugin, *policy)
 
-	// Shutdown old plugin
-	if err := oldRp.plugin.Shutdown(ctx); err != nil {
-		// Log error but continue - we want to replace it anyway
-		fmt.Printf("Warning: old plugin %q shutdown error: %v\n", oldName, err)
+	// Atomically replace the plugin, preserving enabled and appMode.
+	m.mu.Lock()
+	current, stillThere := m.plugins[oldName]
+	if !stillThere || current != oldRp {
+		m.mu.Unlock()
+		// The old instance was unloaded or replaced meanwhile; do not
+		// clobber it, and shut the new one down instead.
+		_ = newPlugin.Shutdown(ctx)
+		return fmt.Errorf("plugin %q changed during replacement", oldName)
 	}
-
-	// Atomically replace the plugin
 	m.plugins[oldName] = &registeredPlugin{
 		plugin:   newPlugin,
 		manifest: newManifest,
 		enabled:  oldRp.enabled, // Preserve enabled state
+		appMode:  oldRp.appMode, // Preserve the app-mode switch
 		health:   healthInitForRegister(),
 	}
 	m.sandboxes[oldName] = sandbox
+	m.mu.Unlock()
+
+	// Shutdown the old plugin outside the lock.
+	if err := oldRp.plugin.Shutdown(ctx); err != nil {
+		// Log error but continue - we want to replace it anyway
+		fmt.Printf("Warning: old plugin %q shutdown error: %v\n", oldName, err)
+	}
 
 	// Re-apply post-Init side effects (translations, error codes,
 	// template overrides, cascade handlers, UIs) so every kind of
@@ -1236,9 +1278,9 @@ func (m *Manager) ListTicketViews(ctx context.Context) ([]TicketViewInfo, error)
 // Enable enables a previously disabled plugin.
 // If the plugin is lazy-loaded and not yet registered, it will be loaded first.
 func (m *Manager) Enable(name string) error {
-	m.mu.Lock()
-	rp, exists := m.plugins[name]
-	m.mu.Unlock()
+	m.mu.RLock()
+	_, exists := m.plugins[name]
+	m.mu.RUnlock()
 
 	// Try lazy loading if not registered
 	if !exists && m.lazyLoader != nil {
@@ -1246,9 +1288,9 @@ func (m *Manager) Enable(name string) error {
 			return fmt.Errorf("plugin %q not found", name)
 		}
 		// Re-check after loading
-		m.mu.Lock()
-		rp, exists = m.plugins[name]
-		m.mu.Unlock()
+		m.mu.RLock()
+		_, exists = m.plugins[name]
+		m.mu.RUnlock()
 		if !exists {
 			return fmt.Errorf("plugin %q not found", name)
 		}
@@ -1256,35 +1298,36 @@ func (m *Manager) Enable(name string) error {
 		return fmt.Errorf("plugin %q not found", name)
 	}
 
+	// Persist first, then flip: a failed save leaves the in-memory state
+	// matching what is stored, and the caller learns the switch did not
+	// take effect.
+	if err := m.savePluginEnabled(context.Background(), name, true); err != nil {
+		return fmt.Errorf("failed to save plugin state: %w", err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rp.enabled = true
-
-	// Persist state to sysconfig
-	ctx := context.Background()
-	if err := m.savePluginEnabled(ctx, name, true); err != nil {
-		// Log but don't fail - in-memory state is still correct
-		fmt.Printf("Warning: failed to save plugin state: %v\n", err)
+	if rp, ok := m.plugins[name]; ok {
+		rp.enabled = true
 	}
 	return nil
 }
 
 // Disable disables a plugin without unloading it.
 func (m *Manager) Disable(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	rp, exists := m.plugins[name]
+	m.mu.RLock()
+	_, exists := m.plugins[name]
+	m.mu.RUnlock()
 	if !exists {
 		return fmt.Errorf("plugin %q not found", name)
 	}
-	rp.enabled = false
-
-	// Persist state to sysconfig
-	ctx := context.Background()
-	if err := m.savePluginEnabled(ctx, name, false); err != nil {
-		// Log but don't fail - in-memory state is still correct
-		fmt.Printf("Warning: failed to save plugin state: %v\n", err)
+	// Persist first, then flip (see Enable).
+	if err := m.savePluginEnabled(context.Background(), name, false); err != nil {
+		return fmt.Errorf("failed to save plugin state: %w", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rp, ok := m.plugins[name]; ok {
+		rp.enabled = false
 	}
 	return nil
 }

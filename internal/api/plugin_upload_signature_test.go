@@ -143,11 +143,24 @@ func TestPluginUploadChecksPackageBinary(t *testing.T) {
 
 	t.Run("signed binary installed", func(t *testing.T) {
 		r, dir := uploadRouter(t, pub)
-		if rec := postUpload(t, r, map[string][2]string{"plugin": {"demo.zip", pkg(priv)}}); rec.Code != http.StatusOK {
+		zipData := pkg(priv)
+		if rec := postUpload(t, r, map[string][2]string{
+			"plugin":    {"demo.zip", zipData},
+			"signature": {"demo.zip.sig", sigFor(t, zipData, priv)},
+		}); rec.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 		}
 		if err := pluginVerifier.Check(filepath.Join(dir, "demo", "demo.wasm")); err != nil {
 			t.Errorf("installed module does not verify for the loader: %v", err)
+		}
+	})
+
+	t.Run("signed binary in unsigned zip refused", func(t *testing.T) {
+		r, _ := uploadRouter(t, pub)
+		if rec := postUpload(t, r, map[string][2]string{
+			"plugin": {"demo.zip", pkg(priv)},
+		}); rec.Code != http.StatusBadRequest {
+			t.Fatalf("status %d, want 400 (zip signature required even with a signed binary): %s", rec.Code, rec.Body.String())
 		}
 	})
 

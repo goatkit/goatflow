@@ -198,19 +198,32 @@ func ExtractPlugin(packagePath, targetDir string) (*PluginPackage, error) {
 		return nil, fmt.Errorf("unsupported runtime type: %s", pkg.Manifest.Runtime)
 	}
 
-	// Create plugin directory after verifying containment inside targetDir
+	// Extract into a temp sibling directory and rename into place only on
+	// full success, so a bad archive never poisons (or truncates) the live
+	// plugin directory: on any error the staging dir is removed and the
+	// previous install, if any, is untouched.
 	absTarget, err := filepath.Abs(targetDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve target directory: %w", err)
 	}
-	pluginDir := filepath.Join(absTarget, pkg.Manifest.Name)
+	if err := os.MkdirAll(absTarget, 0o750); err != nil {
+		return nil, fmt.Errorf("failed to create target directory: %w", err)
+	}
+	finalDir := filepath.Join(absTarget, pkg.Manifest.Name)
+	pluginDir := finalDir
 	relDir, err := filepath.Rel(absTarget, pluginDir)
 	if err != nil || relDir == "." || strings.HasPrefix(relDir, "..") || filepath.IsAbs(relDir) {
 		return nil, fmt.Errorf("plugin directory %q escapes target directory", pkg.Manifest.Name)
 	}
-	if err := os.MkdirAll(pluginDir, 0o750); err != nil {
-		return nil, fmt.Errorf("failed to create plugin directory: %w", err)
+	stagingDir, err := os.MkdirTemp(absTarget, ".extract-"+pkg.Manifest.Name+"-*")
+	if err != nil {
+		return nil, fmt.Errorf("failed to create staging directory: %w", err)
 	}
+	// After a successful rename stagingDir no longer exists, so this
+	// only cleans up failed extractions.
+	defer os.RemoveAll(stagingDir)
+	// Extraction writes under stagingDir; swap it into finalDir at the end.
+	pluginDir = stagingDir
 
 	// Extract all files with security checks
 	for _, f := range reader.File {
@@ -308,6 +321,45 @@ func ExtractPlugin(packagePath, targetDir string) (*PluginPackage, error) {
 			}
 			pkg.BinaryPath = binaryPath
 		}
+	}
+
+	// Swap the fully extracted staging dir into place. The previous
+	// install (if any) is moved aside first and restored if the rename
+	// fails, so finalDir is never left half-written.
+	if _, err := os.Stat(finalDir); err == nil {
+		backup, err := os.MkdirTemp(absTarget, ".extract-backup-*")
+		if err != nil {
+			return nil, fmt.Errorf("failed to create backup directory: %w", err)
+		}
+		if err := os.Remove(backup); err != nil {
+			return nil, fmt.Errorf("failed to prepare backup directory: %w", err)
+		}
+		if err := os.Rename(finalDir, backup); err != nil {
+			return nil, fmt.Errorf("failed to move previous plugin aside: %w", err)
+		}
+		if err := os.Rename(stagingDir, finalDir); err != nil {
+			_ = os.Rename(backup, finalDir)
+			return nil, fmt.Errorf("failed to install extracted plugin: %w", err)
+		}
+		_ = os.RemoveAll(backup)
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat plugin directory: %w", err)
+	} else if err := os.Rename(stagingDir, finalDir); err != nil {
+		return nil, fmt.Errorf("failed to install extracted plugin: %w", err)
+	}
+
+	// Paths were recorded under stagingDir; rebase them onto finalDir.
+	rebase := func(p string) string {
+		if rel, err := filepath.Rel(stagingDir, p); err == nil {
+			return filepath.Join(finalDir, rel)
+		}
+		return p
+	}
+	if pkg.BinaryPath != "" {
+		pkg.BinaryPath = rebase(pkg.BinaryPath)
+	}
+	for k, v := range pkg.Assets {
+		pkg.Assets[k] = rebase(v)
 	}
 
 	return pkg, nil

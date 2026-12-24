@@ -23,6 +23,10 @@ type StateData struct {
 	// started the login. The callback must come from the same browser, so a
 	// callback URL captured from another login cannot be replayed (login CSRF).
 	BrowserBinding string
+	// Nonce is the OIDC nonce sent with the authorization request. The
+	// id_token returned at the callback must carry the same value, binding
+	// the token to this login attempt. Set by oidcProvider.StartAuthFlow.
+	Nonce string
 }
 
 // StateStore manages SSO state tokens with TTL-based expiry.

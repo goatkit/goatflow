@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,11 @@ import (
 type mockHostAPI struct{}
 
 func (m *mockHostAPI) DBQuery(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
+	// Enable/Disable persist through savePluginSwitch, which looks up a
+	// sysconfig_default row by name.
+	if strings.Contains(query, "SELECT id FROM sysconfig_default") {
+		return []map[string]any{{"id": int64(1)}}, nil
+	}
 	return nil, nil
 }
 func (m *mockHostAPI) DBExec(ctx context.Context, query string, args ...any) (int64, error) {

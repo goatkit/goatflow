@@ -144,7 +144,22 @@ func sqlTables(query string) (read, write []string) {
 				tableList(i+1, readSet, true, true)
 			}
 		case "INTO":
-			if word(i-1, "INSERT") || word(i-1, "REPLACE") || word(i-1, "MERGE") || word(i-1, "IGNORE") {
+			// Any INTO target is a write, not just after INSERT/REPLACE:
+			// SELECT ... INTO new_table creates/populates it. OUTFILE and
+			// DUMPFILE name server files, and VARIABLE/@var names a session
+			// variable, so those are not tables; INTO TABLE is handled by
+			// the TABLE case below.
+			if word(i+1, "OUTFILE") || word(i+1, "DUMPFILE") || word(i+1, "VARIABLE") || word(i+1, "TABLE") {
+				break
+			}
+			if (word(i+1, "TEMPORARY") || word(i+1, "TEMP")) && word(i+2, "TABLE") {
+				tableList(skipIfExists(i+3), writeSet, false, false)
+				break
+			}
+			if word(i+1, "TEMPORARY") || word(i+1, "TEMP") {
+				break
+			}
+			if ident(i + 1) {
 				tableList(i+1, writeSet, false, false)
 			}
 		case "UPDATE":

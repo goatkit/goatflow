@@ -210,3 +210,56 @@ func TestTraceContextCorrelation(t *testing.T) {
 		t.Fatalf("component = %v, want runner", traced["component"])
 	}
 }
+
+func TestConfigureClosesPreviousSink(t *testing.T) {
+	t.Setenv("LOG_FORMAT", "text")
+	t.Setenv("LOG_LEVEL", "info")
+	t.Setenv("LOG_OUTPUT", "stdout")
+	t.Setenv("LOG_FILE_PATH", "")
+	t.Cleanup(func() { RunCleanupHooks() })
+
+	closed := 0
+	closeMu.Lock()
+	currentClose = func() { closed++ }
+	closeMu.Unlock()
+
+	Configure()
+	if closed != 1 {
+		t.Fatalf("previous sink close called %d times, want 1", closed)
+	}
+	closeMu.Lock()
+	defer closeMu.Unlock()
+	if currentClose != nil {
+		t.Fatal("currentClose should be nil after stdout Configure")
+	}
+}
+
+func TestConfigureReplacesPreviousFileHandle(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("LOG_FORMAT", "text")
+	t.Setenv("LOG_LEVEL", "info")
+	t.Setenv("LOG_FILE_PATH", "")
+	t.Setenv("LOG_OUTPUT", filepath.Join(dir, "first.log"))
+	t.Cleanup(func() { RunCleanupHooks() })
+
+	Configure()
+	closeMu.Lock()
+	first := currentClose
+	firstHooks := len(closeHooks)
+	closeMu.Unlock()
+	if first == nil || firstHooks != 1 {
+		t.Fatalf("first Configure: close=%v hooks=%d, want a registered closer", first != nil, firstHooks)
+	}
+
+	t.Setenv("LOG_OUTPUT", filepath.Join(dir, "second.log"))
+	Configure()
+	closeMu.Lock()
+	defer closeMu.Unlock()
+	if currentClose == nil {
+		t.Fatal("second Configure did not register a sink closer")
+	}
+	_ = first // previous closer was invoked by closeCurrentLogFile (see sentinel test)
+	if len(closeHooks) != 1 {
+		t.Fatalf("closeHooks accumulated to %d, want exactly 1 current sink", len(closeHooks))
+	}
+}

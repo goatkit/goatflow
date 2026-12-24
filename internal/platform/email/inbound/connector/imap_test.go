@@ -153,6 +153,7 @@ type fakeIMAPClient struct {
 
 	storeUIDs    []imap.UID
 	storeCalls   int
+	fetchCalls   int
 	expungeCalls int
 	logoutCalls  int
 	closed       bool
@@ -171,10 +172,18 @@ func (c *fakeIMAPClient) UIDSearch(_ *imap.SearchCriteria, _ *imap.SearchOptions
 	data := &imap.SearchData{All: imap.UIDSetNum(c.uids...)}
 	return &fakeSearch{err: c.searchErr, data: data}
 }
-func (c *fakeIMAPClient) Fetch(_ imap.NumSet, _ *imap.FetchOptions) fetchWaiter {
+func (c *fakeIMAPClient) Fetch(numSet imap.NumSet, _ *imap.FetchOptions) fetchWaiter {
+	c.fetchCalls++
+	// Honour the requested UID set so batching is observable.
+	requested := c.uids
+	if set, ok := numSet.(imap.UIDSet); ok {
+		if nums, ok := set.Nums(); ok {
+			requested = nums
+		}
+	}
 	var bufs []*imapclient.FetchMessageBuffer
 	if c.fetchErr == nil {
-		for _, uid := range c.uids {
+		for _, uid := range requested {
 			bufs = append(bufs, &imapclient.FetchMessageBuffer{
 				SeqNum:       uint32(uid),
 				UID:          uid,
@@ -188,10 +197,18 @@ func (c *fakeIMAPClient) Fetch(_ imap.NumSet, _ *imap.FetchOptions) fetchWaiter 
 	}
 	return &fakeFetch{err: c.fetchErr, bufs: bufs}
 }
-func (c *fakeIMAPClient) Store(_ imap.NumSet, store *imap.StoreFlags, _ *imap.StoreOptions) fetchWaiter {
+func (c *fakeIMAPClient) Store(numSet imap.NumSet, store *imap.StoreFlags, _ *imap.StoreOptions) fetchWaiter {
 	c.storeCalls++
 	if store != nil {
-		c.storeUIDs = append(c.storeUIDs, c.uids...)
+		if set, ok := numSet.(imap.UIDSet); ok {
+			if nums, ok := set.Nums(); ok {
+				c.storeUIDs = append(c.storeUIDs, nums...)
+			} else {
+				c.storeUIDs = append(c.storeUIDs, c.uids...)
+			}
+		} else {
+			c.storeUIDs = append(c.storeUIDs, c.uids...)
+		}
 	}
 	return &fakeFetch{err: c.storeErr}
 }
@@ -270,3 +287,55 @@ func TestIMAPFetcherCircuitBreaker(t *testing.T) {
 type handlerFunc func(context.Context, *FetchedMessage) error
 
 func (h handlerFunc) Handle(ctx context.Context, msg *FetchedMessage) error { return h(ctx, msg) }
+
+func TestIMAPFetcherFetchesInBatches(t *testing.T) {
+	client := &fakeIMAPClient{
+		uids: []imap.UID{1, 2, 3, 4, 5},
+		bodies: map[imap.UID][]byte{
+			1: []byte("one"), 2: []byte("two"), 3: []byte("three"), 4: []byte("four"), 5: []byte("five"),
+		},
+	}
+	h := &recordingHandler{}
+	f := NewIMAPFetcher(
+		WithIMAPFetchBatchSize(2),
+		withIMAPClientFactory(func(Account) (imapClient, error) { return client, nil }),
+	)
+	acc := Account{Type: "imap", Username: "u", Password: []byte("p")}
+	require.NoError(t, f.Fetch(context.Background(), acc, h))
+	require.Equal(t, 3, client.fetchCalls, "5 UIDs at batch size 2 must be 3 FETCH calls")
+	require.Len(t, h.messages, 5)
+	require.Equal(t, []imap.UID{1, 2, 3, 4, 5}, client.storeUIDs)
+}
+
+func TestIMAPFetcherSkipsOversizedMessage(t *testing.T) {
+	client := &fakeIMAPClient{
+		uids:   []imap.UID{1, 2},
+		bodies: map[imap.UID][]byte{1: []byte("small"), 2: []byte("this is too large")},
+	}
+	h := &recordingHandler{}
+	f := NewIMAPFetcher(
+		WithIMAPMaxMessageSize(6),
+		withIMAPClientFactory(func(Account) (imapClient, error) { return client, nil }),
+	)
+	acc := Account{Type: "imap", Username: "u", Password: []byte("p")}
+	require.NoError(t, f.Fetch(context.Background(), acc, h))
+	require.Len(t, h.messages, 1)
+	require.Equal(t, "1", h.messages[0].UID)
+	require.Equal(t, []imap.UID{1}, client.storeUIDs, "oversized message must not be deleted")
+}
+
+func TestIMAPFetcherTotalCapStopsFetch(t *testing.T) {
+	client := &fakeIMAPClient{
+		uids:   []imap.UID{1, 2, 3},
+		bodies: map[imap.UID][]byte{1: []byte("aaaa"), 2: []byte("bbbb"), 3: []byte("cccc")},
+	}
+	h := &recordingHandler{}
+	f := NewIMAPFetcher(
+		WithIMAPMaxTotalSize(8),
+		withIMAPClientFactory(func(Account) (imapClient, error) { return client, nil }),
+	)
+	acc := Account{Type: "imap", Username: "u", Password: []byte("p")}
+	require.NoError(t, f.Fetch(context.Background(), acc, h))
+	require.Len(t, h.messages, 2)
+	require.Equal(t, []imap.UID{1, 2}, client.storeUIDs)
+}

@@ -636,8 +636,15 @@ func (l *Loader) startGRPC(ctx context.Context, binaryPath string, manifest *Plu
 }
 
 // wasmLaunchLimits is the part of the launch limits a WASM runtime applies.
+// CPUMillis is recorded here (so startPlugin relaunches when it changes and
+// the resolved policy carries it) but the WASM runtime has no CPU-throttle
+// option — LoadFromFile offers memory and call-timeout only. The effective
+// bound today is therefore the per-call timeout (see startWASM); enforcing
+// CPUMillis for WASM would need a runtime fuel/step budget. gRPC plugins,
+// by contrast, get a real CPU limit via the launcher/cgroup.
 func wasmLaunchLimits(policy plugin.ResourcePolicy) plugin.LaunchLimits {
-	return plugin.LaunchLimits{MemoryMB: policy.Launch().MemoryMB}
+	l := policy.Launch()
+	return plugin.LaunchLimits{MemoryMB: l.MemoryMB, CPUMillis: l.CPUMillis}
 }
 
 // startWASM loads a WASM module under its resolved limits, checking its

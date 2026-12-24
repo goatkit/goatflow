@@ -378,3 +378,50 @@ func TestPOP3FetcherCircuitBreaker(t *testing.T) {
 type failingHandler struct{ err error }
 
 func (h failingHandler) Handle(context.Context, *FetchedMessage) error { return h.err }
+
+func TestPOP3FetcherRejectsOversizedReportedSize(t *testing.T) {
+	conn := &fakePOP3Conn{
+		uidl: []pop3.MessageID{{ID: 1, UID: "uid-1", Size: 9999}},
+		raw:  map[int][]byte{1: []byte("hello")},
+	}
+	h := &recordingHandler{}
+	f := NewPOP3Fetcher(
+		WithPOP3MaxMessageSize(100),
+		withPOP3ConnFactory(func(Account) (pop3Connection, error) { return conn, nil }),
+	)
+	acc := Account{Type: "pop3", Username: "u", Password: []byte("p")}
+	err := f.Fetch(context.Background(), acc, h)
+	require.ErrorContains(t, err, "exceeds max size")
+	require.Empty(t, h.messages)
+	require.Empty(t, conn.deleted)
+}
+
+func TestPOP3FetcherRejectsOversizedActualPayload(t *testing.T) {
+	// Reported size is 0 (unknown), actual payload exceeds the cap.
+	conn := &fakePOP3Conn{
+		uidl: []pop3.MessageID{{ID: 1, UID: "uid-1", Size: 0}},
+		raw:  map[int][]byte{1: []byte("this payload is too large")},
+	}
+	h := &recordingHandler{}
+	f := NewPOP3Fetcher(
+		WithPOP3MaxMessageSize(4),
+		withPOP3ConnFactory(func(Account) (pop3Connection, error) { return conn, nil }),
+	)
+	acc := Account{Type: "pop3", Username: "u", Password: []byte("p")}
+	err := f.Fetch(context.Background(), acc, h)
+	require.ErrorContains(t, err, "exceeds max size")
+	require.Empty(t, h.messages)
+}
+
+func TestPOP3FetcherCancelledContext(t *testing.T) {
+	conn := &fakePOP3Conn{
+		uidl: []pop3.MessageID{{ID: 1, UID: "uid-1"}},
+		raw:  map[int][]byte{1: []byte("body")},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f := NewPOP3Fetcher(withPOP3ConnFactory(func(Account) (pop3Connection, error) { return conn, nil }))
+	acc := Account{Type: "pop3", Username: "u", Password: []byte("p")}
+	err := f.Fetch(ctx, acc, &recordingHandler{})
+	require.ErrorIs(t, err, context.Canceled)
+}

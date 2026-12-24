@@ -39,21 +39,31 @@ type SAMLConfig struct {
 	UserClaimEmail  string // attribute name/oid mapped to email (default "email")
 	UserClaimName   string // attribute name/oid mapped to display name (default "name")
 	UserClaimGroups string // attribute name mapped to groups (default "groups")
-	AutoProvision   bool   // create users not found in the database
-	UserTable       string // "users" (agent) or "customer" (service_customer_user)
+	// UserClaimCustomerID names the assertion attribute carrying the
+	// customer_company id a provisioned customer belongs to (default
+	// "customer_id"). Provisioning refuses without it.
+	UserClaimCustomerID string
+	AutoProvision       bool   // create users not found in the database
+	UserTable           string // "users" (agent) or "customer" (service_customer_user)
+	// PrivilegedGroupAllowList names the privileged groups (currently
+	// "admin") a group attribute may grant. Default empty: no attribute
+	// value can grant a privileged group.
+	PrivilegedGroupAllowList []string
 }
 
 // samlProvider implements AuthProvider for SAML2 SP-initiated login flow.
 type samlProvider struct {
-	sp            *saml.ServiceProvider
-	userRepo      UserLookup
-	stateStore    StateStore
-	autoProvision bool
-	claimEmail    string
-	claimName     string
-	claimGroups   string
-	userTable     string
-	db            *sql.DB
+	sp                       *saml.ServiceProvider
+	userRepo                 UserLookup
+	stateStore               StateStore
+	autoProvision            bool
+	claimEmail               string
+	claimName                string
+	claimGroups              string
+	claimCustomerID          string
+	userTable                string
+	db                       *sql.DB
+	privilegedGroupAllowList []string
 }
 
 // NewSAML2Provider creates a new SAML2 provider from the given configuration.
@@ -110,21 +120,27 @@ func NewSAML2Provider(cfg *SAMLConfig, deps ProviderDependencies) (*samlProvider
 	if groupsClaim == "" {
 		groupsClaim = "groups"
 	}
+	customerIDClaim := cfg.UserClaimCustomerID
+	if customerIDClaim == "" {
+		customerIDClaim = "customer_id"
+	}
 	userTable := cfg.UserTable
 	if userTable == "" {
 		userTable = "users"
 	}
 
 	return &samlProvider{
-		sp:            sp,
-		userRepo:      deps.UserRepo,
-		stateStore:    deps.StateStore,
-		autoProvision: cfg.AutoProvision,
-		claimEmail:    emailClaim,
-		claimName:     nameClaim,
-		claimGroups:   groupsClaim,
-		userTable:     userTable,
-		db:            deps.DB,
+		sp:                       sp,
+		userRepo:                 deps.UserRepo,
+		stateStore:               deps.StateStore,
+		autoProvision:            cfg.AutoProvision,
+		claimEmail:               emailClaim,
+		claimName:                nameClaim,
+		claimGroups:              groupsClaim,
+		claimCustomerID:          customerIDClaim,
+		userTable:                userTable,
+		privilegedGroupAllowList: cfg.PrivilegedGroupAllowList,
+		db:                       deps.DB,
 	}, nil
 }
 
@@ -249,18 +265,18 @@ func (p *samlProvider) CompleteAuthFlow(ctx context.Context, req *http.Request, 
 		return nil, fmt.Errorf("parse SAML response: %w", err)
 	}
 
-	email, givenName, familyName, groups := extractUserAttributes(assertion, p.claimEmail, p.claimName, p.claimGroups)
+	email, givenName, familyName, groups, customerID := extractUserAttributes(assertion, p.claimEmail, p.claimName, p.claimGroups, p.claimCustomerID)
 	if email == "" {
 		return nil, fmt.Errorf("no email attribute in SAML assertion")
 	}
 
-	return p.lookupOrProvisionUser(ctx, email, givenName, familyName, groups)
+	return p.lookupOrProvisionUser(ctx, email, givenName, familyName, groups, customerID)
 }
 
 // lookupOrProvisionUser finds an existing user by login or creates one if auto-provision is enabled.
-func (p *samlProvider) lookupOrProvisionUser(_ context.Context, email, givenName, familyName string, groups []string) (*models.User, error) {
+func (p *samlProvider) lookupOrProvisionUser(_ context.Context, email, givenName, familyName string, groups []string, customerID string) (*models.User, error) {
 	if p.userTable == "customer" {
-		user, err := p.lookupOrProvisionCustomer(email, givenName, familyName)
+		user, err := p.lookupOrProvisionCustomer(email, givenName, familyName, customerID)
 		if err != nil {
 			return nil, err
 		}
@@ -289,8 +305,12 @@ func (p *samlProvider) lookupOrProvisionUser(_ context.Context, email, givenName
 		return nil, fmt.Errorf("failed to lookup or provision user")
 	}
 
+	// SyncGroups is authoritative: memberships absent from the attribute
+	// set are removed. Privileged groups are only granted when the
+	// operator allow-listed them, so a "admin" attribute alone cannot
+	// escalate.
 	if len(groups) > 0 && p.userRepo != nil {
-		if err := p.userRepo.SyncGroups(user.ID, groups); err != nil {
+		if err := p.userRepo.SyncGroups(user.ID, filterClaimGroups(groups, p.privilegedGroupAllowList)); err != nil {
 			log.Printf("saml2: sync groups for user %d: %q", user.ID, err.Error()) // #nosec G706 -- the error may carry IdP group names; %q-quoted so it cannot forge log lines
 		}
 	}
@@ -298,7 +318,7 @@ func (p *samlProvider) lookupOrProvisionUser(_ context.Context, email, givenName
 	return user, nil
 }
 
-func (p *samlProvider) lookupOrProvisionCustomer(email, givenName, familyName string) (*models.User, error) {
+func (p *samlProvider) lookupOrProvisionCustomer(email, givenName, familyName, customerID string) (*models.User, error) {
 	if p.db == nil {
 		return nil, fmt.Errorf("database unavailable for customer provisioning")
 	}
@@ -331,12 +351,29 @@ func (p *samlProvider) lookupOrProvisionCustomer(email, givenName, familyName st
 	if !p.autoProvision {
 		return nil, fmt.Errorf("user not found and auto-provision is disabled")
 	}
+	// customer_id joins customer_user to customer_company; storing the
+	// email there (as before) can never match an organisation. Provision
+	// only from a company id the assertion actually carried, and only
+	// when that company exists.
+	customerID = strings.TrimSpace(customerID)
+	if customerID == "" || strings.EqualFold(customerID, email) {
+		return nil, fmt.Errorf("no %s attribute in SAML assertion for new customer", p.claimCustomerID)
+	}
+	var companyID string
+	err = p.db.QueryRow(database.ConvertPlaceholders(
+		`SELECT customer_id FROM customer_company WHERE customer_id = ? LIMIT 1`), customerID).Scan(&companyID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("customer company %q from SAML assertion does not exist", customerID)
+		}
+		return nil, fmt.Errorf("lookup customer company: %w", err)
+	}
 
 	now := time.Now()
 	newID, err := database.GetAdapter().InsertWithReturning(p.db, database.ConvertPlaceholders(`
 		INSERT INTO customer_user (login, email, customer_id, pw, first_name, last_name, valid_id, create_time, create_by, change_time, change_by)
 		VALUES (?, ?, ?, '', ?, ?, 1, ?, 1, ?, 1) RETURNING id`),
-		email, email, email, givenName, familyName, now, now)
+		email, email, customerID, givenName, familyName, now, now)
 	if err != nil {
 		return nil, fmt.Errorf("provision customer: %w", err)
 	}
@@ -471,8 +508,9 @@ func parseURL(rawURL string) (*url.URL, error) {
 }
 
 // extractUserAttributes extracts email, display name components, and groups from SAML assertion attributes.
-func extractUserAttributes(assertion *saml.Assertion, emailAttrName, nameAttrName, groupsAttrName string) (email, givenName, familyName string, groups []string) {
+func extractUserAttributes(assertion *saml.Assertion, emailAttrName, nameAttrName, groupsAttrName, customerIDAttrName string) (email, givenName, familyName string, groups []string, customerID string) {
 	email = extractAttributeValue(assertion, emailAttrName)
+	customerID = extractAttributeValue(assertion, customerIDAttrName)
 
 	givenName = extractAttributeValue(assertion, "givenName")
 	familyName = extractAttributeValue(assertion, "sn")
@@ -488,7 +526,7 @@ func extractUserAttributes(assertion *saml.Assertion, emailAttrName, nameAttrNam
 	}
 
 	groups = extractAttributeValues(assertion, groupsAttrName)
-	return email, givenName, familyName, groups
+	return email, givenName, familyName, groups, customerID
 }
 
 // extractAttributeValue retrieves a single attribute value from all AttributeStatements in the assertion.
