@@ -128,10 +128,13 @@ func TestResolveTicketCalendarWithPrecedence(t *testing.T) {
 	db, err := sql.Open("sqlite3", ":memory:")
 	require.NoError(t, err)
 	defer db.Close()
-	_, err = db.Exec(database.ConvertPlaceholders(`CREATE TABLE sla (id INTEGER PRIMARY KEY, calendar_name TEXT);
-		CREATE TABLE queue (id INTEGER PRIMARY KEY, calendar_name TEXT)`))
+	_, err = db.Exec(database.ConvertPlaceholders(`CREATE TABLE sla (id INTEGER PRIMARY KEY, calendar_name TEXT)`))
 	require.NoError(t, err)
-	_, err = db.Exec(database.ConvertPlaceholders(`INSERT INTO sla VALUES (1,'sla-cal'),(2,''); INSERT INTO queue VALUES (9,'queue-cal')`))
+	_, err = db.Exec(database.ConvertPlaceholders(`CREATE TABLE queue (id INTEGER PRIMARY KEY, calendar_name TEXT)`))
+	require.NoError(t, err)
+	_, err = db.Exec(database.ConvertPlaceholders(`INSERT INTO sla VALUES (1,'sla-cal'),(2,'')`))
+	require.NoError(t, err)
+	_, err = db.Exec(database.ConvertPlaceholders(`INSERT INTO queue VALUES (9,'queue-cal')`))
 	require.NoError(t, err)
 	_ = database.ConvertPlaceholders // driver placeholder shape used by the query under test
 

@@ -1255,7 +1255,11 @@ type historyQuerier interface {
 
 // historyTypeIDWith resolves (or creates) a history type through q, keeping
 // the lookup on the caller's connection when a transaction is in flight.
+// Lookups run detached from request cancellation: a *sql.Rows watcher
+// goroutine parked on the gin request context races the engine reusing the
+// context for the next request.
 func historyTypeIDWith(ctx context.Context, q historyQuerier, name string) (int, error) {
+	ctx = context.WithoutCancel(ctx)
 	var id int
 	if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(
 		`SELECT id FROM ticket_history_type WHERE LOWER(name) = LOWER(?)`), name).Scan(&id); err == nil && id > 0 {
@@ -1282,8 +1286,10 @@ func historyTypeIDWith(ctx context.Context, q historyQuerier, name string) (int,
 }
 
 // historyTicketTypeIDWith returns the ticket's type id (or the OTRS default
-// "Unclassified") through q.
+// "Unclassified") through q. Detached from request cancellation for the
+// same reason as historyTypeIDWith.
 func historyTicketTypeIDWith(ctx context.Context, q historyQuerier, ticketID int) (int, error) {
+	ctx = context.WithoutCancel(ctx)
 	var typeID sql.NullInt64
 	err := q.QueryRowContext(ctx, database.ConvertPlaceholders(
 		`SELECT type_id FROM ticket WHERE id = ?`), ticketID).Scan(&typeID)

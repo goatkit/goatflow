@@ -58,7 +58,7 @@ func TestGetQueueSignature(t *testing.T) {
 		_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM signature WHERE id = ?"), inactiveID)
 	})
 	qNoSig, _ := createIsolatedQueue(t, "sig_nosig")
-	_, err := db.Exec(database.ConvertPlaceholders("UPDATE queue SET signature_id = ? WHERE id = ?"), inactiveID, qNoSig)
+	_, err = db.Exec(database.ConvertPlaceholders("UPDATE queue SET signature_id = ? WHERE id = ?"), inactiveID, qNoSig)
 	require.NoError(t, err)
 	code, body := sigGet(t, r, fmt.Sprintf("/agent/api/signatures/queue/%d", qNoSig))
 	require.Equal(t, http.StatusOK, code, body)

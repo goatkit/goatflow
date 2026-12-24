@@ -191,8 +191,6 @@ func CreateSignature(name, text, contentType, comments string, validID, userID i
 	id, err := database.GetAdapter().InsertWithReturning(
 		db,
 		database.ConvertPlaceholders(query),
-		"signature",
-		"id",
 		name, text, contentType, comments, validID, now, userID, now, userID,
 	)
 	if err != nil {

@@ -144,7 +144,9 @@ func TestDeployWritesTypedYAML(t *testing.T) {
 	m := NewManager(db)
 	m.settings["App.Name"] = &Setting{ID: 1, Name: "App.Name", Type: "string", EffectiveValue: "GoatFlow"}
 	m.settings["App.Port"] = &Setting{ID: 2, Name: "App.Port", Type: "integer", EffectiveValue: "8080"}
-	// Deploy queries the modified table for each non-overridden setting.
+	// Deploy queries the modified table for each non-overridden setting
+	// (map iteration order is unspecified, so expectations are unordered).
+	mock.MatchExpectationsInOrder(false)
 	mock.ExpectQuery("SELECT effective_value").WithArgs("App.Name").WillReturnRows(sqlmock.NewRows([]string{"effective_value"}))
 	mock.ExpectQuery("SELECT effective_value").WithArgs("App.Port").WillReturnRows(sqlmock.NewRows([]string{"effective_value"}))
 	out := filepath.Join(t.TempDir(), "sub", "config.yaml")
