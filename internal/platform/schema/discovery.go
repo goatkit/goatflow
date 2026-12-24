@@ -4,10 +4,24 @@ package schema
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/goatkit/goatflow/internal/platform/database"
 )
+
+// ErrUnsupportedDriver is returned when schema discovery runs against a
+// driver other than MySQL/MariaDB or PostgreSQL.
+var ErrUnsupportedDriver = fmt.Errorf("schema discovery: unsupported database driver")
+
+func (d *Discovery) isPostgres() bool { return database.IsPostgreSQL() }
+func (d *Discovery) isMySQL() bool    { return database.IsMySQL() }
+
+// validIdent reports whether s is a bare SQL identifier safe to embed in
+// SHOW INDEX / backtick quoting.
+var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func validIdent(s string) bool { return identRe.MatchString(s) }
 
 // Discovery handles database schema discovery.
 type Discovery struct {
@@ -127,15 +141,31 @@ func NewDiscovery(db *sql.DB, verbose bool) *Discovery {
 
 // GetTables returns all user tables in the database.
 func (d *Discovery) GetTables() ([]string, error) {
-	query := `
-        SELECT table_name 
-        FROM information_schema.tables 
-        WHERE table_schema = ? 
+	var query string
+	var args []any
+	switch {
+	case d.isPostgres():
+		query = `
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = ?
         AND table_type = 'BASE TABLE'
         ORDER BY table_name
     `
+		args = []any{"public"}
+	case d.isMySQL():
+		query = `
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+        AND table_type = 'BASE TABLE'
+        ORDER BY table_name
+    `
+	default:
+		return nil, ErrUnsupportedDriver
+	}
 
-	rows, err := d.db.Query(database.ConvertPlaceholders(query), "public")
+	rows, err := d.db.Query(database.ConvertPlaceholders(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query tables: %v", err)
 	}
@@ -165,7 +195,7 @@ func (d *Discovery) GetTableInfo(tableName string) (*TableInfo, error) {
 	// Get columns
 	columns, err := d.getColumns(tableName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get columns: %v", err)
+		return nil, fmt.Errorf("failed to get columns: %w", err)
 	}
 	info.Columns = columns
 
@@ -185,14 +215,14 @@ func (d *Discovery) GetTableInfo(tableName string) (*TableInfo, error) {
 	// Get foreign keys
 	foreignKeys, err := d.getForeignKeys(tableName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get foreign keys: %v", err)
+		return nil, fmt.Errorf("failed to get foreign keys: %w", err)
 	}
 	info.ForeignKeys = foreignKeys
 
 	// Get indexes
 	indexes, err := d.getIndexes(tableName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get indexes: %v", err)
+		return nil, fmt.Errorf("failed to get indexes: %w", err)
 	}
 	info.Indexes = indexes
 
@@ -201,6 +231,12 @@ func (d *Discovery) GetTableInfo(tableName string) (*TableInfo, error) {
 
 // getColumns retrieves column information for a table.
 func (d *Discovery) getColumns(tableName string) ([]ColumnInfo, error) {
+	if d.isMySQL() {
+		return d.getColumnsMySQL(tableName)
+	}
+	if !d.isPostgres() {
+		return nil, ErrUnsupportedDriver
+	}
 	query := `
 		SELECT 
 			c.column_name,
@@ -278,8 +314,91 @@ func (d *Discovery) getColumns(tableName string) ([]ColumnInfo, error) {
 	return columns, nil
 }
 
+func (d *Discovery) getColumnsMySQL(tableName string) ([]ColumnInfo, error) {
+	query := `
+		SELECT
+			c.column_name,
+			c.data_type,
+			c.is_nullable,
+			c.column_default,
+			c.character_maximum_length,
+			EXISTS(SELECT 1 FROM information_schema.key_column_usage pk
+				WHERE pk.table_schema = DATABASE() AND pk.table_name = c.table_name
+				  AND pk.column_name = c.column_name AND pk.constraint_name = 'PRIMARY') AS is_primary_key,
+			EXISTS(SELECT 1 FROM information_schema.table_constraints fk
+				WHERE fk.table_schema = DATABASE() AND fk.table_name = c.table_name
+				  AND fk.constraint_type = 'FOREIGN KEY'
+				  AND EXISTS(SELECT 1 FROM information_schema.key_column_usage kcu
+					WHERE kcu.constraint_schema = fk.constraint_schema
+					  AND kcu.constraint_name = fk.constraint_name
+					  AND kcu.column_name = c.column_name)) AS is_foreign_key,
+			EXISTS(SELECT 1 FROM information_schema.statistics s
+				WHERE s.table_schema = DATABASE() AND s.table_name = c.table_name
+				  AND s.column_name = c.column_name AND s.non_unique = 0 AND s.seq_in_index = 1) AS is_unique,
+			NULL AS column_comment
+		FROM information_schema.columns c
+		WHERE c.table_schema = DATABASE() AND c.table_name = ?
+		ORDER BY c.ordinal_position
+	`
+	rows, err := d.db.Query(database.ConvertPlaceholders(query), tableName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var columns []ColumnInfo
+	for rows.Next() {
+		var col ColumnInfo
+		var isNullable string
+		var isPrimary, isForeign, isUnique int
+		err := rows.Scan(
+			&col.Name, &col.DataType, &isNullable, &col.DefaultValue,
+			&col.MaxLength, &isPrimary, &isForeign, &isUnique, &col.Comment,
+		)
+		if err != nil {
+			return nil, err
+		}
+		col.IsNullable = isNullable == "YES"
+		col.IsPrimaryKey = isPrimary != 0
+		col.IsForeignKey = isForeign != 0
+		col.IsUnique = isUnique != 0
+		columns = append(columns, col)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating columns: %w", err)
+	}
+	return columns, nil
+}
+
 // getForeignKeys retrieves foreign key information for a table.
 func (d *Discovery) getForeignKeys(tableName string) ([]ForeignKeyInfo, error) {
+	if d.isMySQL() {
+		query := database.ConvertPlaceholders(`
+			SELECT column_name, referenced_table_name, referenced_column_name
+			FROM information_schema.key_column_usage
+			WHERE table_schema = DATABASE() AND table_name = ?
+			  AND referenced_table_name IS NOT NULL`)
+		rows, err := d.db.Query(query, tableName)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var fks []ForeignKeyInfo
+		for rows.Next() {
+			var fk ForeignKeyInfo
+			if err := rows.Scan(&fk.Column, &fk.ReferencedTable, &fk.ReferencedColumn); err != nil {
+				return nil, err
+			}
+			fks = append(fks, fk)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("error iterating foreign keys: %w", err)
+		}
+		return fks, nil
+	}
+	if !d.isPostgres() {
+		return nil, ErrUnsupportedDriver
+	}
 	query := `
 		SELECT
 			kcu.column_name,
@@ -317,6 +436,50 @@ func (d *Discovery) getForeignKeys(tableName string) ([]ForeignKeyInfo, error) {
 
 // getIndexes retrieves index information for a table.
 func (d *Discovery) getIndexes(tableName string) ([]IndexInfo, error) {
+	if d.isMySQL() {
+		if !validIdent(tableName) {
+			return nil, fmt.Errorf("invalid table name %q", tableName)
+		}
+		// SHOW INDEX cannot take a placeholder for the table name; the
+		// identifier is validated above before backtick-quoting.
+		// sql-converted: identifier validated by identRe; no placeholders
+		rows, err := d.db.Query("SHOW INDEX FROM `" + tableName + "`") //nolint:gosec // tableName validated by identRe
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		byName := map[string]*IndexInfo{}
+		var order []string
+		for rows.Next() {
+			// SHOW INDEX columns: Table, Non_unique, Key_name, Seq_in_index,
+			// Column_name, Sub_part, Collation, Cardinality, Index_type,
+			// Comment, Index_comment, Visible, Extra.
+			var table, uniq, idxName, seq, col, coll, card, idxType, comment, idxComment, visible, extra sql.NullString
+			var subPart sql.NullInt64
+			if err := rows.Scan(&table, &uniq, &idxName, &seq, &col, &subPart, &coll, &card, &idxType, &comment, &idxComment, &visible, &extra); err != nil {
+				return nil, err
+			}
+			name := idxName.String
+			idx, ok := byName[name]
+			if !ok {
+				idx = &IndexInfo{Name: name, IsUnique: uniq.String == "0"}
+				byName[name] = idx
+				order = append(order, name)
+			}
+			idx.Columns = append(idx.Columns, col.String)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("error iterating indexes: %w", err)
+		}
+		indexes := make([]IndexInfo, 0, len(order))
+		for _, name := range order {
+			indexes = append(indexes, *byName[name])
+		}
+		return indexes, nil
+	}
+	if !d.isPostgres() {
+		return nil, ErrUnsupportedDriver
+	}
 	query := `
 		SELECT 
 			indexname,

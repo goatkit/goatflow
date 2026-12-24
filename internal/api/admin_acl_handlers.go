@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -289,9 +290,10 @@ func handleAdminACLCreate(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("ACL create: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"error":   "Failed to create ACL: " + err.Error(),
+			"error":   "Failed to create ACL",
 		})
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -153,12 +154,15 @@ func handleAdminDynamicFieldEdit(c *gin.Context) {
 func handleCreateDynamicField(c *gin.Context) {
 	field, err := parseDynamicFieldForm(c)
 	if err != nil {
+		// parseDynamicFieldForm only reports user-input validation errors
+		// (field names, numeric formats); safe to surface, unlike DB errors.
+		log.Printf("create dynamic field: invalid form: %v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	if err := field.Validate(); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
 
@@ -211,6 +215,7 @@ func handleUpdateDynamicField(c *gin.Context) {
 
 	field, err := parseDynamicFieldForm(c)
 	if err != nil {
+		log.Printf("update dynamic field: invalid form: %v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
@@ -218,7 +223,7 @@ func handleUpdateDynamicField(c *gin.Context) {
 	field.InternalField = existing.InternalField
 
 	if err := field.Validate(); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
 
@@ -611,7 +616,8 @@ func handleAdminDynamicFieldScreenConfigSave(c *gin.Context) {
 	userID := getUserID(c)
 
 	if err := BulkSetScreenConfigForField(fieldID, input.Configs, userID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+		log.Printf("dynamic field screen config bulk: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to save screen config"})
 		return
 	}
 
@@ -639,7 +645,8 @@ func handleAdminDynamicFieldScreenConfigSingle(c *gin.Context) {
 	userID := getUserID(c)
 
 	if err := SetScreenConfig(fieldID, input.ScreenKey, input.ConfigValue, userID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+		log.Printf("dynamic field screen config: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to save screen config"})
 		return
 	}
 
@@ -705,7 +712,8 @@ func handleAdminDynamicFieldExportAction(c *gin.Context) {
 
 	yamlData, err := ExportDynamicFieldsYAML(exportFields, includeScreens)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to export: " + err.Error()})
+		log.Printf("dynamic field export: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to export dynamic fields"})
 		return
 	}
 
@@ -788,15 +796,16 @@ func handleAdminDynamicFieldImportAction(c *gin.Context) {
 	// Parse the YAML
 	export, err := ParseDynamicFieldsYAML(data)
 	if err != nil {
+		log.Printf("dynamic field import parse: %v", err)
 		if renderer != nil {
 			renderer.HTML(c, http.StatusBadRequest, "pages/admin/dynamic_field_import.pongo2", gin.H{
 				"Title":      "Import Dynamic Field Configuration",
 				"ActivePage": "admin",
 				"ShowUpload": true,
-				"Error":      "Invalid YAML file: " + err.Error(),
+				"Error":      "Invalid YAML file",
 			})
 		} else {
-			c.String(http.StatusBadRequest, "Invalid YAML file: "+err.Error())
+			c.String(http.StatusBadRequest, "Invalid YAML file")
 		}
 		return
 	}
@@ -804,12 +813,13 @@ func handleAdminDynamicFieldImportAction(c *gin.Context) {
 	// Get import preview
 	preview, err := GetImportPreview(export)
 	if err != nil {
+		log.Printf("dynamic field import preview: %v", err)
 		if renderer != nil {
 			renderer.HTML(c, http.StatusInternalServerError, "pages/admin/dynamic_field_import.pongo2", gin.H{
 				"Title":      "Import Dynamic Field Configuration",
 				"ActivePage": "admin",
 				"ShowUpload": true,
-				"Error":      "Failed to generate preview: " + err.Error(),
+				"Error":      "Failed to generate preview",
 			})
 		} else {
 			c.String(http.StatusInternalServerError, "Failed to generate preview")
@@ -870,15 +880,16 @@ func handleAdminDynamicFieldImportConfirm(c *gin.Context) {
 	// Perform import
 	result, err := ImportDynamicFields(export, selectedFields, selectedScreens, overwrite, userID)
 	if err != nil {
+		log.Printf("dynamic field import: %v", err)
 		if renderer != nil {
 			renderer.HTML(c, http.StatusInternalServerError, "pages/admin/dynamic_field_import.pongo2", gin.H{
 				"Title":      "Import Dynamic Field Configuration",
 				"ActivePage": "admin",
 				"ShowUpload": true,
-				"Error":      "Import failed: " + err.Error(),
+				"Error":      "Import failed",
 			})
 		} else {
-			c.String(http.StatusInternalServerError, "Import failed: "+err.Error())
+			c.String(http.StatusInternalServerError, "Import failed")
 		}
 		return
 	}

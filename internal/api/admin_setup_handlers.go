@@ -133,7 +133,7 @@ func handleAdminSetupWizardSubmit(c *gin.Context) {
 
 	var req service.WizardRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request: " + err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request data"})
 		return
 	}
 	req.CreateBy = currentCreateBy(c)
@@ -243,7 +243,8 @@ func handleAdminSetupCustomerConfig(c *gin.Context) {
 	}
 	config, err := svc.LoadExistingCustomer(c.Request.Context(), customerID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": err.Error()})
+		log.Printf("setup load existing customer %s: %v", customerID, err)
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Customer not found"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": config})
@@ -273,7 +274,8 @@ func handleAdminSetupTask(c *gin.Context) {
 		}
 		out, err := svc.CallPluginTask(c.Request.Context(), pluginName, taskID, args)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+			log.Printf("setup plugin task %s/%s: %v", pluginName, taskID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Plugin task failed"})
 			return
 		}
 		c.Data(http.StatusOK, "application/json", out)
@@ -389,7 +391,7 @@ func handleCoreSetupTaskSubmit(c *gin.Context, svc *service.SetupAssistantServic
 	case "create_customer":
 		var req service.OnboardCustomerRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request: " + err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request data"})
 			return
 		}
 		result := svc.OnboardCustomer(ctx, req)
@@ -409,11 +411,12 @@ func handleCoreSetupTaskSubmit(c *gin.Context, svc *service.SetupAssistantServic
 	case "create_response_template":
 		var req []service.ResponseTemplateInput
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request: " + err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request data"})
 			return
 		}
 		if err := svc.CreateCannedResponses(ctx, req, createBy); err != nil {
-			c.JSON(http.StatusOK, gin.H{"success": false, "error": err.Error()})
+			log.Printf("setup create response templates: %v", err)
+			c.JSON(http.StatusOK, gin.H{"success": false, "error": "Failed to create response templates"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true})
@@ -422,15 +425,16 @@ func handleCoreSetupTaskSubmit(c *gin.Context, svc *service.SetupAssistantServic
 	case "configure_business_hours":
 		var req service.BusinessHoursInput
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request: " + err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request data"})
 			return
 		}
 		if err := svc.CreateBusinessHours(ctx, req, createBy); err != nil {
+			log.Printf("setup create business hours: %v", err)
 			status := http.StatusOK
 			if errors.Is(err, service.ErrInvalidGroup) {
 				status = http.StatusBadRequest
 			}
-			c.JSON(status, gin.H{"success": false, "error": err.Error()})
+			c.JSON(status, gin.H{"success": false, "error": "Failed to create business hours"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true})
@@ -439,11 +443,12 @@ func handleCoreSetupTaskSubmit(c *gin.Context, svc *service.SetupAssistantServic
 	case "configure_email_transport":
 		var req service.EmailTransportInput
 		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request: " + err.Error()})
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request data"})
 			return
 		}
 		if err := svc.CreateEmailTransport(ctx, req, createBy); err != nil {
-			c.JSON(http.StatusOK, gin.H{"success": false, "error": err.Error()})
+			log.Printf("setup create email transport: %v", err)
+			c.JSON(http.StatusOK, gin.H{"success": false, "error": "Failed to create email transport"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true})
@@ -461,7 +466,8 @@ func handleCoreSetupTaskSubmit(c *gin.Context, svc *service.SetupAssistantServic
 			return
 		}
 		if err := svc.AssignAgentToGroups(ctx, userID, groupIDs, createBy); err != nil {
-			c.JSON(http.StatusOK, gin.H{"success": false, "error": err.Error()})
+			log.Printf("setup assign agent %d to groups: %v", userID, err)
+			c.JSON(http.StatusOK, gin.H{"success": false, "error": "Failed to assign agent to groups"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "redirect": "/admin/setup/assistant"})
@@ -478,14 +484,16 @@ func handleCoreSetupTaskSubmit(c *gin.Context, svc *service.SetupAssistantServic
 			return
 		}
 		if err := svc.AssignQueueToGroup(ctx, queueID, groupID, createBy); err != nil {
-			c.JSON(http.StatusOK, gin.H{"success": false, "error": err.Error()})
+			log.Printf("setup assign queue %d to group %d: %v", queueID, groupID, err)
+			c.JSON(http.StatusOK, gin.H{"success": false, "error": "Failed to assign queue to group"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "redirect": "/admin/setup/assistant"})
 		return
 	case "mark_complete":
 		if err := svc.MarkSetupComplete(ctx); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+			log.Printf("setup mark complete: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to mark setup complete"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "redirect": "/admin"})
@@ -498,7 +506,8 @@ func handleCoreSetupTaskSubmit(c *gin.Context, svc *service.SetupAssistantServic
 // Front-end JS follows `redirect` on success; on error it shows `error` inline.
 func respondCore(c *gin.Context, err error, kind, name string, id int, redirect string) {
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"success": false, "error": err.Error()})
+		log.Printf("setup %s %s: %v", kind, name, err)
+		c.JSON(http.StatusOK, gin.H{"success": false, "error": "Failed to create " + kind})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

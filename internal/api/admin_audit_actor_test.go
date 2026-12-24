@@ -244,7 +244,11 @@ func TestAdminWritesStampActingUser(t *testing.T) {
 
 	t.Run("customer user create", func(t *testing.T) {
 		login := "audit_cust_" + sfx
+		// The previous subtest's company row is cleaned up with it; the
+		// create now validates customer_id against customer_company.
+		createTestCustomerCompany(t, db, "AUDIT"+sfx)
 		cleanupRows(t, db, []string{"DELETE FROM customer_user WHERE login = ?"}, login)
+		cleanupRows(t, db, []string{"DELETE FROM customer_company WHERE customer_id = ?"}, "AUDIT"+sfx)
 		w := auditJSON(t, r, http.MethodPost, "/admin/customer-users", map[string]any{
 			"login": login, "email": login + "@example.test", "customer_id": "AUDIT" + sfx,
 			"first_name": "Audit", "last_name": "Customer",

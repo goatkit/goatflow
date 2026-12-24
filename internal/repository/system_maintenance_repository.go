@@ -34,7 +34,7 @@ func (r *SystemMaintenanceRepository) Create(m *models.SystemMaintenance) error 
 	adapter := database.GetAdapter()
 	id, err := adapter.InsertWithReturning(
 		r.db,
-		query,
+		database.ConvertPlaceholders(query),
 		m.StartDate,
 		m.StopDate,
 		m.Comments,

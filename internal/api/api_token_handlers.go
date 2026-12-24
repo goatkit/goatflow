@@ -475,9 +475,7 @@ func HandleAdminCreateTargetToken(c *gin.Context) {
 		}
 	}
 
-	tenantID := 1 // Default tenant
-
-	resp, err := apiTokenService.GenerateTokenForUser(c.Request.Context(), &req, targetID, userType, tenantID, adminID)
+	resp, err := apiTokenService.GenerateTokenForUser(c.Request.Context(), &req, targetID, userType, adminID)
 	if err != nil {
 		apierrors.ErrorWithMessage(c, apierrors.CodeInternalError, "Failed to create token: "+err.Error())
 		return

@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 )
@@ -201,17 +202,16 @@ func HandleStreamableHTTPDelete(
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// maxRequestBody bounds a single MCP request body.
+const maxRequestBody = 1 << 20 // 1 MiB
+
 func readBody(r *http.Request) ([]byte, error) {
-	var body []byte
-	buf := make([]byte, 4096)
-	for {
-		n, err := r.Body.Read(buf)
-		if n > 0 {
-			body = append(body, buf[:n]...)
-		}
-		if err != nil {
-			break
-		}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxRequestBody {
+		return nil, fmt.Errorf("request body exceeds %d bytes", maxRequestBody)
 	}
 	return body, nil
 }

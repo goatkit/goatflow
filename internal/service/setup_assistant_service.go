@@ -327,8 +327,33 @@ func (s *SetupAssistantService) requireValidGroup(ctx context.Context, groupID i
 	return nil
 }
 
+// setupExecutor is satisfied by both *sql.DB and *sql.Tx.
+type setupExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row
+}
+
+// requireValidGroupOn checks a group on exec, distinguishing a missing row
+// (ErrInvalidGroup) from a real query failure.
+func requireValidGroupOn(ctx context.Context, exec setupExecutor, groupID int) error {
+	var validID int
+	err := exec.QueryRowContext(ctx, database.ConvertPlaceholders(
+		"SELECT valid_id FROM groups WHERE id = ?"), groupID).Scan(&validID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: team %d not found", ErrInvalidGroup, groupID)
+	}
+	if err != nil {
+		return fmt.Errorf("look up team %d: %w", groupID, err)
+	}
+	if validID != 1 {
+		return fmt.Errorf("%w: team %d is not valid", ErrInvalidGroup, groupID)
+	}
+	return nil
+}
+
 // CreateAgent creates a system user and grants rw access to the given groups
-// via group_user. groupIDs must be real database group IDs.
+// via group_user, atomically: a group-assignment failure rolls the user
+// back. groupIDs must be real database group IDs.
 func (s *SetupAssistantService) CreateAgent(ctx context.Context, login, firstName, lastName, email string, groupIDs []int, createBy int) (int, error) {
 	login = strings.TrimSpace(login)
 	if login == "" {
@@ -340,7 +365,23 @@ func (s *SetupAssistantService) CreateAgent(ctx context.Context, login, firstNam
 	if createBy <= 0 {
 		createBy = 1
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin agent transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
+	userID, err := s.createAgentOn(ctx, tx, login, firstName, lastName, email, groupIDs, createBy)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit agent transaction: %w", err)
+	}
+	return userID, nil
+}
+
+func (s *SetupAssistantService) createAgentOn(ctx context.Context, exec setupExecutor, login, firstName, lastName, email string, groupIDs []int, createBy int) (int, error) {
 	// No password: an empty pw never verifies, so the agent cannot log in
 	// until an admin sets one on the users page.
 	user := &models.User{
@@ -355,13 +396,17 @@ func (s *SetupAssistantService) CreateAgent(ctx context.Context, login, firstNam
 		ChangeTime: time.Now(),
 		ChangeBy:   createBy,
 	}
-	if email != "" {
-		// The users table has no email column; login doubles as the contact handle.
-		if user.Login == "" {
-			user.Login = email
-		}
+	if email != "" && user.Login == "" {
+		user.Login = email
 	}
-	if err := s.userRepo.Create(user); err != nil {
+	if tx, ok := exec.(*sql.Tx); ok {
+		if err := s.userRepo.CreateTx(tx, user); err != nil {
+			if isDuplicateErr(err) {
+				return 0, fmt.Errorf("agent login %q already exists", login)
+			}
+			return 0, fmt.Errorf("create agent: %w", err)
+		}
+	} else if err := s.userRepo.Create(user); err != nil {
 		if isDuplicateErr(err) {
 			return 0, fmt.Errorf("agent login %q already exists", login)
 		}
@@ -369,16 +414,19 @@ func (s *SetupAssistantService) CreateAgent(ctx context.Context, login, firstNam
 	}
 	userID := int(user.ID)
 
-	// Grant rw group membership (the access the agent UI keys on).
+	// Grant rw group membership (the access the agent UI keys on), one
+	// idempotent INSERT ... SELECT per group.
 	for _, gid := range groupIDs {
 		if gid <= 0 {
 			continue
 		}
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := exec.ExecContext(ctx,
 			database.ConvertPlaceholders(`INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
-				VALUES (?, ?, 'rw', NOW(), ?, NOW(), ?)`),
-			userID, gid, createBy, createBy); err != nil {
-			return userID, fmt.Errorf("agent created but group assignment failed for group %d: %w", gid, err)
+				SELECT ?, g.id, 'rw', NOW(), ?, NOW(), ?
+				FROM groups g WHERE g.id = ? AND g.valid_id = 1
+				  AND NOT EXISTS (SELECT 1 FROM group_user gu WHERE gu.user_id = ? AND gu.group_id = g.id AND gu.permission_key = 'rw')`),
+			userID, createBy, createBy, gid, userID); err != nil {
+			return 0, fmt.Errorf("assign agent to group %d: %w", gid, err)
 		}
 	}
 	return userID, nil
@@ -398,29 +446,37 @@ func (s *SetupAssistantService) AssignAgentToGroups(ctx context.Context, userID 
 		createBy = 1
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin assign-agent transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var exists int
-	if err := s.db.QueryRowContext(ctx, database.ConvertPlaceholders(
+	if err := tx.QueryRowContext(ctx, database.ConvertPlaceholders(
 		"SELECT 1 FROM users WHERE id = ? AND valid_id = 1"), userID).Scan(&exists); err != nil {
-		return errors.New("agent not found")
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("agent not found")
+		}
+		return fmt.Errorf("look up agent %d: %w", userID, err)
 	}
 
+	// One idempotent INSERT ... SELECT per group: no check-then-insert,
+	// and a failure in any group rolls back the whole assignment.
 	for _, gid := range groupIDs {
 		if gid <= 0 {
 			continue
 		}
-		var mapped int
-		err := s.db.QueryRowContext(ctx, database.ConvertPlaceholders(
-			"SELECT 1 FROM group_user WHERE user_id = ? AND group_id = ? AND permission_key = 'rw'"), userID, gid).Scan(&mapped)
-		if err == nil {
-			continue // already a member with rw
-		}
-		if _, err := s.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
-			VALUES (?, ?, 'rw', NOW(), ?, NOW(), ?)`), userID, gid, createBy, createBy); err != nil {
+			SELECT ?, g.id, 'rw', NOW(), ?, NOW(), ?
+			FROM groups g WHERE g.id = ? AND g.valid_id = 1
+			  AND NOT EXISTS (SELECT 1 FROM group_user gu WHERE gu.user_id = ? AND gu.group_id = g.id AND gu.permission_key = 'rw')`),
+			userID, createBy, createBy, gid, userID); err != nil {
 			return fmt.Errorf("assign agent to team %d: %w", gid, err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // AssignQueueToGroup makes groupID the team that owns an existing queue. A
@@ -458,6 +514,10 @@ func (s *SetupAssistantService) AssignQueueToGroup(ctx context.Context, queueID 
 // CreateCustomerCompany inserts a customer_company row. Fields carries optional
 // columns (street, zip, city, country, url, comments).
 func (s *SetupAssistantService) CreateCustomerCompany(ctx context.Context, customerID, name string, fields map[string]string, createBy int) error {
+	return s.createCustomerCompanyOn(ctx, s.db, customerID, name, fields, createBy)
+}
+
+func (s *SetupAssistantService) createCustomerCompanyOn(ctx context.Context, exec setupExecutor, customerID, name string, fields map[string]string, createBy int) error {
 	customerID = strings.TrimSpace(customerID)
 	name = strings.TrimSpace(name)
 	if customerID == "" {
@@ -479,7 +539,7 @@ func (s *SetupAssistantService) CreateCustomerCompany(ctx context.Context, custo
 		}
 		return ""
 	}
-	_, err := s.db.ExecContext(ctx, database.ConvertPlaceholders(`
+	_, err := exec.ExecContext(ctx, database.ConvertPlaceholders(`
 		INSERT INTO customer_company (
 			customer_id, name, street, zip, city, country, url, comments,
 			valid_id, create_time, create_by, change_time, change_by
@@ -499,6 +559,95 @@ func (s *SetupAssistantService) CreateCustomerCompany(ctx context.Context, custo
 		return fmt.Errorf("create customer company: %w", err)
 	}
 	return nil
+}
+
+// createGroupOn creates a group on exec (*sql.DB or *sql.Tx).
+func (s *SetupAssistantService) createGroupOn(ctx context.Context, exec setupExecutor, name, comments string, createBy int) (int, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, errors.New("group name is required")
+	}
+	if len(name) > 255 {
+		return 0, errors.New("group name too long (max 255 characters)")
+	}
+	if createBy <= 0 {
+		createBy = 1
+	}
+	group := &models.Group{
+		Name:     name,
+		Comments: strings.TrimSpace(comments),
+		ValidID:  1,
+		CreateBy: createBy,
+		ChangeBy: createBy,
+	}
+	if tx, ok := exec.(*sql.Tx); ok {
+		if err := s.groupRepo.CreateTx(tx, group); err != nil {
+			if isDuplicateErr(err) {
+				return 0, fmt.Errorf("group %q already exists", name)
+			}
+			return 0, fmt.Errorf("create group: %w", err)
+		}
+	} else if err := s.groupRepo.Create(group); err != nil {
+		if isDuplicateErr(err) {
+			return 0, fmt.Errorf("group %q already exists", name)
+		}
+		return 0, fmt.Errorf("create group: %w", err)
+	}
+	return toIntID(group.ID), nil
+}
+
+// createQueueOn creates a queue on exec (*sql.DB or *sql.Tx).
+func (s *SetupAssistantService) createQueueOn(ctx context.Context, exec setupExecutor, name string, groupID int, comments string, createBy int) (int, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, errors.New("queue name is required")
+	}
+	if len(name) > 200 {
+		return 0, errors.New("queue name too long (max 200 characters)")
+	}
+	if groupID <= 0 {
+		return 0, errors.New("queue requires a team")
+	}
+	if err := requireValidGroupOn(ctx, exec, groupID); err != nil {
+		return 0, err
+	}
+	if createBy <= 0 {
+		createBy = 1
+	}
+	queue := &models.Queue{
+		Name:     name,
+		GroupID:  uint(groupID),
+		Comment:  strings.TrimSpace(comments),
+		ValidID:  1,
+		CreateBy: uint(createBy),
+		ChangeBy: uint(createBy),
+	}
+	if queue.SystemAddressID == 0 {
+		queue.SystemAddressID = 1
+	}
+	if queue.SalutationID == 0 {
+		queue.SalutationID = 1
+	}
+	if queue.SignatureID == 0 {
+		queue.SignatureID = 1
+	}
+	if queue.FollowUpID == 0 {
+		queue.FollowUpID = 1
+	}
+	if tx, ok := exec.(*sql.Tx); ok {
+		if err := s.queueRepo.CreateTx(tx, queue); err != nil {
+			if isDuplicateErr(err) {
+				return 0, fmt.Errorf("queue %q already exists", name)
+			}
+			return 0, fmt.Errorf("create queue: %w", err)
+		}
+	} else if err := s.queueRepo.Create(queue); err != nil {
+		if isDuplicateErr(err) {
+			return 0, fmt.Errorf("queue %q already exists", name)
+		}
+		return 0, fmt.Errorf("create queue: %w", err)
+	}
+	return int(queue.ID), nil
 }
 
 // CustomerUserInput defines one portal user to provision during onboarding.
@@ -619,62 +768,93 @@ func (s *SetupAssistantService) OnboardCustomer(ctx context.Context, req Onboard
 
 	const createBy = 1
 
+	// Everything below runs in one transaction: any failure rolls back the
+	// company, users, SLA and mailbox writes, and no partial results are
+	// published on res.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		res.Error = fmt.Sprintf("begin onboarding transaction: %v", err)
+		return res
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// 1. Company record.
-	if abort(s.CreateCustomerCompany(ctx, cid, name, map[string]string{
+	if abort(s.createCustomerCompanyOn(ctx, tx, cid, name, map[string]string{
 		"street": req.Street, "zip": req.ZIP, "city": req.City,
 		"country": req.Country, "url": req.URL, "comments": req.Comments,
 	}, createBy)) {
 		return res
 	}
-	res.CustomerID = cid
-	res.CompanyName = name
 
 	// 2. Managing agent teams (OTRS group_customer) — read-write access to the
 	// company. Optionally create a new team first (e.g. one named after the customer).
 	groupIDs := append([]int(nil), req.ManagingGroupIDs...)
+	createdGroupID, createdGroupName := 0, ""
 	if newTeam := strings.TrimSpace(req.CreateManagingGroupName); newTeam != "" {
-		gid, err := s.CreateGroup(ctx, newTeam, "", createBy)
+		gid, err := s.createGroupOn(ctx, tx, newTeam, "", createBy)
 		if abort(err) {
 			return res
 		}
 		groupIDs = append(groupIDs, gid)
-		res.CreatedGroupID = gid
-		res.CreatedGroupName = newTeam
+		createdGroupID, createdGroupName = gid, newTeam
 	}
 	if len(groupIDs) > 0 {
-		if abort(s.AssignGroupsToCustomer(ctx, cid, groupIDs, createBy)) {
+		if abort(s.assignGroupsToCustomerOn(ctx, tx, cid, groupIDs, createBy)) {
 			return res
 		}
-		res.ManagingGroupIDs = groupIDs
 	}
 
 	// 3. Portal users, each with a generated temporary password.
-	if abort(s.provisionCustomerUsers(ctx, cid, req.Users, createBy, res)) {
+	usersCreated, err := s.provisionCustomerUsersOn(ctx, tx, cid, req.Users, createBy)
+	if abort(err) {
 		return res
 	}
 
 	// 4. Optional Service/SLA mapping (OTRS service → service_sla → service_customer_user).
+	var serviceID int
+	var serviceName string
+	var slaLinked bool
 	if req.SLAID > 0 {
-		if abort(s.provisionCustomerSLA(ctx, name, req.ServiceName, req.SLAID, createBy, res)) {
+		serviceID, serviceName, slaLinked, err = s.provisionCustomerSLAOn(ctx, tx, name, req.ServiceName, req.SLAID, createBy, usersCreated)
+		if abort(err) {
 			return res
 		}
 	}
 
 	// 5. Optional inbound mailbox (OTRS mail_account) wired to a destination queue.
+	var mailAccountID, createdQueueID int
 	if req.MailAccount != nil {
-		if abort(s.provisionMailAccount(ctx, req.MailAccount, req.ManagingGroupIDs, createBy, res)) {
+		mailAccountID, createdQueueID, err = s.provisionMailAccountOn(ctx, tx, req.MailAccount, req.ManagingGroupIDs, createdGroupID, createBy)
+		if abort(err) {
 			return res
 		}
 	}
 
+	if err := tx.Commit(); err != nil {
+		res.Error = fmt.Sprintf("commit onboarding transaction: %v", err)
+		return res
+	}
+
+	res.CustomerID = cid
+	res.CompanyName = name
+	res.UsersCreated = usersCreated
+	res.ManagingGroupIDs = groupIDs
+	res.CreatedGroupID = createdGroupID
+	res.CreatedGroupName = createdGroupName
+	res.ServiceID = serviceID
+	res.ServiceName = serviceName
+	res.SLALinked = slaLinked
+	res.MailAccountID = mailAccountID
+	res.CreatedQueueID = createdQueueID
 	res.Success = true
 	return res
 }
 
-// provisionCustomerUsers creates each portal user with a generated temp
-// password, appending to res.UsersCreated. Skips rows with an empty login.
-func (s *SetupAssistantService) provisionCustomerUsers(ctx context.Context, customerID string, users []CustomerUserInput, createBy int, res *OnboardCustomerResult) error {
+// provisionCustomerUsersOn creates each portal user with a generated temp
+// password on exec. Skips rows with an empty login.
+func (s *SetupAssistantService) provisionCustomerUsersOn(ctx context.Context, exec setupExecutor, customerID string, users []CustomerUserInput, createBy int) ([]OnboardedUser, error) {
 	hasher := auth.NewPasswordHasher()
+	created := make([]OnboardedUser, 0, len(users))
 	for _, u := range users {
 		login := strings.TrimSpace(u.Login)
 		if login == "" {
@@ -686,67 +866,62 @@ func (s *SetupAssistantService) provisionCustomerUsers(ctx context.Context, cust
 		}
 		pw, err := generateTempPassword()
 		if err != nil {
-			return fmt.Errorf("generate password: %w", err)
+			return nil, fmt.Errorf("generate password: %w", err)
 		}
 		hash, err := hasher.HashPassword(pw)
 		if err != nil {
-			return fmt.Errorf("hash password: %w", err)
+			return nil, fmt.Errorf("hash password: %w", err)
 		}
-		if err := s.createCustomerUser(ctx, login, email, customerID, hash, u, createBy); err != nil {
-			return fmt.Errorf("user %q: %w", login, err)
+		if err := s.createCustomerUserOn(ctx, exec, login, email, customerID, hash, u, createBy); err != nil {
+			return nil, fmt.Errorf("user %q: %w", login, err)
 		}
-		res.UsersCreated = append(res.UsersCreated, OnboardedUser{Login: login, Email: email, Password: pw})
+		created = append(created, OnboardedUser{Login: login, Email: email, Password: pw})
 	}
-	return nil
+	return created, nil
 }
 
-// provisionCustomerSLA creates a service, links the SLA to it, and grants the
-// service to every already-provisioned user. Sets res.ServiceID/Name/SLALinked.
-func (s *SetupAssistantService) provisionCustomerSLA(ctx context.Context, companyName, serviceName string, slaID, createBy int, res *OnboardCustomerResult) error {
+// provisionCustomerSLAOn creates a service, links the SLA to it, and grants
+// the service to every already-provisioned user, all on exec.
+func (s *SetupAssistantService) provisionCustomerSLAOn(ctx context.Context, exec setupExecutor, companyName, serviceName string, slaID, createBy int, users []OnboardedUser) (int, string, bool, error) {
 	svcName := strings.TrimSpace(serviceName)
 	if svcName == "" {
 		svcName = companyName + " Service"
 	}
-	serviceID, err := s.CreateService(ctx, svcName, createBy)
+	serviceID, err := s.createServiceOn(ctx, exec, svcName, createBy)
 	if err != nil {
-		return err
+		return 0, "", false, err
 	}
-	res.ServiceID = serviceID
-	res.ServiceName = svcName
-	if err := s.LinkServiceSLA(ctx, serviceID, slaID); err != nil {
-		return err
+	if err := s.linkServiceSLAOn(ctx, exec, serviceID, slaID); err != nil {
+		return 0, "", false, err
 	}
-	res.SLALinked = true
-	for _, u := range res.UsersCreated {
-		if err := s.AssignServiceToCustomerUser(ctx, u.Login, serviceID, createBy); err != nil {
-			return fmt.Errorf("service assignment for %q: %w", u.Login, err)
+	for _, u := range users {
+		if err := s.assignServiceToCustomerUserOn(ctx, exec, u.Login, serviceID, createBy); err != nil {
+			return 0, "", false, fmt.Errorf("service assignment for %q: %w", u.Login, err)
 		}
 	}
-	return nil
+	return serviceID, svcName, true, nil
 }
 
-// provisionMailAccount resolves the destination queue (an existing one, or a
-// newly-created queue owned by a managing team) and then creates the inbound
-// mailbox wired to it. Sets res.MailAccountID and res.CreatedQueueID.
-func (s *SetupAssistantService) provisionMailAccount(ctx context.Context, m *MailAccountInput, fallbackGroupIDs []int, createBy int, res *OnboardCustomerResult) error {
-	queueID, created, err := s.resolveMailQueue(ctx, m, fallbackGroupIDs, res.CreatedGroupID, createBy)
+// provisionMailAccountOn resolves the destination queue (an existing one, or
+// a newly-created queue owned by a managing team) and then creates the
+// inbound mailbox wired to it, all on exec.
+func (s *SetupAssistantService) provisionMailAccountOn(ctx context.Context, exec setupExecutor, m *MailAccountInput, fallbackGroupIDs []int, newTeamID, createBy int) (int, int, error) {
+	queueID, created, err := s.resolveMailQueueOn(ctx, exec, m, fallbackGroupIDs, newTeamID, createBy)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	m.QueueID = queueID
-	id, err := s.CreateMailAccount(ctx, *m, createBy)
+	id, err := s.createMailAccountOn(ctx, exec, *m, createBy)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
-	res.MailAccountID = id
-	res.CreatedQueueID = created
-	return nil
+	return id, created, nil
 }
 
-// resolveMailQueue returns the destination queue id for a mailbox: an explicit
+// resolveMailQueueOn returns the destination queue id for a mailbox: an explicit
 // existing QueueID, or a freshly-created queue (owned by a managing team) when
 // CreateQueueName is set. Returns (queueID, createdQueueID, error).
-func (s *SetupAssistantService) resolveMailQueue(ctx context.Context, m *MailAccountInput, fallbackGroupIDs []int, newTeamID, createBy int) (int, int, error) {
+func (s *SetupAssistantService) resolveMailQueueOn(ctx context.Context, exec setupExecutor, m *MailAccountInput, fallbackGroupIDs []int, newTeamID, createBy int) (int, int, error) {
 	if m.QueueID > 0 {
 		return m.QueueID, 0, nil
 	}
@@ -766,7 +941,7 @@ func (s *SetupAssistantService) resolveMailQueue(ctx context.Context, m *MailAcc
 	if gid <= 0 {
 		return 0, 0, errors.New("creating a queue requires an owning team")
 	}
-	id, err := s.CreateQueue(ctx, name, gid, "", createBy)
+	id, err := s.createQueueOn(ctx, exec, name, gid, "", createBy)
 	if err != nil {
 		return 0, 0, fmt.Errorf("create queue for mailbox: %w", err)
 	}
@@ -778,6 +953,10 @@ func (s *SetupAssistantService) resolveMailQueue(ctx context.Context, m *MailAcc
 // the chosen queue. The password is stored as provided, matching the existing
 // admin UI and the inbound poller (which reads `pw` directly).
 func (s *SetupAssistantService) CreateMailAccount(ctx context.Context, m MailAccountInput, createBy int) (int, error) {
+	return s.createMailAccountOn(ctx, s.db, m, createBy)
+}
+
+func (s *SetupAssistantService) createMailAccountOn(ctx context.Context, exec setupExecutor, m MailAccountInput, createBy int) (int, error) {
 	login := strings.TrimSpace(m.Login)
 	host := strings.TrimSpace(m.Host)
 	if login == "" {
@@ -800,7 +979,7 @@ func (s *SetupAssistantService) CreateMailAccount(ctx context.Context, m MailAcc
 	if folder := strings.TrimSpace(m.IMAPFolder); folder != "" {
 		folderPtr = &folder
 	}
-	return s.emailRepo.Create(&models.EmailAccount{
+	acct := &models.EmailAccount{
 		Login:             login,
 		PasswordEncrypted: m.Password,
 		Host:              host,
@@ -811,12 +990,20 @@ func (s *SetupAssistantService) CreateMailAccount(ctx context.Context, m MailAcc
 		ValidID:           1,
 		CreatedBy:         createBy,
 		UpdatedBy:         createBy,
-	})
+	}
+	if tx, ok := exec.(*sql.Tx); ok {
+		return s.emailRepo.CreateTx(tx, acct)
+	}
+	return s.emailRepo.Create(acct)
 }
 
 // createCustomerUser inserts a customer_user row linked to a company.
 func (s *SetupAssistantService) createCustomerUser(ctx context.Context, login, email, customerID, hashedPW string, u CustomerUserInput, createBy int) error {
-	_, err := s.db.ExecContext(ctx, database.ConvertPlaceholders(`
+	return s.createCustomerUserOn(ctx, s.db, login, email, customerID, hashedPW, u, createBy)
+}
+
+func (s *SetupAssistantService) createCustomerUserOn(ctx context.Context, exec setupExecutor, login, email, customerID, hashedPW string, u CustomerUserInput, createBy int) error {
+	_, err := exec.ExecContext(ctx, database.ConvertPlaceholders(`
 		INSERT INTO customer_user (
 			login, email, customer_id, pw, title, first_name, last_name,
 			phone, fax, mobile, street, zip, city, country, comments,
@@ -842,6 +1029,10 @@ func (s *SetupAssistantService) createCustomerUser(ctx context.Context, login, e
 // the onboarding flow to give a customer SLA coverage the OTRS way (service →
 // service_sla → service_customer_user).
 func (s *SetupAssistantService) CreateService(ctx context.Context, name string, createBy int) (int, error) {
+	return s.createServiceOn(ctx, s.db, name, createBy)
+}
+
+func (s *SetupAssistantService) createServiceOn(ctx context.Context, exec setupExecutor, name string, createBy int) (int, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return 0, errors.New("service name is required")
@@ -852,10 +1043,19 @@ func (s *SetupAssistantService) CreateService(ctx context.Context, name string, 
 	if createBy <= 0 {
 		createBy = 1
 	}
-	id, err := database.GetAdapter().InsertWithReturning(s.db, database.ConvertPlaceholders(`
-		INSERT INTO service (name, valid_id, comments, create_time, create_by, change_time, change_by)
-		VALUES (?, 1, '', NOW(), ?, NOW(), ?)
-		RETURNING id`), name, createBy, createBy)
+	var id int64
+	var err error
+	if tx, ok := exec.(*sql.Tx); ok {
+		id, err = database.GetAdapter().InsertWithReturningTx(tx, database.ConvertPlaceholders(`
+			INSERT INTO service (name, valid_id, comments, create_time, create_by, change_time, change_by)
+			VALUES (?, 1, '', NOW(), ?, NOW(), ?)
+			RETURNING id`), name, createBy, createBy)
+	} else {
+		id, err = database.GetAdapter().InsertWithReturning(exec.(*sql.DB), database.ConvertPlaceholders(`
+			INSERT INTO service (name, valid_id, comments, create_time, create_by, change_time, change_by)
+			VALUES (?, 1, '', NOW(), ?, NOW(), ?)
+			RETURNING id`), name, createBy, createBy)
+	}
 	if err != nil {
 		if isDuplicateErr(err) {
 			return 0, fmt.Errorf("service %q already exists", name)
@@ -869,10 +1069,14 @@ func (s *SetupAssistantService) CreateService(ctx context.Context, name string, 
 // Idempotent: a duplicate link is not an error (INSERT IGNORE on the
 // service_sla (service_id, sla_id) unique key).
 func (s *SetupAssistantService) LinkServiceSLA(ctx context.Context, serviceID, slaID int) error {
+	return s.linkServiceSLAOn(ctx, s.db, serviceID, slaID)
+}
+
+func (s *SetupAssistantService) linkServiceSLAOn(ctx context.Context, exec setupExecutor, serviceID, slaID int) error {
 	if serviceID <= 0 || slaID <= 0 {
 		return errors.New("service_id and sla_id are required")
 	}
-	_, err := s.db.ExecContext(ctx,
+	_, err := exec.ExecContext(ctx,
 		database.ConvertPlaceholders("INSERT IGNORE INTO service_sla (service_id, sla_id) VALUES (?, ?)"),
 		serviceID, slaID)
 	if err != nil && !isDuplicateErr(err) {
@@ -967,6 +1171,10 @@ func (s *SetupAssistantService) CreateBusinessHours(ctx context.Context, cfg Bus
 // AssignServiceToCustomerUser grants a service to a customer user by login via
 // the OTRS `service_customer_user` table.
 func (s *SetupAssistantService) AssignServiceToCustomerUser(ctx context.Context, login string, serviceID, createBy int) error {
+	return s.assignServiceToCustomerUserOn(ctx, s.db, login, serviceID, createBy)
+}
+
+func (s *SetupAssistantService) assignServiceToCustomerUserOn(ctx context.Context, exec setupExecutor, login string, serviceID, createBy int) error {
 	login = strings.TrimSpace(login)
 	if login == "" || serviceID <= 0 {
 		return errors.New("login and service_id are required")
@@ -974,7 +1182,7 @@ func (s *SetupAssistantService) AssignServiceToCustomerUser(ctx context.Context,
 	if createBy <= 0 {
 		createBy = 1
 	}
-	_, err := s.db.ExecContext(ctx, database.ConvertPlaceholders(`
+	_, err := exec.ExecContext(ctx, database.ConvertPlaceholders(`
 		INSERT INTO service_customer_user (customer_user_login, service_id, create_time, create_by)
 		VALUES (?, ?, NOW(), ?)`),
 		login, serviceID, createBy)
@@ -1271,6 +1479,10 @@ func (s *SetupAssistantService) loadEmailTransportConfig(ctx context.Context, cu
 // customer company via the OTRS `group_customer` table — i.e. which teams can
 // see and manage this customer's tickets. Idempotent per (customer, group).
 func (s *SetupAssistantService) AssignGroupsToCustomer(ctx context.Context, customerID string, groupIDs []int, createBy int) error {
+	return s.assignGroupsToCustomerOn(ctx, s.db, customerID, groupIDs, createBy)
+}
+
+func (s *SetupAssistantService) assignGroupsToCustomerOn(ctx context.Context, exec setupExecutor, customerID string, groupIDs []int, createBy int) error {
 	customerID = strings.TrimSpace(customerID)
 	if customerID == "" {
 		return errors.New("customer_id is required")
@@ -1282,7 +1494,7 @@ func (s *SetupAssistantService) AssignGroupsToCustomer(ctx context.Context, cust
 		if gid <= 0 {
 			continue
 		}
-		_, err := s.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		_, err := exec.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO group_customer (customer_id, group_id, permission_key, permission_value, permission_context, create_time, create_by, change_time, change_by)
 			VALUES (?, ?, 'rw', 1, 'Ticket', NOW(), ?, NOW(), ?)`),
 			customerID, gid, createBy, createBy)

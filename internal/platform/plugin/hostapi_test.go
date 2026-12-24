@@ -16,70 +16,59 @@ func TestDefaultHostAPI(t *testing.T) {
 	ctx := context.Background()
 	host := NewDefaultHostAPI()
 
-	t.Run("DBQuery returns empty", func(t *testing.T) {
-		rows, err := host.DBQuery(ctx, "SELECT 1")
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-		if rows != nil {
-			t.Errorf("expected nil, got %v", rows)
+	// The default host is unwired: every backed operation must fail
+	// loudly instead of silently pretending success.
+	t.Run("DBQuery errors", func(t *testing.T) {
+		if _, err := host.DBQuery(ctx, "SELECT 1"); err == nil {
+			t.Error("expected error from unwired DBQuery")
 		}
 	})
 
-	t.Run("DBExec returns 0", func(t *testing.T) {
-		affected, err := host.DBExec(ctx, "UPDATE test SET x = 1")
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-		if affected != 0 {
-			t.Errorf("expected 0, got %d", affected)
+	t.Run("DBExec errors", func(t *testing.T) {
+		if _, err := host.DBExec(ctx, "UPDATE test SET x = 1"); err == nil {
+			t.Error("expected error from unwired DBExec")
 		}
 	})
 
-	t.Run("CacheGet returns not found", func(t *testing.T) {
-		val, found, err := host.CacheGet(ctx, "key")
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-		if found {
-			t.Error("expected not found")
-		}
-		if val != nil {
-			t.Errorf("expected nil, got %v", val)
+	t.Run("CacheGet errors", func(t *testing.T) {
+		if _, _, err := host.CacheGet(ctx, "key"); err == nil {
+			t.Error("expected error from unwired CacheGet")
 		}
 	})
 
-	t.Run("CacheSet does nothing", func(t *testing.T) {
-		err := host.CacheSet(ctx, "key", []byte("value"), 60)
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
+	t.Run("CacheSet errors", func(t *testing.T) {
+		if err := host.CacheSet(ctx, "key", []byte("value"), 60); err == nil {
+			t.Error("expected error from unwired CacheSet")
 		}
 	})
 
-	t.Run("CacheDelete does nothing", func(t *testing.T) {
-		err := host.CacheDelete(ctx, "key")
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
+	t.Run("CacheDelete errors", func(t *testing.T) {
+		if err := host.CacheDelete(ctx, "key"); err == nil {
+			t.Error("expected error from unwired CacheDelete")
 		}
 	})
 
-	t.Run("HTTPRequest returns 200", func(t *testing.T) {
-		status, body, err := host.HTTPRequest(ctx, "GET", "http://example.com", nil, nil)
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-		if status != 200 {
-			t.Errorf("expected 200 status, got %d", status)
-		}
-		if body != nil {
-			t.Errorf("expected nil body, got %v", body)
+	t.Run("HTTPRequest errors", func(t *testing.T) {
+		if _, _, err := host.HTTPRequest(ctx, "GET", "http://example.com", nil, nil); err == nil {
+			t.Error("expected error from unwired HTTPRequest")
 		}
 	})
 
-	t.Run("SendEmail does nothing", func(t *testing.T) {
-		err := host.SendEmail(ctx, "to@test.com", "subject", "body", false)
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
+	t.Run("SendEmail errors", func(t *testing.T) {
+		if err := host.SendEmail(ctx, "to@test.com", "subject", "body", false); err == nil {
+			t.Error("expected error from unwired SendEmail")
+		}
+	})
+
+	t.Run("CustomFields error", func(t *testing.T) {
+		if _, err := host.CustomFieldsGet(ctx, "Ticket", 1, nil); err == nil {
+			t.Error("expected error from unwired CustomFieldsGet")
+		}
+		if err := host.CustomFieldsSet(ctx, "Ticket", 1, nil); err == nil {
+			t.Error("expected error from unwired CustomFieldsSet")
+		}
+		if _, err := host.CustomFieldsQuery(ctx, "Ticket", nil); err == nil {
+			t.Error("expected error from unwired CustomFieldsQuery")
 		}
 	})
 
@@ -88,13 +77,9 @@ func TestDefaultHostAPI(t *testing.T) {
 		host.Log(ctx, "info", "test message", nil)
 	})
 
-	t.Run("ConfigGet returns empty", func(t *testing.T) {
-		val, err := host.ConfigGet(ctx, "key")
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-		if val != "" {
-			t.Errorf("expected empty, got %s", val)
+	t.Run("ConfigGet errors", func(t *testing.T) {
+		if _, err := host.ConfigGet(ctx, "key"); err == nil {
+			t.Error("expected error from unwired ConfigGet")
 		}
 	})
 

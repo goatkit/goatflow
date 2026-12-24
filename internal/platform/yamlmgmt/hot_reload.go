@@ -17,6 +17,9 @@ import (
 // HotReloadManager manages hot reloading for all YAML configurations.
 type HotReloadManager struct {
 	mu             sync.RWMutex
+	stopped        bool
+	stopOnce       sync.Once
+	handlerWG      sync.WaitGroup
 	watcher        *fsnotify.Watcher
 	handlers       map[YAMLKind][]ReloadHandler
 	watchDirs      map[string]YAMLKind
@@ -99,13 +102,22 @@ func (hrm *HotReloadManager) Events() <-chan ConfigEvent {
 	return hrm.eventChan
 }
 
-// Stop stops the hot reload manager.
+// Stop stops the hot reload manager. Safe to call more than once: the
+// close of eventChan and the watcher close run exactly once.
 func (hrm *HotReloadManager) Stop() {
-	hrm.cancel()
-	if err := hrm.watcher.Close(); err != nil {
-		log.Printf("HotReloadManager: closing file watcher: %v", err)
-	}
-	close(hrm.eventChan)
+	hrm.stopOnce.Do(func() {
+		hrm.mu.Lock()
+		hrm.stopped = true
+		hrm.mu.Unlock()
+		hrm.cancel()
+		if err := hrm.watcher.Close(); err != nil {
+			log.Printf("HotReloadManager: closing file watcher: %v", err)
+		}
+		close(hrm.eventChan)
+	})
+	// Wait for in-flight handler goroutines; Add is gated on stopped,
+	// so no new handler can appear once Stop has flipped the flag.
+	hrm.handlerWG.Wait()
 }
 
 // Private methods
@@ -340,11 +352,19 @@ func (hrm *HotReloadManager) extractNameFromFile(filename string) string {
 
 func (hrm *HotReloadManager) callHandlers(kind YAMLKind, doc *YAMLDocument) {
 	hrm.mu.RLock()
+	if hrm.stopped {
+		hrm.mu.RUnlock()
+		return
+	}
 	handlers := hrm.handlers[kind]
+	// Register the goroutines before releasing the lock so Stop's
+	// handlerWG.Wait cannot start while an Add is still pending.
+	hrm.handlerWG.Add(len(handlers))
 	hrm.mu.RUnlock()
 
 	for _, handler := range handlers {
 		go func(h ReloadHandler) {
+			defer hrm.handlerWG.Done()
 			defer func() {
 				if r := recover(); r != nil {
 					log.Printf("Handler panic: %v", r)
@@ -359,8 +379,17 @@ func (hrm *HotReloadManager) callHandlers(kind YAMLKind, doc *YAMLDocument) {
 }
 
 func (hrm *HotReloadManager) sendEvent(event ConfigEvent) {
+	// Check first: once Stop has run, eventChan is closed and a send
+	// would panic even if the select below also sees ctx.Done().
+	select {
+	case <-hrm.ctx.Done():
+		return
+	default:
+	}
 	select {
 	case hrm.eventChan <- event:
+	case <-hrm.ctx.Done():
+		// Manager stopped while sending: never send on the closed channel.
 	case <-time.After(100 * time.Millisecond):
 		log.Printf("Event channel full, dropping event: %+v", event)
 	}

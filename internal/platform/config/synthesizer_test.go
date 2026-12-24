@@ -132,6 +132,25 @@ func TestSynthesizeEnvRotateAddsMissingSecureKey(t *testing.T) {
 	assertSecureKey(t, readSynthesizedEnv(t, out)["GOATFLOW_SECURE_KEY"])
 }
 
+// The primary .env holds secrets: it must be written owner-only even when
+// it already exists with looser permissions.
+func TestWriteEnvFilePrimaryIsOwnerOnly(t *testing.T) {
+	out := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(out, []byte("JWT_SECRET=old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewSynthesizer(out).writeEnvFile(); err != nil {
+		t.Fatalf("writeEnvFile: %v", err)
+	}
+	st, err := os.Stat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := st.Mode().Perm(); perm&0o077 != 0 {
+		t.Fatalf(".env mode = %v, want no group/other access", perm)
+	}
+}
+
 // Rewriting .env first copies the old file aside; the copy holds the same
 // secrets, so it must be readable by the owner only.
 func TestWriteEnvFileBackupIsOwnerOnly(t *testing.T) {

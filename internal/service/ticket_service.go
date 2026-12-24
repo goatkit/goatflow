@@ -2,9 +2,9 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -21,11 +21,7 @@ type TicketService interface {
 
 type ticketService struct {
 	repo     *repository.TicketRepository
-	articles articleCreator
-}
-
-type articleCreator interface {
-	Create(article *models.Article) error
+	articles *repository.ArticleRepository
 }
 
 type TicketServiceOption func(*ticketService)
@@ -146,7 +142,18 @@ func (s *ticketService) Create(ctx context.Context, in CreateTicketInput) (*mode
 	} else if isPending && in.PendingUntil <= 0 {
 		return nil, errors.New("pending state requires pending until")
 	}
-	if err := s.repo.Create(ticket); err != nil {
+	// Ticket, history and initial article commit together or not at all.
+	db := s.repo.GetDB()
+	if db == nil {
+		return nil, errors.New("ticket repository has no database")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin ticket transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := s.repo.CreateTx(ctx, tx, ticket); err != nil {
 		return nil, err
 	}
 
@@ -157,21 +164,26 @@ func (s *ticketService) Create(ctx context.Context, in CreateTicketInput) (*mode
 	message := fmt.Sprintf("Ticket created (%s)", ticket.TicketNumber)
 	recorder := history.NewRecorder(s.repo)
 	if recorder != nil {
-		if err := recorder.Record(ctx, nil, ticket, nil, history.TypeNewTicket, message, in.UserID); err != nil {
-			log.Printf("ticket history record (create) failed: %v", err)
+		if err := recorder.Record(ctx, tx, ticket, nil, history.TypeNewTicket, message, in.UserID); err != nil {
+			return nil, fmt.Errorf("record ticket history: %w", err)
 		}
 	}
-	s.createInitialArticle(ticket, in)
+	if err := s.createInitialArticleTx(tx, ticket, in); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit ticket transaction: %w", err)
+	}
 	return ticket, nil
 }
 
-func (s *ticketService) createInitialArticle(ticket *models.Ticket, in CreateTicketInput) {
+func (s *ticketService) createInitialArticleTx(tx *sql.Tx, ticket *models.Ticket, in CreateTicketInput) error {
 	if s == nil || s.articles == nil {
-		return
+		return nil
 	}
 	body := strings.TrimSpace(in.Body)
 	if body == "" || ticket == nil {
-		return
+		return nil
 	}
 	subject := strings.TrimSpace(in.ArticleSubject)
 	if subject == "" {
@@ -219,7 +231,8 @@ func (s *ticketService) createInitialArticle(ticket *models.Ticket, in CreateTic
 		CreateBy:               in.UserID,
 		ChangeBy:               in.UserID,
 	}
-	if err := s.articles.Create(article); err != nil {
-		log.Printf("ticket article create failed for ticket %d: %v", ticket.ID, err)
+	if err := s.articles.CreateTx(tx, article); err != nil {
+		return fmt.Errorf("create initial article for ticket %d: %w", ticket.ID, err)
 	}
+	return nil
 }

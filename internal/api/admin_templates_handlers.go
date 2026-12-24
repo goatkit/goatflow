@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -749,7 +750,8 @@ func handleAdminStandardTemplates(c *gin.Context) {
 
 	templates, err := ListStandardTemplates(search, validFilter, typeFilter, sortBy, sortOrder)
 	if err != nil {
-		c.String(http.StatusInternalServerError, "Failed to load templates: "+err.Error())
+		log.Printf("standard templates list: %v", err)
+		c.String(http.StatusInternalServerError, "Failed to load templates")
 		return
 	}
 
@@ -830,7 +832,7 @@ func handleAdminStandardTemplateEdit(c *gin.Context) {
 func handleCreateStandardTemplate(c *gin.Context) {
 	template, err := parseTemplateForm(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
 
@@ -852,7 +854,8 @@ func handleCreateStandardTemplate(c *gin.Context) {
 	userID := getUserID(c)
 	templateID, err := CreateStandardTemplate(template, userID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create template: " + err.Error()})
+		log.Printf("standard template create: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create template"})
 		return
 	}
 
@@ -889,7 +892,7 @@ func handleUpdateStandardTemplate(c *gin.Context) {
 
 	template, err := parseTemplateForm(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
 	template.ID = id
@@ -1235,7 +1238,8 @@ func handleExportStandardTemplate(c *gin.Context) {
 
 	template, err := ExportTemplate(id)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to export template: " + err.Error()})
+		log.Printf("standard template export %d: %v", id, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to export template"})
 		return
 	}
 
@@ -1261,7 +1265,8 @@ func handleExportStandardTemplate(c *gin.Context) {
 func handleExportAllStandardTemplates(c *gin.Context) {
 	exportFile, err := ExportAllTemplates()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to export templates: " + err.Error()})
+		log.Printf("standard templates export all: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to export templates"})
 		return
 	}
 

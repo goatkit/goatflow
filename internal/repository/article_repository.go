@@ -57,7 +57,36 @@ func (r *ArticleRepository) Create(article *models.Article) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := r.createInTx(tx, article, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// CreateTx inserts the article on a caller-owned transaction, without
+// committing it.
+func (r *ArticleRepository) CreateTx(tx *sql.Tx, article *models.Article) error {
+	now := time.Now()
+	if article.ArticleTypeID == 0 {
+		article.ArticleTypeID = constants.ArticleTypeEmailExternal
+	}
+	if article.SenderTypeID == 0 {
+		article.SenderTypeID = constants.ArticleSenderCustomer
+	}
+	if article.CommunicationChannelID == 0 {
+		article.CommunicationChannelID = core.MapCommunicationChannel(article.ArticleTypeID)
+	}
+	if article.CreateBy == 0 {
+		article.CreateBy = 1
+	}
+	if article.ChangeBy == 0 {
+		article.ChangeBy = article.CreateBy
+	}
+	return r.createInTx(tx, article, now)
+}
+
+// createInTx performs the article inserts on tx; the caller commits.
+func (r *ArticleRepository) createInTx(tx *sql.Tx, article *models.Article, now time.Time) error {
 	articleQuery := database.ConvertPlaceholders(`
 		INSERT INTO article (
 			ticket_id, article_sender_type_id, communication_channel_id, is_visible_for_customer,
@@ -70,8 +99,7 @@ func (r *ArticleRepository) Create(article *models.Article) error {
 
 	// Use adapter for database-specific handling
 	adapter := database.GetAdapter()
-	var articleID64 int64
-	articleID64, err = adapter.InsertWithReturningTx(tx, articleQuery, args...)
+	articleID64, err := adapter.InsertWithReturningTx(tx, articleQuery, args...)
 
 	if err != nil {
 		return err
@@ -139,8 +167,6 @@ func (r *ArticleRepository) Create(article *models.Article) error {
 	)
 
 	if err != nil {
-		// Surface the DB error to logs to aid debugging
-		fmt.Printf("ERROR: article_data_mime insert failed for ticket %d, article %d: %v\n", article.TicketID, articleID64, err)
 		return err
 	}
 
@@ -152,13 +178,7 @@ func (r *ArticleRepository) Create(article *models.Article) error {
 		WHERE id = ?`)
 
 	_, err = tx.Exec(updateTicketQuery, now, article.CreateBy, article.TicketID)
-	if err != nil {
-		fmt.Printf("ERROR: ticket change_time update failed for ticket %d: %v\n", article.TicketID, err)
-		return err
-	}
-
-	// Commit transaction
-	return tx.Commit()
+	return err
 }
 
 func deriveBodyMeta(contentType string) (string, string) {

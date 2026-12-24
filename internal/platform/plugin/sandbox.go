@@ -476,8 +476,19 @@ func (s *SandboxedHostAPI) CallPlugin(ctx context.Context, pluginName, fn string
 }
 
 // PublishEvent sends an SSE event to a named channel for connected browser clients.
-// The plugin name is automatically set from the sandbox context.
+// The plugin name is automatically set from the sandbox context. Requires a
+// publish permission; a scoped grant only permits channels matching its
+// patterns, so a plugin cannot broadcast on other plugins' channels.
 func (s *SandboxedHostAPI) PublishEvent(ctx context.Context, channel string, eventType string, data string) error {
+	patterns, all, ok := s.grant("publish", "write")
+	if !ok {
+		s.stats.Errors.Add(1)
+		return fmt.Errorf("plugin %q: publish access not granted", s.pluginName)
+	}
+	if !all && !isTableAllowed(channel, patterns) {
+		s.stats.Errors.Add(1)
+		return fmt.Errorf("plugin %q: publish to channel %q not permitted (allowed: %v)", s.pluginName, channel, patterns)
+	}
 	// Inject the plugin name into context so the host knows the source.
 	ctx = context.WithValue(ctx, PluginCallerKey, s.pluginName)
 	return s.inner.PublishEvent(ctx, channel, eventType, data)
@@ -651,13 +662,21 @@ func (s *SandboxedHostAPI) RecycleBinList(ctx context.Context, entityType string
 }
 
 // SecureConfigGet retrieves a decrypted secret, scoped to this plugin.
+// Requires a secure_config read permission.
 func (s *SandboxedHostAPI) SecureConfigGet(ctx context.Context, key string) (string, error) {
+	if err := s.requirePermission("secure_config", "read"); err != nil {
+		return "", err
+	}
 	ctx = context.WithValue(ctx, PluginCallerKey, s.pluginName)
 	return s.inner.SecureConfigGet(ctx, key)
 }
 
 // SecureConfigSet stores an encrypted secret, scoped to this plugin.
+// Requires a secure_config write permission.
 func (s *SandboxedHostAPI) SecureConfigSet(ctx context.Context, key string, value string) error {
+	if err := s.requirePermission("secure_config", "write"); err != nil {
+		return err
+	}
 	ctx = context.WithValue(ctx, PluginCallerKey, s.pluginName)
 	return s.inner.SecureConfigSet(ctx, key, value)
 }
@@ -667,8 +686,16 @@ func (s *SandboxedHostAPI) OrgID(ctx context.Context) int64 {
 	return s.inner.OrgID(ctx)
 }
 
-// CustomFieldsGet retrieves custom field values, scoped to this plugin's prefixed fields + admin/legacy fields.
+// CustomFieldsGet retrieves custom field values, scoped to this plugin's
+// prefixed fields. Requires a db read permission. A nil field list
+// enumerates the object's values through the inner API, so the results
+// are filtered strictly to this plugin's prefix: other plugins' field
+// values must never leak.
 func (s *SandboxedHostAPI) CustomFieldsGet(ctx context.Context, entityType string, objectID int64, fields []string) (map[string]any, error) {
+	if !s.hasPermission("db", "read") {
+		s.stats.Errors.Add(1)
+		return nil, fmt.Errorf("plugin %q: database read access not granted", s.pluginName)
+	}
 	if s.dbQueries.enabled() && !s.dbQueries.allow() {
 		s.stats.Errors.Add(1)
 		return nil, fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
@@ -676,20 +703,30 @@ func (s *SandboxedHostAPI) CustomFieldsGet(ctx context.Context, entityType strin
 	s.stats.DBQueries.Add(1)
 	s.stats.LastCallAt.Store(time.Now().UnixMilli())
 
-	// Prefix field names with plugin name for plugin-owned fields.
+	// Prefix field names with plugin name for plugin-owned fields. Never
+	// forward a nil list: an empty non-nil list enumerates, and the
+	// prefix filter below then restricts the result to this plugin.
 	prefixed := s.prefixFieldNames(fields)
+	if prefixed == nil {
+		prefixed = []string{}
+	}
 	result, err := s.inner.CustomFieldsGet(ctx, entityType, objectID, prefixed)
 	if err != nil {
 		s.stats.Errors.Add(1)
 		return nil, err
 	}
 
-	// Strip plugin prefix from result keys.
-	return s.stripPrefixFromResults(result), nil
+	// Keep only this plugin's prefixed keys, then strip the prefix.
+	return s.filterOwnPrefix(result), nil
 }
 
 // CustomFieldsSet stores custom field values, scoped to this plugin's fields.
+// Requires a db write permission.
 func (s *SandboxedHostAPI) CustomFieldsSet(ctx context.Context, entityType string, objectID int64, values map[string]any) error {
+	if !s.hasPermission("db", "write") {
+		s.stats.Errors.Add(1)
+		return fmt.Errorf("plugin %q: database write access not granted", s.pluginName)
+	}
 	if s.dbQueries.enabled() && !s.dbQueries.allow() {
 		s.stats.Errors.Add(1)
 		return fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
@@ -710,7 +747,12 @@ func (s *SandboxedHostAPI) CustomFieldsSet(ctx context.Context, entityType strin
 }
 
 // CustomFieldsQuery finds entities by custom field values, scoped to this plugin's fields.
+// Requires a db read permission.
 func (s *SandboxedHostAPI) CustomFieldsQuery(ctx context.Context, entityType string, filters []CustomFieldFilter) ([]int64, error) {
+	if !s.hasPermission("db", "read") {
+		s.stats.Errors.Add(1)
+		return nil, fmt.Errorf("plugin %q: database read access not granted", s.pluginName)
+	}
 	if s.dbQueries.enabled() && !s.dbQueries.allow() {
 		s.stats.Errors.Add(1)
 		return nil, fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
@@ -905,13 +947,17 @@ func (s *SandboxedHostAPI) prefixFieldNames(fields []string) []string {
 	return result
 }
 
-// stripPrefixFromResults removes the plugin prefix from result map keys.
-func (s *SandboxedHostAPI) stripPrefixFromResults(m map[string]any) map[string]any {
+// filterOwnPrefix drops every key that does not carry this plugin's
+// prefix and strips the prefix from the survivors. Enumeration (nil
+// field list) returns other plugins' values through the inner API;
+// they must not reach the caller.
+func (s *SandboxedHostAPI) filterOwnPrefix(m map[string]any) map[string]any {
 	prefix := fieldPrefix(s.pluginName)
 	result := make(map[string]any, len(m))
 	for k, v := range m {
-		stripped := strings.TrimPrefix(k, prefix)
-		result[stripped] = v
+		if strings.HasPrefix(k, prefix) {
+			result[strings.TrimPrefix(k, prefix)] = v
+		}
 	}
 	return result
 }

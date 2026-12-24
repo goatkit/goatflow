@@ -3,24 +3,40 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/repository"
 )
 
+// ticketCreator persists a ticket (with its initial article) atomically.
+type ticketCreator interface {
+	Create(ctx context.Context, in CreateTicketInput) (*models.Ticket, error)
+}
+
 // TicketTemplateService handles business logic for ticket templates.
 type TicketTemplateService struct {
 	repo          repository.TicketTemplateRepository
 	ticketService *SimpleTicketService
+	creator       ticketCreator
 }
 
-// NewTicketTemplateService creates a new ticket template service.
+// NewTicketTemplateService creates a new ticket template service backed by
+// a SimpleTicketService (ticket + article written by that service).
 func NewTicketTemplateService(repo repository.TicketTemplateRepository, ticketService *SimpleTicketService) *TicketTemplateService {
 	return &TicketTemplateService{
 		repo:          repo,
 		ticketService: ticketService,
 	}
+}
+
+// NewTicketTemplateServiceWithCreator creates a template service that
+// persists applied templates through creator (the transactional
+// TicketService.Create), so the ticket, history and article commit together.
+func NewTicketTemplateServiceWithCreator(repo repository.TicketTemplateRepository, creator ticketCreator) *TicketTemplateService {
+	return &TicketTemplateService{repo: repo, creator: creator}
 }
 
 // CreateTemplate creates a new ticket template.
@@ -100,22 +116,70 @@ func (s *TicketTemplateService) ApplyTemplate(ctx context.Context, application *
 		body += "\n\n---\nAdditional Notes:\n" + application.AdditionalNotes
 	}
 
-	// TODO: Create ticket from template - needs proper ticket model integration
-	// For now, just create a basic ticket structure that can be used
-	// when the ticket creation is properly integrated with OTRS schema
-	typeID := template.TypeID
-	_ = body // Body will be used when article creation is implemented
-	ticket := &models.Ticket{
-		Title:            subject,
-		QueueID:          template.QueueID,
-		TypeID:           &typeID,
-		TicketPriorityID: 3, // Default to normal priority
+	userID := template.CreatedBy
+	if userID <= 0 {
+		userID = 1
+	}
+	priorityID := 3 // Default to normal priority
+	if p, err := strconv.Atoi(strings.TrimSpace(template.Priority)); err == nil && p > 0 {
+		priorityID = p
+	}
+	var typeID *int
+	if template.TypeID != 0 {
+		tid := template.TypeID
+		typeID = &tid
 	}
 
-	// Increment template usage count
+	var ticket *models.Ticket
+	if s.creator != nil {
+		typeValue := 0
+		if typeID != nil {
+			typeValue = *typeID
+		}
+		ticket, err = s.creator.Create(ctx, CreateTicketInput{
+			Title:      subject,
+			Body:       body,
+			QueueID:    template.QueueID,
+			PriorityID: priorityID,
+			TypeID:     typeValue,
+			UserID:     userID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create ticket from template: %w", err)
+		}
+	} else if s.ticketService != nil {
+		ticket = &models.Ticket{
+			Title:            subject,
+			QueueID:          template.QueueID,
+			TypeID:           typeID,
+			TicketPriorityID: priorityID,
+			UserID:           &userID,
+			CreateBy:         userID,
+			ChangeBy:         userID,
+		}
+		if err := s.ticketService.CreateTicket(ticket); err != nil {
+			return nil, fmt.Errorf("create ticket from template: %w", err)
+		}
+		if body != "" {
+			msg := &SimpleTicketMessage{
+				TicketID:    uint(ticket.ID),
+				Subject:     subject,
+				Body:        body,
+				ContentType: "text/plain; charset=utf-8",
+				CreatedBy:   uint(userID),
+				AuthorType:  "Agent",
+			}
+			if err := s.ticketService.AddMessage(uint(ticket.ID), msg); err != nil {
+				return nil, fmt.Errorf("create article from template: %w", err)
+			}
+		}
+	} else {
+		return nil, fmt.Errorf("no ticket service configured to apply templates")
+	}
+
+	// Increment template usage count (non-fatal: the ticket already exists).
 	if err := s.repo.IncrementUsageCount(ctx, template.ID); err != nil {
-		// Log error but don't fail the ticket creation
-		fmt.Printf("Warning: failed to increment template usage count: %v\n", err)
+		slog.Debug("failed to increment template usage count", "template_id", template.ID, "err", err)
 	}
 
 	return ticket, nil

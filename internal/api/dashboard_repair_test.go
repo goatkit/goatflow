@@ -119,7 +119,9 @@ func TestDashboardShowsUnavailableWidgets(t *testing.T) {
 
 	mgr := plugin.NewManager(plugin.NewProdHostAPI(plugin.WithDB("default", dashboardBrokenDB(t))))
 	require.NoError(t, mgr.Register(context.Background(), core.NewDashboardPlugin()))
-	require.NoError(t, mgr.Enable("dashboard-core"))
+	// The DB is intentionally broken, so persisting the enabled switch
+	// fails — Enable still flips the in-memory state and returns the error.
+	_ = mgr.Enable("dashboard-core")
 	prev := pluginManager
 	pluginManager = mgr
 	t.Cleanup(func() { pluginManager = prev })

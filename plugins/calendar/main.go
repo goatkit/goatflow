@@ -93,7 +93,7 @@ var manifestJSON = `{
     {"method": "POST", "path": "/api/plugins/calendar/reminders/run", "handler": "api_run_reminders", "middleware": ["auth", "admin"], "description": "Trigger due appointment reminders"},
     {"method": "GET", "path": "/api/plugins/calendar/calendars/:id/export.ics", "handler": "api_export_calendar_ics", "middleware": ["auth", "agent"], "description": "Export calendar as RFC 5545 iCal"},
     {"method": "GET", "path": "/api/plugins/calendar/appointments/:id/export.ics", "handler": "api_export_appointment_ics", "middleware": ["auth", "agent"], "description": "Export appointment as RFC 5545 iCal"},
-    {"method": "GET", "path": "/api/plugins/calendar/ical/:id/:token", "handler": "api_ical_subscription", "description": "Public token-authenticated iCal subscription feed"}
+    {"method": "GET", "path": "/api/plugins/calendar/ical/:id/:token", "handler": "api_ical_subscription", "middleware": ["public"], "description": "Public token-authenticated iCal subscription feed"}
   ],
   "resources": {
     "memory_mb": 64,

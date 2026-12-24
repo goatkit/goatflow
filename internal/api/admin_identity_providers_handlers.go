@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -169,6 +170,10 @@ func handleAdminIdentityProviderCreate(c *gin.Context) {
 		return
 	}
 
+	actorID, ok := auditUserID(c)
+	if !ok {
+		return
+	}
 	now := time.Now()
 	p := &models.IdentityProvider{
 		Name:            name,
@@ -190,14 +195,15 @@ func handleAdminIdentityProviderCreate(c *gin.Context) {
 		AutoProvision:   autoProvision,
 		UserTable:       userTable,
 		CreateTime:      now,
-		CreateBy:        0,
+		CreateBy:        uint(actorID),
 		ChangeTime:      now,
-		ChangeBy:        0,
+		ChangeBy:        uint(actorID),
 	}
 
 	repo := repository.NewIdentityProviderRepository(db)
 	if err := repo.CreateProvider(p); err != nil {
-		sendErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to create provider: %v", err))
+		log.Printf("identity provider create: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to create provider")
 		return
 	}
 
@@ -383,10 +389,15 @@ func handleAdminIdentityProviderUpdate(c *gin.Context) {
 	p.AutoProvision = autoProvision
 	p.UserTable = userTable
 	p.ChangeTime = time.Now()
-	p.ChangeBy = 0
+	actorID, ok := auditUserID(c)
+	if !ok {
+		return
+	}
+	p.ChangeBy = uint(actorID)
 
 	if err := repo.UpdateProvider(p); err != nil {
-		sendErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to update provider: %v", err))
+		log.Printf("identity provider update: %v", err)
+		sendErrorResponse(c, http.StatusInternalServerError, "Failed to update provider")
 		return
 	}
 
@@ -474,7 +485,11 @@ func handleAdminIdentityProviderToggle(c *gin.Context) {
 		p.Enabled = false
 	}
 	p.ChangeTime = time.Now()
-	p.ChangeBy = 0
+	actorID, ok := auditUserID(c)
+	if !ok {
+		return
+	}
+	p.ChangeBy = uint(actorID)
 
 	if err := repo.UpdateProvider(p); err != nil {
 		sendErrorResponse(c, http.StatusInternalServerError, "Failed to update provider")

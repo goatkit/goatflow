@@ -35,7 +35,10 @@ type WASMPlugin struct {
 	mu       sync.Mutex
 	name     string
 	manifest plugin.GKRegistration
-	host     plugin.HostAPI
+	// host is an atomic.Value holding a plugin.HostAPI: Call holds mu
+	// while the guest runs, and guest host_call callbacks re-enter, so
+	// hostCall/hostLog must read it without taking mu.
+	host atomic.Value
 
 	runtime      wazero.Runtime
 	compiled     wazero.CompiledModule
@@ -217,10 +220,19 @@ func (p *WASMPlugin) defineHostFunctions(ctx context.Context) error {
 	return err
 }
 
+// loadHost returns the current host API, or nil if Init has not run.
+func (p *WASMPlugin) loadHost() plugin.HostAPI {
+	if v := p.host.Load(); v != nil {
+		return v.(plugin.HostAPI)
+	}
+	return nil
+}
+
 // hostCall handles plugin calls to host API.
 // Signature: host_call(fn_ptr, fn_len, args_ptr, args_len) -> result_ptr
 func (p *WASMPlugin) hostCall(ctx context.Context, fnPtr, fnLen, argsPtr, argsLen uint32) uint64 {
-	if p.host == nil {
+	host := p.loadHost()
+	if host == nil {
 		return 0
 	}
 
@@ -239,13 +251,13 @@ func (p *WASMPlugin) hostCall(ctx context.Context, fnPtr, fnLen, argsPtr, argsLe
 	// Set caller plugin name in context for better error messages
 	ctx = context.WithValue(ctx, plugin.PluginCallerKey, p.name)
 
-	// Dispatch through the shared dispatcher. p.host is the plugin's
-	// SandboxedHostAPI (set by the Manager in Init), so WASM plugins get the
-	// same methods, wire format and permission checks as gRPC plugins.
-	result, err := plugin.DispatchHostCall(ctx, p.host, fnName, args)
+	// Dispatch through the shared dispatcher. host is the plugin's
+	// SandboxedHostAPI (set by the Manager in Init), so WASM plugins get
+	// the same methods, wire format and permission checks as gRPC plugins.
+	result, err := plugin.DispatchHostCall(ctx, host, fnName, args)
 	if err != nil {
 		// Log with caller context for debugging
-		p.host.Log(ctx, "error", fmt.Sprintf("host_call %s failed: %v", fnName, err), map[string]any{
+		host.Log(ctx, "error", fmt.Sprintf("host_call %s failed: %v", fnName, err), map[string]any{
 			"caller": p.name,
 		})
 		return 0
@@ -258,7 +270,8 @@ func (p *WASMPlugin) hostCall(ctx context.Context, fnPtr, fnLen, argsPtr, argsLe
 // hostLog handles plugin logging.
 // Signature: log(level, msg_ptr, msg_len)
 func (p *WASMPlugin) hostLog(ctx context.Context, level uint32, msgPtr, msgLen uint32) {
-	if p.host == nil {
+	host := p.loadHost()
+	if host == nil {
 		return
 	}
 
@@ -279,7 +292,7 @@ func (p *WASMPlugin) hostLog(ctx context.Context, level uint32, msgPtr, msgLen u
 		levelStr = "error"
 	}
 
-	p.host.Log(ctx, levelStr, msg, map[string]any{"plugin": p.name})
+	host.Log(ctx, levelStr, msg, map[string]any{"plugin": p.name})
 }
 
 // callRegister calls gk_register and parses the manifest.
@@ -319,7 +332,7 @@ func (p *WASMPlugin) GKRegister() plugin.GKRegistration {
 func (p *WASMPlugin) Init(ctx context.Context, host plugin.HostAPI) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.host = host
+	p.host.Store(host)
 	return nil
 }
 

@@ -463,11 +463,16 @@ func (s *Synthesizer) writeEnvFile() error {
 		}
 	}
 
-	file, err := os.Create(s.outputPath)
+	// The generated .env holds secrets: create owner-only and tighten the
+	// mode on an existing file too (O_CREATE perms only apply on creation).
+	file, err := os.OpenFile(s.outputPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = file.Close() }()
+	if err := file.Chmod(0600); err != nil {
+		return fmt.Errorf("failed to restrict .env permissions: %w", err)
+	}
 
 	for _, v := range s.variables {
 		switch v.Type {

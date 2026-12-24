@@ -158,7 +158,7 @@ func handleAdminRoleCreate(c *gin.Context) {
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   "Invalid input: " + err.Error(),
+			"error":   "Invalid request data",
 		})
 		return
 	}
@@ -219,8 +219,17 @@ func handleAdminRoleCreate(c *gin.Context) {
 		RETURNING id
 	`)
 
-	adapter := database.GetAdapter()
-	id64, err := adapter.InsertWithReturning(db, insertQuery, input.Name, commentsPtr, input.ValidID, actorID, actorID)
+	tx, err := db.BeginTx(c.Request.Context(), nil)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   internalDBError(c, "begin role create", err),
+		})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	id64, err := database.GetAdapter().InsertWithReturningTx(tx, insertQuery, input.Name, commentsPtr, input.ValidID, actorID, actorID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -231,15 +240,23 @@ func handleAdminRoleCreate(c *gin.Context) {
 
 	roleID := int(id64)
 
-	// Save permissions to group_role table
+	// Save permissions in the same transaction: a permission failure
+	// rolls the role back instead of leaving a permissionless role.
 	if len(input.Permissions) > 0 {
-		if err := saveRolePermissions(db, roleID, input.Permissions, actorID); err != nil {
+		if err := saveRolePermissions(tx, roleID, input.Permissions, actorID); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"success": false,
 				"error":   internalDBError(c, "save role permissions", err),
 			})
 			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   internalDBError(c, "commit role create", err),
+		})
+		return
 	}
 
 	recordAdminAccessEvent(c, "admin.role.create", "role", audit.ID(id64), input.Name,
@@ -349,7 +366,7 @@ func handleAdminRoleUpdate(c *gin.Context) {
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   "Invalid input: " + err.Error(),
+			"error":   "Invalid request data",
 		})
 		return
 	}
@@ -387,8 +404,18 @@ func handleAdminRoleUpdate(c *gin.Context) {
 
 	before := roleAuditState(db, id, len(input.Permissions) > 0)
 
+	tx, err := db.BeginTx(c.Request.Context(), nil)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   internalDBError(c, "begin role update", err),
+		})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Update the role
-	result, err := db.Exec(database.ConvertPlaceholders(`
+	result, err := tx.Exec(database.ConvertPlaceholders(`
 		UPDATE roles
 		SET name = COALESCE(NULLIF(?, ''), name),
 		    comments = ?,
@@ -418,15 +445,22 @@ func handleAdminRoleUpdate(c *gin.Context) {
 		return
 	}
 
-	// Update permissions if provided
+	// Update permissions in the same transaction as the role row.
 	if len(input.Permissions) > 0 {
-		if err := saveRolePermissions(db, id, input.Permissions, actorID); err != nil {
+		if err := saveRolePermissions(tx, id, input.Permissions, actorID); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"success": false,
 				"error":   internalDBError(c, "update role permissions", err),
 			})
 			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   internalDBError(c, "commit role update", err),
+		})
+		return
 	}
 
 	after := roleAuditState(db, id, len(input.Permissions) > 0)
@@ -477,9 +511,16 @@ func roleNameForAudit(db *sql.DB, id int) string {
 	return name
 }
 
+// rolePermissionStore is the subset of *sql.DB and *sql.Tx used to save role
+// permissions, so a role and its permissions commit or roll back together.
+type rolePermissionStore interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
 // saveRolePermissions saves role permissions to the group_role table.
 // Maps simple permission strings to group_role permission keys.
-func saveRolePermissions(db *sql.DB, roleID int, permissions []string, actorID int) error {
+func saveRolePermissions(db rolePermissionStore, roleID int, permissions []string, actorID int) error {
 	if len(permissions) == 0 {
 		return nil
 	}

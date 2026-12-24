@@ -259,9 +259,14 @@ func (h *ProdHostAPI) DBQuery(ctx context.Context, query string, args ...any) ([
 		return nil, fmt.Errorf("get columns: %w", err)
 	}
 
+	// Bound the result set so an unbounded SELECT cannot exhaust memory.
+	const maxDBQueryRows = 10000
 	var results []map[string]any
 
 	for rows.Next() {
+		if len(results) >= maxDBQueryRows {
+			return nil, fmt.Errorf("query returned more than %d rows; narrow the query", maxDBQueryRows)
+		}
 		// Create a slice of interface{} to hold the values
 		values := make([]any, len(columns))
 		valuePtrs := make([]any, len(columns))

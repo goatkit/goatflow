@@ -156,7 +156,7 @@ func handleGetAgentTemplate(c *gin.Context) {
 		return
 	}
 
-	if template == nil {
+	if template == nil || template.ValidID != 1 {
 		c.JSON(http.StatusNotFound, gin.H{
 			"success": false,
 			"error":   "template not found",
@@ -164,15 +164,81 @@ func handleGetAgentTemplate(c *gin.Context) {
 		return
 	}
 
-	// Get ticket context for variable substitution if provided
+	// The template must be assigned to at least one queue the caller can read.
+	db, dbErr := database.GetDB()
+	if dbErr != nil || db == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   "failed to fetch template",
+		})
+		return
+	}
+	rows, err := db.Query(database.ConvertPlaceholders(`
+		SELECT queue_id FROM queue_standard_template WHERE standard_template_id = ?`), id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   "failed to fetch template",
+		})
+		return
+	}
+	var queueIDs []int
+	for rows.Next() {
+		var qid int
+		if err := rows.Scan(&qid); err == nil {
+			queueIDs = append(queueIDs, qid)
+		}
+	}
+	_ = rows.Err()
+	_ = rows.Close()
+	if len(queueIDs) == 0 {
+		c.JSON(http.StatusNotFound, gin.H{
+			"success": false,
+			"error":   "template not found",
+		})
+		return
+	}
+	authz, authzErr := newAgentTicketAuthz(c, db)
+	if authzErr != nil {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"error":   "template not found",
+		})
+		return
+	}
+	accessible := false
+	for _, qid := range queueIDs {
+		if ok, qerr := authz.queue(uint(qid), "ro"); qerr == nil && ok {
+			accessible = true
+			break
+		}
+	}
+	if !accessible {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"error":   "template not found",
+		})
+		return
+	}
+
+	// Get ticket context for variable substitution if provided. The ticket's
+	// data must not be disclosed (or substituted) without read access.
 	ticketIDStr := c.Query("ticket_id")
 
 	if ticketIDStr != "" {
 		ticketID, err := strconv.Atoi(ticketIDStr)
-		if err == nil {
-			vars := GetTicketTemplateVariables(ticketID)
-			template.Text = SubstituteTemplateVariables(template.Text, vars)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"error":   "invalid ticket_id",
+			})
+			return
 		}
+		if !authz.ticketOrAbort(c, ticketID, "ro", "Ticket") {
+			return
+		}
+		vars := GetTicketTemplateVariables(ticketID)
+		template.Text = SubstituteTemplateVariables(template.Text, vars)
 	}
 
 	// Get template attachments

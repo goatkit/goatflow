@@ -74,6 +74,43 @@ func (r *EmailAccountRepository) Create(account *models.EmailAccount) (int, erro
 	return int(id), nil
 }
 
+// CreateTx is Create on a caller-owned transaction.
+func (r *EmailAccountRepository) CreateTx(tx *sql.Tx, account *models.EmailAccount) (int, error) {
+	if account == nil {
+		return 0, fmt.Errorf("email account is nil")
+	}
+	acct := normalizeAccount(account)
+	if err := validateEmailAccount(acct); err != nil {
+		return 0, err
+	}
+	now := time.Now().UTC()
+	id, err := database.GetAdapter().InsertWithReturningTx(tx, database.ConvertPlaceholders(`
+		INSERT INTO mail_account (
+			login, pw, host, account_type, queue_id, trusted,
+			imap_folder, comments, valid_id, create_time, create_by,
+			change_time, change_by
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+		RETURNING id`),
+		acct.Login,
+		acct.PasswordEncrypted,
+		acct.Host,
+		acct.AccountType,
+		queueIDForDispatch(acct),
+		trustedToSmallInt(acct),
+		stringValue(acct.IMAPFolder),
+		commentSQLValue(acct),
+		defaultValidID(acct),
+		now,
+		actorID(acct.CreatedBy, 1),
+		now,
+		actorID(acct.UpdatedBy, actorID(acct.CreatedBy, 1)),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failed to create email account: %w", err)
+	}
+	return int(id), nil
+}
+
 func (r *EmailAccountRepository) GetByID(id int) (*models.EmailAccount, error) {
 	query := database.ConvertPlaceholders(mailAccountSelect + " WHERE id = ?")
 	account, err := scanEmailAccount(r.db.QueryRow(query, id))

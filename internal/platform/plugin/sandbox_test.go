@@ -22,6 +22,11 @@ type mockInnerHostAPI struct {
 	callCalls    int
 	pdfCalls     int
 	lastCacheKey string
+	// Custom field recording for sandbox scoping tests.
+	customFieldsCalls  int
+	lastCustomFields   []string
+	customFieldsNil    bool
+	customFieldsResult map[string]any
 }
 
 func (m *mockInnerHostAPI) DBQuery(_ context.Context, _ string, _ ...any) ([]map[string]any, error) {
@@ -117,7 +122,12 @@ func (m *mockInnerHostAPI) OrgID(ctx context.Context) int64 {
 }
 
 func (m *mockInnerHostAPI) CustomFieldsGet(ctx context.Context, entityType string, objectID int64, fields []string) (map[string]any, error) {
-	return nil, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.customFieldsCalls++
+	m.lastCustomFields = fields
+	m.customFieldsNil = fields == nil
+	return m.customFieldsResult, nil
 }
 
 func (m *mockInnerHostAPI) CustomFieldsSet(ctx context.Context, entityType string, objectID int64, values map[string]any) error {
@@ -752,4 +762,96 @@ func (m *mockInnerHostAPI) ListFiles(ctx context.Context, prefix string) ([]File
 
 func (m *mockInnerHostAPI) GenerateThumbnail(_ context.Context, _ []byte, _ string, _, _ int) ([]byte, string, error) {
 	return nil, "", fmt.Errorf("not implemented")
+}
+
+func TestSandbox_CustomFieldsGetRequiresDBReadAndFiltersNilEnumeration(t *testing.T) {
+	ctx := context.Background()
+
+	// No db permission: denied before the inner API is touched.
+	inner := &mockInnerHostAPI{}
+	s := NewSandboxedHostAPI(inner, "my-plugin", ResourcePolicy{Status: "approved"})
+	if _, err := s.CustomFieldsGet(ctx, "Ticket", 1, []string{"note"}); err == nil {
+		t.Fatal("CustomFieldsGet without db read permission should be denied")
+	}
+	if inner.customFieldsCalls != 0 {
+		t.Errorf("inner CustomFieldsGet called %d times without permission", inner.customFieldsCalls)
+	}
+
+	// nil field list: inner sees a non-nil list and other plugins'
+	// values are filtered out of the result.
+	inner.customFieldsResult = map[string]any{
+		"my_plugin_note":  "mine",
+		"other_plugin_x":  "leak",
+		"unprefixed":      "leak",
+		"my_plugin_other": 42,
+	}
+	s = NewSandboxedHostAPI(inner, "my-plugin", ResourcePolicy{
+		Status:      "approved",
+		Permissions: []Permission{{Type: "db", Access: "read"}},
+	})
+	got, err := s.CustomFieldsGet(ctx, "Ticket", 1, nil)
+	if err != nil {
+		t.Fatalf("CustomFieldsGet with db read: %v", err)
+	}
+	if inner.customFieldsNil {
+		t.Error("sandbox forwarded a nil field list to the inner API")
+	}
+	if len(got) != 2 || got["note"] != "mine" || got["other"] != 42 {
+		t.Errorf("nil enumeration should return only own prefixed fields, got %v", got)
+	}
+}
+
+func TestSandbox_CustomFieldsSetAndQueryPermissions(t *testing.T) {
+	ctx := context.Background()
+	inner := &mockInnerHostAPI{}
+	readOnly := NewSandboxedHostAPI(inner, "p", ResourcePolicy{
+		Status:      "approved",
+		Permissions: []Permission{{Type: "db", Access: "read"}},
+	})
+	if err := readOnly.CustomFieldsSet(ctx, "Ticket", 1, map[string]any{"x": 1}); err == nil {
+		t.Error("CustomFieldsSet with read-only db permission should be denied")
+	}
+	if _, err := readOnly.CustomFieldsQuery(ctx, "Ticket", nil); err != nil {
+		t.Errorf("CustomFieldsQuery with db read should work: %v", err)
+	}
+
+	noDB := NewSandboxedHostAPI(inner, "p", ResourcePolicy{Status: "approved"})
+	if _, err := noDB.CustomFieldsQuery(ctx, "Ticket", nil); err == nil {
+		t.Error("CustomFieldsQuery without db permission should be denied")
+	}
+}
+
+func TestSandbox_SecureConfigAndPublishGated(t *testing.T) {
+	ctx := context.Background()
+	inner := &mockInnerHostAPI{}
+	s := NewSandboxedHostAPI(inner, "p", ResourcePolicy{Status: "approved"})
+	if _, err := s.SecureConfigGet(ctx, "token"); err == nil {
+		t.Error("SecureConfigGet without secure_config read should be denied")
+	}
+	if err := s.SecureConfigSet(ctx, "token", "v"); err == nil {
+		t.Error("SecureConfigSet without secure_config write should be denied")
+	}
+	if err := s.PublishEvent(ctx, "chan", "ev", "data"); err == nil {
+		t.Error("PublishEvent without publish permission should be denied")
+	}
+
+	granted := NewSandboxedHostAPI(inner, "p", ResourcePolicy{
+		Status: "approved",
+		Permissions: []Permission{
+			{Type: "secure_config", Access: "readwrite"},
+			{Type: "publish", Access: "write", Scope: []string{"p-*"}},
+		},
+	})
+	if _, err := granted.SecureConfigGet(ctx, "token"); err != nil {
+		t.Errorf("SecureConfigGet with readwrite: %v", err)
+	}
+	if err := granted.SecureConfigSet(ctx, "token", "v"); err != nil {
+		t.Errorf("SecureConfigSet with readwrite: %v", err)
+	}
+	if err := granted.PublishEvent(ctx, "p-events", "ev", "data"); err != nil {
+		t.Errorf("PublishEvent on scoped channel: %v", err)
+	}
+	if err := granted.PublishEvent(ctx, "other-events", "ev", "data"); err == nil {
+		t.Error("PublishEvent outside scope should be denied")
+	}
 }

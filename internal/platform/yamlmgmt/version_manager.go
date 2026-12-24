@@ -10,12 +10,20 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+// kebabCaseRe is the only shape a document name may take: it is joined
+// into filesystem paths, so separators and dots must never reach them.
+var kebabCaseRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// validDocumentName reports whether name is a safe kebab-case identifier.
+func validDocumentName(name string) bool { return kebabCaseRe.MatchString(name) }
 
 // VersionManager manages versions for all YAML configuration types.
 type VersionManager struct {
@@ -54,6 +62,9 @@ func NewVersionManager(storageDir string) *VersionManager {
 
 // CreateVersion creates a new version for a YAML document.
 func (vm *VersionManager) CreateVersion(kind YAMLKind, name string, doc *YAMLDocument, message string) (*Version, error) {
+	if !validDocumentName(name) {
+		return nil, fmt.Errorf("invalid document name %q: must be kebab-case", name)
+	}
 	vm.mu.Lock()
 	defer vm.mu.Unlock()
 
@@ -367,6 +378,9 @@ func (vm *VersionManager) calculateChanges(oldDoc, newDoc *YAMLDocument) []Chang
 }
 
 func (vm *VersionManager) saveVersion(version *Version) error {
+	if !validDocumentName(version.Name) {
+		return fmt.Errorf("invalid document name %q: must be kebab-case", version.Name)
+	}
 	kindDir := filepath.Join(vm.storageDir, ".versions", string(version.Kind))
 	if err := os.MkdirAll(kindDir, 0750); err != nil {
 		return fmt.Errorf("failed to create versions directory: %w", err)
@@ -384,6 +398,12 @@ func (vm *VersionManager) saveVersion(version *Version) error {
 }
 
 func (vm *VersionManager) applyVersion(version *Version) error {
+	if !validDocumentName(version.Name) {
+		return fmt.Errorf("invalid document name %q: must be kebab-case", version.Name)
+	}
+	if version.Document != nil && !validDocumentName(version.Document.Metadata.Namespace) && version.Document.Metadata.Namespace != "" {
+		return fmt.Errorf("invalid namespace %q: must be kebab-case", version.Document.Metadata.Namespace)
+	}
 	// Determine the appropriate directory and format
 	var targetPath string
 	var data []byte

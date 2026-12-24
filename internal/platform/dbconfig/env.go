@@ -51,14 +51,14 @@ func IsPostgres() bool {
 
 // Env returns the driver-scoped value of DB_<key>: DB_MYSQL_<key> when the
 // active driver is MySQL/MariaDB, DB_PGSQL_<key> when it is PostgreSQL.
-// Falls back to the legacy flat DB_<key> when the namespaced var is unset,
-// so test targets and scripts that inject flat DB_* credentials keep working.
+// Falls back to the legacy flat DB_<key> only for the MySQL/MariaDB drivers:
+// a flat DB_HOST naming a MySQL host must never silently redirect a
+// PostgreSQL deployment, which requires explicit DB_PGSQL_* values.
 func Env(key string) string {
-	pfx := "DB_MYSQL_"
 	if IsPostgres() {
-		pfx = "DB_PGSQL_"
+		return os.Getenv("DB_PGSQL_" + key)
 	}
-	if v := os.Getenv(pfx + key); v != "" {
+	if v := os.Getenv("DB_MYSQL_" + key); v != "" {
 		return v
 	}
 	return os.Getenv("DB_" + key)

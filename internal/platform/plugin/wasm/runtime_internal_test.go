@@ -8,9 +8,7 @@ import (
 )
 
 func TestHostCallWithNilHost(t *testing.T) {
-	p := &WASMPlugin{
-		host: nil, // nil host
-	}
+	p := &WASMPlugin{}
 
 	result := p.hostCall(context.Background(), 0, 0, 0, 0)
 	if result != 0 {
@@ -19,9 +17,7 @@ func TestHostCallWithNilHost(t *testing.T) {
 }
 
 func TestHostLogWithNilHost(t *testing.T) {
-	p := &WASMPlugin{
-		host: nil, // nil host
-	}
+	p := &WASMPlugin{}
 
 	// Should not panic
 	p.hostLog(context.Background(), 1, 0, 0)

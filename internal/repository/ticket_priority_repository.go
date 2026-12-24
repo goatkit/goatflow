@@ -7,6 +7,7 @@ import (
 
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/lookups"
 )
 
 // TicketPriorityRepository handles database operations for ticket priorities.
@@ -142,6 +143,7 @@ func (r *TicketPriorityRepository) Create(priority *models.TicketPriority) error
 		return err
 	}
 	priority.ID = uint(id) // #nosec G115 -- ticket_priority.id auto-increment key, never negative
+	lookups.Invalidate(r.db)
 	return nil
 }
 
@@ -183,6 +185,7 @@ func (r *TicketPriorityRepository) Update(priority *models.TicketPriority) error
 		return fmt.Errorf("ticket priority not found")
 	}
 
+	lookups.Invalidate(r.db)
 	return nil
 }
 

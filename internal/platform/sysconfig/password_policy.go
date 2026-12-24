@@ -2,6 +2,7 @@ package sysconfig
 
 import (
 	"database/sql"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -155,19 +156,23 @@ func loadSysconfigValue(db *sql.DB, name string, target interface{}) {
 }
 
 // parseIntFromString parses an integer from string, handling various formats.
+// A value that is not a bare unsigned integer is an error and target is left
+// untouched, so garbage sysconfig values cannot silently coerce to zero.
 func parseIntFromString(s string, target *int) (int, error) {
 	s = strings.TrimSpace(s)
-	var i int
-	_, err := regexp.MatchString(`^\d+$`, s)
-	if err == nil {
-		for _, r := range s {
-			if r >= '0' && r <= '9' {
-				i = i*10 + int(r-'0')
-			}
-		}
-		*target = i
+	matched, err := regexp.MatchString(`^\d+$`, s)
+	if err != nil {
+		return 0, err
 	}
-	return i, err
+	if !matched {
+		return 0, fmt.Errorf("invalid integer %q", s)
+	}
+	var i int
+	for _, r := range s {
+		i = i*10 + int(r-'0')
+	}
+	*target = i
+	return i, nil
 }
 
 // ValidatePassword validates a password against the policy.

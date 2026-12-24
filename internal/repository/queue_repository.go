@@ -280,6 +280,46 @@ func (r *QueueRepository) Create(queue *models.Queue) error {
 	return nil
 }
 
+// CreateTx is Create on a caller-owned transaction.
+func (r *QueueRepository) CreateTx(tx *sql.Tx, queue *models.Queue) error {
+	systemAddressID, salutationID, signatureID, err := queueRefIDs(queue)
+	if err != nil {
+		return err
+	}
+	var comments sql.NullString
+	if queue.Comment != "" {
+		comments = sql.NullString{String: queue.Comment, Valid: true}
+	}
+	id, err := database.GetAdapter().InsertWithReturningTx(tx, database.ConvertPlaceholders(`
+		INSERT INTO queue (
+			name, system_address_id, salutation_id, signature_id,
+			follow_up_id, follow_up_lock, unlock_timeout, group_id,
+			comments, valid_id, create_time, create_by, change_time, change_by
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		) RETURNING id`),
+		queue.Name,
+		systemAddressID,
+		salutationID,
+		signatureID,
+		queue.FollowUpID,
+		queue.FollowUpLock,
+		queue.UnlockTimeout,
+		queue.GroupID,
+		comments,
+		queue.ValidID,
+		queue.CreateTime,
+		queue.CreateBy,
+		queue.ChangeTime,
+		queue.ChangeBy,
+	)
+	if err != nil {
+		return err
+	}
+	queue.ID = uint(id) // #nosec G115 -- queue.id auto-increment key, never negative
+	return nil
+}
+
 // queueRefIDs converts the optional system address, salutation and signature
 // references to the INT columns' type. Zero means unset; anything beyond
 // int32 is rejected instead of silently wrapping onto another row's id.

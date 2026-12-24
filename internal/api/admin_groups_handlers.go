@@ -555,9 +555,13 @@ func handleUpdateUserPermissions(c *gin.Context) {
 		return
 	}
 
+	actorID, ok := auditUserID(c)
+	if !ok {
+		return
+	}
 	before := agentGroupPermissionState(db, uint(userID))
 	permService := service.NewPermissionService(db)
-	if err := permService.UpdateUserPermissions(uint(userID), permissions); err != nil {
+	if err := permService.UpdateUserPermissionsBy(uint(userID), permissions, uint(actorID)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update permissions"})
 		return
 	}
@@ -814,6 +818,10 @@ func handleSaveGroupPermissions(c *gin.Context) {
 		return
 	}
 
+	actorID, ok := auditUserID(c)
+	if !ok {
+		return
+	}
 	before := groupMemberPermissionState(db, groupID)
 	permService := service.NewPermissionService(db)
 	for _, assignment := range payload.Assignments {
@@ -821,9 +829,9 @@ func handleSaveGroupPermissions(c *gin.Context) {
 			continue
 		}
 		normalized := normalizeGroupPermissionMap(assignment.Permissions)
-		if err := permService.UpdateUserPermissions(assignment.UserID, map[uint]map[string]bool{
+		if err := permService.UpdateUserPermissionsBy(assignment.UserID, map[uint]map[string]bool{
 			groupID: normalized,
-		}); err != nil {
+		}, uint(actorID)); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update permissions"})
 			return
 		}

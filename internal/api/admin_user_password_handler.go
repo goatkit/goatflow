@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"math/big"
 	"net/http"
@@ -12,8 +13,56 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/audit"
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/models"
 	"github.com/goatkit/goatflow/internal/platform/sysconfig"
 )
+
+// sessionQueryer is the subset of *sql.DB and *sql.Tx used to delete sessions.
+type sessionQueryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// killSessionsByKey deletes every session holding data_key=data_value,
+// mirroring SessionSQLRepository.DeleteByUserID: collect session ids first,
+// then delete each row.
+func killSessionsByKey(q sessionQueryer, dataKey, dataValue string) error {
+	rows, err := q.Query(database.ConvertPlaceholders(
+		"SELECT session_id FROM sessions WHERE data_key = ? AND data_value = ?"), dataKey, dataValue)
+	if err != nil {
+		return err
+	}
+	var sessionIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		sessionIDs = append(sessionIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	for _, id := range sessionIDs {
+		if _, err := q.Exec(database.ConvertPlaceholders("DELETE FROM sessions WHERE session_id = ?"), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// killUserSessions deletes all sessions of an agent, by numeric user id.
+func killUserSessions(q sessionQueryer, userID int) error {
+	return killSessionsByKey(q, models.SessionKeyUserID, strconv.Itoa(userID))
+}
+
+// killCustomerSessions deletes all sessions of a customer, keyed by login.
+func killCustomerSessions(q sessionQueryer, login string) error {
+	return killSessionsByKey(q, models.SessionKeyUserLogin, login)
+}
 
 // maxGeneratedPasswordAttempts bounds how many random passwords a reset tries
 // before giving up on a policy (e.g. a PasswordRegExp) they cannot satisfy.
@@ -89,7 +138,14 @@ func HandleAdminUserResetPassword(c *gin.Context) {
 		return
 	}
 
-	res, err := db.Exec(database.ConvertPlaceholders(
+	tx, err := db.BeginTx(c.Request.Context(), nil)
+	if err != nil {
+		adminUsersFail(c, "Failed to begin password reset transaction", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(database.ConvertPlaceholders(
 		"UPDATE users SET pw = ?, change_time = CURRENT_TIMESTAMP WHERE id = ?"), hashedPassword, id)
 	if err != nil {
 		adminUsersFail(c, "Failed to update password", err)
@@ -103,6 +159,15 @@ func HandleAdminUserResetPassword(c *gin.Context) {
 			"success": false,
 			"error":   "User not found",
 		})
+		return
+	}
+	// A reset must invalidate every live session of the account.
+	if err := killUserSessions(tx, id); err != nil {
+		adminUsersFail(c, "Failed to invalidate user sessions", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		adminUsersFail(c, "Failed to commit password reset", err)
 		return
 	}
 

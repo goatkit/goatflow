@@ -56,7 +56,12 @@ func (s *PermissionService) GetUserPermissionMatrix(userID uint) (*PermissionMat
 		Groups: make([]*GroupPermissions, 0, len(groups)),
 	}
 
-	// Get permissions for each group
+	// One query for all of the user's grants, instead of one per group.
+	byGroup, err := s.permRepo.GetUserPermissions(userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user permissions: %w", err)
+	}
+
 	for _, group := range groups {
 		// Convert group.ID to uint; string IDs (LDAP groups) and negative
 		// ids are not group table rows.
@@ -78,9 +83,9 @@ func (s *PermissionService) GetUserPermissionMatrix(userID uint) (*PermissionMat
 			continue
 		}
 
-		perms, err := s.permRepo.GetUserGroupMatrix(userID, groupID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get permissions for group %d: %w", groupID, err)
+		perms := emptyPermissionMatrix()
+		for _, key := range byGroup[groupID] {
+			perms[key] = true
 		}
 
 		matrix.Groups = append(matrix.Groups, &GroupPermissions{
@@ -92,34 +97,60 @@ func (s *PermissionService) GetUserPermissionMatrix(userID uint) (*PermissionMat
 	return matrix, nil
 }
 
-// UpdateUserPermissions updates all permissions for a user.
+func emptyPermissionMatrix() map[string]bool {
+	perms := make(map[string]bool)
+	for _, key := range []string{"ro", "move_into", "create", "note", "owner", "priority", "rw"} {
+		perms[key] = false
+	}
+	return perms
+}
+
+// UpdateUserPermissions updates all permissions for a user, recording the
+// grantee as actor. Callers that know the real actor must use
+// UpdateUserPermissionsBy instead.
 func (s *PermissionService) UpdateUserPermissions(userID uint, permissions map[uint]map[string]bool) error {
+	return s.UpdateUserPermissionsBy(userID, permissions, userID)
+}
+
+// UpdateUserPermissionsBy is UpdateUserPermissions with the real actor
+// recorded in the group_user audit columns.
+func (s *PermissionService) UpdateUserPermissionsBy(userID uint, permissions map[uint]map[string]bool, actorID uint) error {
 	// Validate user exists
 	_, err := s.userRepo.GetByID(userID)
 	if err != nil {
 		return fmt.Errorf("user not found: %w", err)
 	}
 
-	// Update permissions for each group that was sent
-	for groupID, perms := range permissions {
-		// Validate group exists
-		_, err := s.groupRepo.GetByID(groupID)
-		if err != nil {
-			return fmt.Errorf("group %d not found: %w", groupID, err)
+	// Validate every group in one query instead of one GetByID per group.
+	groups, err := s.groupRepo.List()
+	if err != nil {
+		return fmt.Errorf("failed to list groups: %w", err)
+	}
+	validGroups := make(map[uint]bool, len(groups))
+	for _, g := range groups {
+		switch v := g.ID.(type) {
+		case int:
+			if v >= 0 {
+				validGroups[uint(v)] = true
+			}
+		case uint:
+			validGroups[v] = true
+		case int64:
+			if v >= 0 {
+				validGroups[uint(v)] = true
+			}
 		}
+	}
 
-		// Debug: log permissions before applying rules
-		fmt.Printf("DEBUG: Before rules for group %d: %+v\n", groupID, perms)
+	for groupID, perms := range permissions {
+		if !validGroups[groupID] {
+			return fmt.Errorf("group %d not found", groupID)
+		}
 
 		// Apply permission rules
 		perms = s.applyPermissionRules(perms)
 
-		// Debug: log permissions after applying rules
-		fmt.Printf("DEBUG: After rules for group %d: %+v\n", groupID, perms)
-
-		// Update permissions
-		err = s.permRepo.SetUserGroupMatrix(userID, groupID, perms)
-		if err != nil {
+		if err := s.permRepo.SetUserGroupMatrix(userID, groupID, perms, actorID); err != nil {
 			return fmt.Errorf("failed to update permissions for group %d: %w", groupID, err)
 		}
 	}
@@ -183,21 +214,20 @@ func (s *PermissionService) GetGroupPermissionMatrix(groupID uint) (*GroupUserMa
 		Users: make([]*UserPermissions, 0, len(users)),
 	}
 
-	// Get permissions for each user
+	// One query for all grants in the group, instead of one per user.
+	byUser, err := s.permRepo.GetGroupPermissions(groupID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get group permissions: %w", err)
+	}
+
 	for _, user := range users {
-		perms, err := s.permRepo.GetUserGroupMatrix(user.ID, groupID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get permissions for user %d: %w", user.ID, err)
+		perms := emptyPermissionMatrix()
+		for _, key := range byUser[user.ID] {
+			perms[key] = true
 		}
 
 		// Only include users with at least one permission
-		hasPermission := false
-		for _, enabled := range perms {
-			if enabled {
-				hasPermission = true
-				break
-			}
-		}
+		hasPermission := len(byUser[user.ID]) > 0
 
 		if hasPermission || user.ID == 1 { // Always show admin user
 			matrix.Users = append(matrix.Users, &UserPermissions{
@@ -226,38 +256,11 @@ func (s *PermissionService) CloneUserPermissions(sourceUserID, targetUserID, act
 	return nil
 }
 
-// RemoveAllUserPermissions removes all permissions for a user.
+// RemoveAllUserPermissions removes all permissions for a user in one DELETE.
 func (s *PermissionService) RemoveAllUserPermissions(userID uint) error {
-	// Get all groups
-	groups, err := s.groupRepo.List()
-	if err != nil {
-		return fmt.Errorf("failed to get groups: %w", err)
+	if err := s.permRepo.DeleteAllForUser(userID); err != nil {
+		return fmt.Errorf("failed to remove all permissions for user %d: %w", userID, err)
 	}
-
-	// Remove permissions for each group
-	for _, group := range groups {
-		// Convert group.ID to uint
-		var groupID uint
-		switch v := group.ID.(type) {
-		case int:
-			groupID = uint(v)
-		case uint:
-			groupID = v
-		case string:
-			// Skip string IDs (LDAP groups)
-			continue
-		default:
-			continue
-		}
-
-		for _, permKey := range []string{"ro", "move_into", "create", "note", "owner", "priority", "rw"} {
-			err = s.permRepo.RemoveUserGroupPermission(userID, groupID, permKey)
-			if err != nil {
-				return fmt.Errorf("failed to remove permission %s for group %d: %w", permKey, groupID, err)
-			}
-		}
-	}
-
 	return nil
 }
 

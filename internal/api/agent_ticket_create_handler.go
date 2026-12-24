@@ -139,6 +139,46 @@ func HandleAgentCreateTicket(db *sql.DB) gin.HandlerFunc {
 			return
 		}
 
+		// Queue, priority, type and service must name existing valid rows.
+		for _, check := range []struct {
+			table string
+			id    int
+		}{
+			{"queue", queueIDInt},
+			{"ticket_priority", priorityIDInt},
+			{"ticket_type", typeIDInt},
+		} {
+			var exists bool
+			q := "SELECT EXISTS(SELECT 1 FROM " + check.table + " WHERE id = ? AND valid_id = 1)"
+			if err := db.QueryRow(database.ConvertPlaceholders(q), check.id).Scan(&exists); err != nil {
+				log.Printf("HandleAgentCreateTicket: existence check %s %d: %v", check.table, check.id, err)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create ticket"})
+				return
+			}
+			if !exists {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid " + check.table + " selection"})
+				return
+			}
+		}
+		if serviceID != "" {
+			if sid, serr := strconv.Atoi(serviceID); serr != nil || sid <= 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid service ID"})
+				return
+			} else {
+				var exists bool
+				if err := db.QueryRow(database.ConvertPlaceholders(
+					"SELECT EXISTS(SELECT 1 FROM service WHERE id = ? AND valid_id = 1)"), sid).Scan(&exists); err != nil {
+					log.Printf("HandleAgentCreateTicket: service existence check: %v", err)
+					c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create ticket"})
+					return
+				}
+				if !exists {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid service selection"})
+					return
+				}
+			}
+		}
+
 		tRepo := repository.NewTicketRepository(db)
 
 		resolvedStateID := stateIDInt

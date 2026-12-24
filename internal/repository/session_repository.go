@@ -151,81 +151,57 @@ func (r *SessionSQLRepository) GetByID(sessionID string) (*models.Session, error
 	return session, nil
 }
 
-// GetByUserID retrieves all sessions for a specific user.
+// GetByUserID retrieves all sessions for a specific user in one query,
+// grouping the key-value rows by session_id instead of one query per session.
 func (r *SessionSQLRepository) GetByUserID(userID int) ([]*models.Session, error) {
-	// First, get all session IDs for this user
 	query := database.ConvertPlaceholders(`
-		SELECT DISTINCT session_id
-		FROM sessions
-		WHERE data_key = ? AND data_value = ?`)
-
-	rows, err := r.db.Query(query, models.SessionKeyUserID, strconv.Itoa(userID))
-	if err != nil {
-		return nil, fmt.Errorf("failed to query session IDs: %w", err)
-	}
-	defer rows.Close()
-
-	var sessionIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("failed to scan session ID: %w", err)
-		}
-		sessionIDs = append(sessionIDs, id)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("row iteration error: %w", err)
-	}
-
-	// Now load each session
-	sessions := make([]*models.Session, 0, len(sessionIDs))
-	for _, id := range sessionIDs {
-		session, err := r.GetByID(id)
-		if err != nil {
-			continue // Skip sessions that fail to load
-		}
-		sessions = append(sessions, session)
-	}
-
-	return sessions, nil
+		SELECT s.session_id, s.data_key, s.data_value
+		FROM sessions s
+		WHERE EXISTS (
+			SELECT 1 FROM sessions u
+			WHERE u.session_id = s.session_id
+			  AND u.data_key = ? AND u.data_value = ?
+		)
+		ORDER BY s.session_id, s.data_key`)
+	return r.loadSessions(query, models.SessionKeyUserID, strconv.Itoa(userID))
 }
 
-// List retrieves all sessions.
+// List retrieves all sessions in one query.
 func (r *SessionSQLRepository) List() ([]*models.Session, error) {
-	// First, get all unique session IDs
-	query := database.ConvertPlaceholders(`SELECT DISTINCT session_id FROM sessions`)
+	return r.loadSessions(database.ConvertPlaceholders(`
+		SELECT session_id, data_key, data_value FROM sessions
+		ORDER BY session_id, data_key`))
+}
 
-	rows, err := r.db.Query(query)
+// loadSessions runs a single sessions key-value query and assembles one
+// *models.Session per distinct session_id.
+func (r *SessionSQLRepository) loadSessions(query string, args ...interface{}) ([]*models.Session, error) {
+	// sql-converted: callers pass ConvertPlaceholders output
+	rows, err := r.db.Query(query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query session IDs: %w", err)
+		return nil, fmt.Errorf("failed to query sessions: %w", err)
 	}
 	defer rows.Close()
 
-	var sessionIDs []string
+	byID := make(map[string]*models.Session)
+	var order []*models.Session
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("failed to scan session ID: %w", err)
+		var sessionID, key, value string
+		if err := rows.Scan(&sessionID, &key, &value); err != nil {
+			return nil, fmt.Errorf("failed to scan session row: %w", err)
 		}
-		sessionIDs = append(sessionIDs, id)
+		session, ok := byID[sessionID]
+		if !ok {
+			session = &models.Session{SessionID: sessionID}
+			byID[sessionID] = session
+			order = append(order, session)
+		}
+		r.applyKeyValue(session, key, value)
 	}
-
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("row iteration error: %w", err)
 	}
-
-	// Now load each session
-	sessions := make([]*models.Session, 0, len(sessionIDs))
-	for _, id := range sessionIDs {
-		session, err := r.GetByID(id)
-		if err != nil {
-			continue // Skip sessions that fail to load
-		}
-		sessions = append(sessions, session)
-	}
-
-	return sessions, nil
+	return order, nil
 }
 
 // UpdateLastRequest updates the last request time for a session.

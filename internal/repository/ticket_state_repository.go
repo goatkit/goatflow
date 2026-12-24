@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/lookups"
 
 	"github.com/goatkit/goatflow/internal/models"
 )
@@ -185,6 +186,7 @@ func (r *TicketStateRepository) Create(state *models.TicketState) error {
 		return err
 	}
 	state.ID = uint(id) // #nosec G115 -- ticket_state.id auto-increment key, never negative
+	lookups.Invalidate(r.db)
 	return nil
 }
 
@@ -224,5 +226,6 @@ func (r *TicketStateRepository) Update(state *models.TicketState) error {
 		return fmt.Errorf("ticket state not found")
 	}
 
+	lookups.Invalidate(r.db)
 	return nil
 }

@@ -275,18 +275,31 @@ func HandleAdminUserGet(c *gin.Context) {
 }
 
 // adminUserRequest is the body of the admin create/update user endpoints.
+// Scalar fields are pointers so an update can tell "omitted" from "set to
+// empty/zero" and write only the fields the client supplied.
 type adminUserRequest struct {
-	Login     string `json:"login" form:"login"`
-	Title     string `json:"title" form:"title"`
-	FirstName string `json:"first_name" form:"first_name"`
-	LastName  string `json:"last_name" form:"last_name"`
-	Email     string `json:"email" form:"email"`
-	Password  string `json:"password" form:"password"`
+	Login     *string `json:"login" form:"login"`
+	Title     *string `json:"title" form:"title"`
+	FirstName *string `json:"first_name" form:"first_name"`
+	LastName  *string `json:"last_name" form:"last_name"`
+	Email     *string `json:"email" form:"email"`
+	Password  string  `json:"password" form:"password"`
 	// ConfirmPassword is checked when the client sends it (the admin form
 	// always does); API clients may omit it.
 	ConfirmPassword *string  `json:"confirm_password" form:"confirm_password"`
-	ValidID         int      `json:"valid_id" form:"valid_id"`
+	ValidID         *int     `json:"valid_id" form:"valid_id"`
 	Groups          []string `json:"groups" form:"groups"`
+}
+
+// validAgentID reports whether v is a legal users.valid_id
+// (1 valid, 2 invalid, 3 invalid-temporarily).
+func validAgentID(v int) bool { return v == 1 || v == 2 || v == 3 }
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 // bindAdminUserRequest binds the body and reports whether the client
@@ -412,10 +425,22 @@ func HandleAdminUserCreate(c *gin.Context) {
 		return
 	}
 
-	if req.Login == "" || req.FirstName == "" || req.LastName == "" {
+	login, firstName, lastName := derefStr(req.Login), derefStr(req.FirstName), derefStr(req.LastName)
+	if login == "" || firstName == "" || lastName == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
 			"error":   "Login, first name, and last name are required",
+		})
+		return
+	}
+	validID := 1
+	if req.ValidID != nil {
+		validID = *req.ValidID
+	}
+	if !validAgentID(validID) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "valid_id must be 1, 2 or 3",
 		})
 		return
 	}
@@ -431,7 +456,7 @@ func HandleAdminUserCreate(c *gin.Context) {
 
 	var exists bool
 	if err := db.QueryRow(database.ConvertPlaceholders(
-		"SELECT EXISTS(SELECT 1 FROM users WHERE login = ?)"), req.Login).Scan(&exists); err != nil {
+		"SELECT EXISTS(SELECT 1 FROM users WHERE login = ?)"), login).Scan(&exists); err != nil {
 		adminUsersFail(c, "Failed to check existing user", err)
 		return
 	}
@@ -472,7 +497,7 @@ func HandleAdminUserCreate(c *gin.Context) {
 		INSERT INTO users (login, pw, title, first_name, last_name, valid_id, create_time, create_by, change_time, change_by)
 		VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, NOW(), ?)
 		RETURNING id`),
-		req.Login, hashedPassword, req.Title, req.FirstName, req.LastName, req.ValidID, actorID, actorID)
+		login, hashedPassword, derefStr(req.Title), firstName, lastName, validID, actorID, actorID)
 	if err != nil {
 		adminUsersFail(c, "Failed to create user", err)
 		return
@@ -497,11 +522,11 @@ func HandleAdminUserCreate(c *gin.Context) {
 	sortedGroups := append([]int(nil), groupIDs...)
 	sort.Ints(sortedGroups)
 	fields := map[string]any{
-		"login":      req.Login,
-		"title":      req.Title,
-		"first_name": req.FirstName,
-		"last_name":  req.LastName,
-		"valid_id":   req.ValidID,
+		"login":      login,
+		"title":      derefStr(req.Title),
+		"first_name": firstName,
+		"last_name":  lastName,
+		"valid_id":   validID,
 		"groups":     sortedGroups,
 	}
 	if req.Password != "" {
@@ -513,7 +538,7 @@ func HandleAdminUserCreate(c *gin.Context) {
 		Outcome:     audit.OutcomeSuccess,
 		TargetType:  "user",
 		TargetID:    audit.ID(userID64),
-		TargetLabel: req.Login,
+		TargetLabel: login,
 		Details:     map[string]any{"fields": audit.Snapshot(fields)},
 	})
 
@@ -549,6 +574,14 @@ func HandleAdminUserUpdate(c *gin.Context) {
 		return
 	}
 
+	if req.ValidID != nil && !validAgentID(*req.ValidID) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "valid_id must be 1, 2 or 3",
+		})
+		return
+	}
+
 	before, err := loadAgentAuditFields(db, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusNotFound, gin.H{
@@ -561,16 +594,24 @@ func HandleAdminUserUpdate(c *gin.Context) {
 		adminUsersFail(c, "Failed to load user", err)
 		return
 	}
-
-	var loginTaken bool
-	if err := db.QueryRow(database.ConvertPlaceholders(
-		"SELECT EXISTS(SELECT 1 FROM users WHERE login = ? AND id <> ?)"), req.Login, id).Scan(&loginTaken); err != nil {
-		adminUsersFail(c, "Failed to check existing user", err)
-		return
+	// Disabling the actor or the last valid admin is refused before any write.
+	if req.ValidID != nil && *req.ValidID != 1 {
+		if !guardAdminDisable(c, db, id, actorID, *req.ValidID) {
+			return
+		}
 	}
-	if loginTaken {
-		c.JSON(http.StatusConflict, gin.H{"success": false, "error": "User already exists"})
-		return
+
+	if req.Login != nil {
+		var loginTaken bool
+		if err := db.QueryRow(database.ConvertPlaceholders(
+			"SELECT EXISTS(SELECT 1 FROM users WHERE login = ? AND id <> ?)"), *req.Login, id).Scan(&loginTaken); err != nil {
+			adminUsersFail(c, "Failed to check existing user", err)
+			return
+		}
+		if loginTaken {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "error": "User already exists"})
+			return
+		}
 	}
 
 	var hash string
@@ -606,6 +647,42 @@ func HandleAdminUserUpdate(c *gin.Context) {
 		}
 	}
 
+	// Build the SET clause from supplied fields only, so a partial request
+	// leaves omitted columns untouched.
+	var setCols []string
+	var args []any
+	if req.Login != nil {
+		setCols = append(setCols, "login = ?")
+		args = append(args, *req.Login)
+	}
+	if hash != "" {
+		setCols = append(setCols, "pw = ?")
+		args = append(args, hash)
+	}
+	if req.Title != nil {
+		setCols = append(setCols, "title = ?")
+		args = append(args, *req.Title)
+	}
+	if req.FirstName != nil {
+		setCols = append(setCols, "first_name = ?")
+		args = append(args, *req.FirstName)
+	}
+	if req.LastName != nil {
+		setCols = append(setCols, "last_name = ?")
+		args = append(args, *req.LastName)
+	}
+	if req.ValidID != nil {
+		setCols = append(setCols, "valid_id = ?")
+		args = append(args, *req.ValidID)
+	}
+	if len(setCols) == 0 && !updateGroups {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "No fields to update",
+		})
+		return
+	}
+
 	tx, err := db.BeginTx(c.Request.Context(), nil)
 	if err != nil {
 		adminUsersFail(c, "Failed to begin user update transaction", err)
@@ -613,24 +690,22 @@ func HandleAdminUserUpdate(c *gin.Context) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if hash != "" {
-		_, err = tx.Exec(database.ConvertPlaceholders(`
-			UPDATE users
-			SET login = ?, pw = ?, title = ?, first_name = ?, last_name = ?,
-				valid_id = ?, change_time = NOW(), change_by = ?
-			WHERE id = ?`),
-			req.Login, hash, req.Title, req.FirstName, req.LastName, req.ValidID, actorID, id)
-	} else {
-		_, err = tx.Exec(database.ConvertPlaceholders(`
-			UPDATE users
-			SET login = ?, title = ?, first_name = ?, last_name = ?,
-				valid_id = ?, change_time = NOW(), change_by = ?
-			WHERE id = ?`),
-			req.Login, req.Title, req.FirstName, req.LastName, req.ValidID, actorID, id)
+	if len(setCols) > 0 {
+		setCols = append(setCols, "change_time = NOW()", "change_by = ?")
+		args = append(args, actorID, id)
+		_, err = tx.Exec(database.ConvertPlaceholders(
+			"UPDATE users SET "+strings.Join(setCols, ", ")+" WHERE id = ?"), args...)
+		if err != nil {
+			adminUsersFail(c, "Failed to update user", err)
+			return
+		}
 	}
-	if err != nil {
-		adminUsersFail(c, "Failed to update user", err)
-		return
+	if hash != "" {
+		// A password change must invalidate every live session.
+		if err := killUserSessions(tx, id); err != nil {
+			adminUsersFail(c, "Failed to invalidate user sessions", err)
+			return
+		}
 	}
 
 	if updateGroups {
@@ -656,12 +731,27 @@ func HandleAdminUserUpdate(c *gin.Context) {
 	}
 
 	after := map[string]any{
-		"login":      req.Login,
-		"title":      req.Title,
-		"first_name": req.FirstName,
-		"last_name":  req.LastName,
-		"valid_id":   req.ValidID,
+		"login":      before["login"],
+		"title":      before["title"],
+		"first_name": before["first_name"],
+		"last_name":  before["last_name"],
+		"valid_id":   before["valid_id"],
 		"groups":     before["groups"],
+	}
+	if req.Login != nil {
+		after["login"] = *req.Login
+	}
+	if req.Title != nil {
+		after["title"] = *req.Title
+	}
+	if req.FirstName != nil {
+		after["first_name"] = *req.FirstName
+	}
+	if req.LastName != nil {
+		after["last_name"] = *req.LastName
+	}
+	if req.ValidID != nil {
+		after["valid_id"] = *req.ValidID
 	}
 	if updateGroups {
 		sortedGroups := append([]int(nil), groupIDs...)
@@ -678,7 +768,7 @@ func HandleAdminUserUpdate(c *gin.Context) {
 		Outcome:     audit.OutcomeSuccess,
 		TargetType:  "user",
 		TargetID:    audit.ID(int64(id)),
-		TargetLabel: req.Login,
+		TargetLabel: after["login"].(string),
 		Details:     map[string]any{"changes": audit.Changes(before, after)},
 	})
 
@@ -686,6 +776,60 @@ func HandleAdminUserUpdate(c *gin.Context) {
 		"success": true,
 		"message": "User updated successfully",
 	})
+}
+
+// guardAdminDisable refuses to disable (valid_id != 1) the acting admin or
+// the last valid admin. newValid is the target valid_id; returns true when
+// the change may proceed.
+func guardAdminDisable(c *gin.Context, db *sql.DB, id, actorID, newValid int) bool {
+	if newValid == 1 {
+		return true
+	}
+	if id == actorID {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"error":   "You cannot disable your own account",
+		})
+		return false
+	}
+	var currentValid int
+	if err := db.QueryRow(database.ConvertPlaceholders(
+		"SELECT valid_id FROM users WHERE id = ?"), id).Scan(&currentValid); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return true // setAgentValidID answers 404 below
+		}
+		adminUsersFail(c, "Failed to load user", err)
+		return false
+	}
+	if currentValid != 1 {
+		return true // already disabled: nothing to protect
+	}
+	var otherAdmins int
+	err := db.QueryRow(database.ConvertPlaceholders(`
+		SELECT COUNT(*) FROM users u
+		JOIN group_user gu ON gu.user_id = u.id AND gu.permission_key = 'rw'
+		JOIN `+"`groups`"+` g ON g.id = gu.group_id
+		WHERE u.valid_id = 1 AND LOWER(g.name) = 'admin' AND u.id <> ?`), id).Scan(&otherAdmins)
+	if err != nil {
+		adminUsersFail(c, "Failed to check admin count", err)
+		return false
+	}
+	if otherAdmins == 0 {
+		// Only the target matters if they are not themselves an admin.
+		var isAdmin bool
+		_ = db.QueryRow(database.ConvertPlaceholders(`
+			SELECT EXISTS(SELECT 1 FROM group_user gu
+			JOIN `+"`groups`"+` g ON g.id = gu.group_id
+			WHERE gu.user_id = ? AND gu.permission_key = 'rw' AND LOWER(g.name) = 'admin')`), id).Scan(&isAdmin)
+		if isAdmin {
+			c.JSON(http.StatusConflict, gin.H{
+				"success": false,
+				"error":   "Cannot disable the last admin",
+			})
+			return false
+		}
+	}
+	return true
 }
 
 // loadAgentAuditFields returns the agent fields the admin user endpoints
@@ -802,6 +946,14 @@ func HandleAdminUserDelete(c *gin.Context) {
 		return
 	}
 
+	actorID, ok := auditUserID(c)
+	if !ok {
+		return
+	}
+	if !guardAdminDisable(c, db, id, actorID, 2) {
+		return
+	}
+
 	login, prevValid, _ := agentLoginAndValid(db, id)
 
 	// Soft delete - set valid_id = 2
@@ -889,8 +1041,19 @@ func HandleAdminUsersStatus(c *gin.Context) {
 		})
 		return
 	}
+	if req.ValidID != 0 && !validAgentID(req.ValidID) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "valid_id must be 1, 2 or 3",
+		})
+		return
+	}
 
 	db, ok := adminUsersDB(c)
+	if !ok {
+		return
+	}
+	actorID, ok := auditUserID(c)
 	if !ok {
 		return
 	}
@@ -915,6 +1078,10 @@ func HandleAdminUsersStatus(c *gin.Context) {
 		} else {
 			req.ValidID = 1
 		}
+	}
+
+	if req.ValidID != 1 && !guardAdminDisable(c, db, id, actorID, req.ValidID) {
+		return
 	}
 
 	if !setAgentValidID(c, db, id, req.ValidID) {

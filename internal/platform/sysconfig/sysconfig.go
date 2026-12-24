@@ -21,8 +21,11 @@ import (
 type Manager struct {
 	db       *sql.DB
 	settings map[string]*Setting
-	mutex    sync.RWMutex
-	deployed bool
+	// overrides holds values written by Set, so Get can serve them from
+	// the cache without re-querying the modified-values table.
+	overrides map[string]string
+	mutex     sync.RWMutex
+	deployed  bool
 }
 
 // Setting represents a configuration setting.
@@ -75,8 +78,9 @@ type DeployedConfig struct {
 // NewManager creates a new configuration manager.
 func NewManager(db *sql.DB) *Manager {
 	return &Manager{
-		db:       db,
-		settings: make(map[string]*Setting),
+		db:        db,
+		settings:  make(map[string]*Setting),
+		overrides: make(map[string]string),
 	}
 }
 
@@ -132,6 +136,7 @@ func (m *Manager) Load() error {
 	}
 
 	m.settings = settings
+	m.overrides = make(map[string]string)
 	return nil
 }
 
@@ -198,27 +203,43 @@ func (m *Manager) parseSettingConfig(setting *Setting) error {
 	return nil
 }
 
-// Get retrieves a configuration value.
+// Get retrieves a configuration value. The cache lookup happens under the
+// lock, but the modified-value DB query runs after releasing it, so a slow
+// query never blocks Set or other readers.
 func (m *Manager) Get(name string) (interface{}, error) {
 	m.mutex.RLock()
-	defer m.mutex.RUnlock()
-
 	setting, exists := m.settings[name]
+	var override string
+	var hasOverride bool
+	if exists {
+		override, hasOverride = m.overrides[name]
+	}
+	// Snapshot the fields Get needs so the lock can be released before I/O.
+	var snap *Setting
+	if exists {
+		c := *setting
+		snap = &c
+	}
+	m.mutex.RUnlock()
+
 	if !exists {
 		return nil, fmt.Errorf("setting %s not found", name)
 	}
+	if hasOverride {
+		return m.parseValue(override, snap.Type)
+	}
 
-	// Check for modified value first
+	// Check for modified value first (outside the lock).
 	modifiedValue, err := m.getModifiedValue(name)
 	if err != nil {
 		return nil, err
 	}
 	if modifiedValue != nil {
-		return m.parseValue(modifiedValue.(string), setting.Type), nil
+		return m.parseValue(modifiedValue.(string), snap.Type)
 	}
 
 	// Use default value
-	return m.parseValue(setting.EffectiveValue, setting.Type), nil
+	return m.parseValue(snap.EffectiveValue, snap.Type)
 }
 
 // GetString retrieves a string configuration value.
@@ -285,24 +306,39 @@ func (m *Manager) GetArray(name string) []string {
 	return nil
 }
 
-// parseValue converts string values to appropriate types.
-func (m *Manager) parseValue(value, valueType string) interface{} {
+// ErrInvalidSettingValue is returned when a stored setting value cannot be
+// parsed as its declared type, instead of silently coercing it to a zero value.
+var ErrInvalidSettingValue = fmt.Errorf("sysconfig: invalid setting value")
+
+// parseValue converts string values to appropriate types, returning
+// ErrInvalidSettingValue on malformed values.
+func (m *Manager) parseValue(value, valueType string) (interface{}, error) {
 	switch valueType {
 	case "boolean":
-		return strings.ToLower(value) == "true"
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true", "1":
+			return true, nil
+		case "false", "0":
+			return false, nil
+		}
+		return nil, fmt.Errorf("%w: %q is not a boolean", ErrInvalidSettingValue, value)
 	case "integer":
-		if i, err := strconv.Atoi(value); err == nil {
-			return i
+		i, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return nil, fmt.Errorf("%w: %q is not an integer", ErrInvalidSettingValue, value)
 		}
-		return 0
+		return i, nil
 	case "array":
-		var arr []string
-		if err := json.Unmarshal([]byte(value), &arr); err == nil {
-			return arr
+		if strings.HasPrefix(strings.TrimSpace(value), "[") {
+			var arr []string
+			if err := json.Unmarshal([]byte(value), &arr); err != nil {
+				return nil, fmt.Errorf("%w: %q is not a JSON array", ErrInvalidSettingValue, value)
+			}
+			return arr, nil
 		}
-		return strings.Split(value, ",")
+		return strings.Split(value, ","), nil
 	default:
-		return value
+		return value, nil
 	}
 }
 
@@ -332,26 +368,32 @@ func (m *Manager) getModifiedValue(name string) (interface{}, error) {
 	return value.String, nil
 }
 
-// Set updates a configuration value.
+// Set updates a configuration value. The DB writes run outside the cache
+// lock; on success the cached EffectiveValue and the override map are
+// refreshed so a following Get sees the new value without re-querying.
 func (m *Manager) Set(name, value string, userID int) error {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-
+	m.mutex.RLock()
 	setting, exists := m.settings[name]
+	var snap *Setting
+	if exists {
+		c := *setting
+		snap = &c
+	}
+	m.mutex.RUnlock()
 	if !exists {
 		return fmt.Errorf("setting %s not found", name)
 	}
 
-	if setting.IsReadonly {
+	if snap.IsReadonly {
 		return fmt.Errorf("setting %s is read-only", name)
 	}
 
-	if !setting.UserModificationPossible {
+	if !snap.UserModificationPossible {
 		return fmt.Errorf("setting %s cannot be modified by users", name)
 	}
 
 	// Validate the value
-	if err := m.validateValue(setting, value); err != nil {
+	if err := m.validateValue(snap, value); err != nil {
 		return fmt.Errorf("invalid value for %s: %w", name, err)
 	}
 
@@ -368,6 +410,7 @@ func (m *Manager) Set(name, value string, userID int) error {
 		return fmt.Errorf("failed to update setting: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
+		m.refreshCachedValue(name, value)
 		return nil
 	}
 
@@ -376,12 +419,26 @@ func (m *Manager) Set(name, value string, userID int) error {
 		(sysconfig_default_id, name, user_id, effective_value, is_valid, user_modification_active,
 		 is_dirty, reset_to_default, create_time, create_by, change_time, change_by)
 		VALUES (?, ?, NULL, ?, 1, 0, 0, 0, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP, ?)
-	`), setting.ID, name, value, userID, userID)
+	`), snap.ID, name, value, userID, userID)
 	if err != nil {
 		return fmt.Errorf("failed to update setting: %w", err)
 	}
 
+	m.refreshCachedValue(name, value)
 	return nil
+}
+
+// refreshCachedValue records a value written by Set in the cache.
+func (m *Manager) refreshCachedValue(name, value string) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.overrides == nil {
+		m.overrides = make(map[string]string)
+	}
+	m.overrides[name] = value
+	if s, ok := m.settings[name]; ok {
+		s.EffectiveValue = value
+	}
 }
 
 // validateValue validates a configuration value.
@@ -431,10 +488,20 @@ func (m *Manager) validateValue(setting *Setting, value string) error {
 	return nil
 }
 
-// Deploy generates configuration files from database settings.
+// Deploy generates configuration files from database settings. Settings are
+// snapshotted under the lock; the modified-value queries run unlocked.
 func (m *Manager) Deploy(outputPath string) error {
 	m.mutex.RLock()
-	defer m.mutex.RUnlock()
+	snapshot := make(map[string]*Setting, len(m.settings))
+	for k, v := range m.settings {
+		c := *v
+		snapshot[k] = &c
+	}
+	overrides := make(map[string]string, len(m.overrides))
+	for k, v := range m.overrides {
+		overrides[k] = v
+	}
+	m.mutex.RUnlock()
 
 	config := DeployedConfig{
 		Version:   "1.0",
@@ -442,23 +509,39 @@ func (m *Manager) Deploy(outputPath string) error {
 		Settings:  make(map[string]interface{}),
 		Metadata: map[string]interface{}{
 			"generated_by":   "GoatFlow SysConfig Manager",
-			"total_settings": len(m.settings),
+			"total_settings": len(snapshot),
 		},
 	}
 
 	// Collect all effective values
-	for name, setting := range m.settings {
+	for name, setting := range snapshot {
+		var effectiveValue interface{}
+		var err error
+		if ov, ok := overrides[name]; ok {
+			effectiveValue, err = m.parseValue(ov, setting.Type)
+			if err != nil {
+				return fmt.Errorf("failed to parse modified value for %s: %w", name, err)
+			}
+			config.Metadata[name+"_modified"] = true
+			config.Settings[name] = effectiveValue
+			continue
+		}
 		modifiedValue, err := m.getModifiedValue(name)
 		if err != nil {
 			return fmt.Errorf("failed to get modified value for %s: %w", name, err)
 		}
 
-		var effectiveValue interface{}
 		if modifiedValue != nil {
-			effectiveValue = m.parseValue(modifiedValue.(string), setting.Type)
+			effectiveValue, err = m.parseValue(modifiedValue.(string), setting.Type)
+			if err != nil {
+				return fmt.Errorf("failed to parse modified value for %s: %w", name, err)
+			}
 			config.Metadata[name+"_modified"] = true
 		} else {
-			effectiveValue = m.parseValue(setting.EffectiveValue, setting.Type)
+			effectiveValue, err = m.parseValue(setting.EffectiveValue, setting.Type)
+			if err != nil {
+				return fmt.Errorf("failed to parse value for %s: %w", name, err)
+			}
 		}
 
 		config.Settings[name] = effectiveValue
@@ -479,7 +562,9 @@ func (m *Manager) Deploy(outputPath string) error {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
 
+	m.mutex.Lock()
 	m.deployed = true
+	m.mutex.Unlock()
 	return nil
 }
 
@@ -488,10 +573,23 @@ func (m *Manager) GetSettings() map[string]*Setting {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 
-	// Return a copy to prevent modification
-	result := make(map[string]*Setting)
+	// Return deep clones so callers cannot mutate the cached settings
+	// (including their Options/Min/Max slices and pointers).
+	result := make(map[string]*Setting, len(m.settings))
 	for k, v := range m.settings {
-		result[k] = v
+		c := *v
+		if v.Options != nil {
+			c.Options = append([]Option(nil), v.Options...)
+		}
+		if v.Min != nil {
+			min := *v.Min
+			c.Min = &min
+		}
+		if v.Max != nil {
+			max := *v.Max
+			c.Max = &max
+		}
+		result[k] = &c
 	}
 	return result
 }
@@ -499,10 +597,15 @@ func (m *Manager) GetSettings() map[string]*Setting {
 // Reset resets a setting to its default value.
 func (m *Manager) Reset(name string, userID int) error {
 	query := `
-		DELETE FROM sysconfig_modified 
+		DELETE FROM sysconfig_modified
 		WHERE name = ?
 	`
 
-	_, err := m.db.Exec(database.ConvertPlaceholders(query), name)
-	return err
+	if _, err := m.db.Exec(database.ConvertPlaceholders(query), name); err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	delete(m.overrides, name)
+	m.mutex.Unlock()
+	return nil
 }

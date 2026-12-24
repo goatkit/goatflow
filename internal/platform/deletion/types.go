@@ -71,6 +71,9 @@ type AnonymiseField struct {
 	Table  string // table name
 	Column string // column name
 	Value  string // replacement value (default: "[DELETED]")
+	// KeyColumn is the column entityID is matched against; defaults to
+	// "id". customer_company is keyed by customer_id, not id.
+	KeyColumn string
 }
 
 // DefaultAnonymiseValue is the replacement for anonymised PII fields.
@@ -99,11 +102,11 @@ var AnonymiseConfig = map[string][]AnonymiseField{
 		{Table: "users", Column: "last_name", Value: DefaultAnonymiseValue},
 	},
 	EntityCustomerGroup: {
-		{Table: "customer_company", Column: "name", Value: DefaultAnonymiseValue},
-		{Table: "customer_company", Column: "street", Value: DefaultAnonymiseValue},
-		{Table: "customer_company", Column: "city", Value: DefaultAnonymiseValue},
-		{Table: "customer_company", Column: "zip", Value: DefaultAnonymiseValue},
-		{Table: "customer_company", Column: "country", Value: DefaultAnonymiseValue},
+		{Table: "customer_company", Column: "name", Value: DefaultAnonymiseValue, KeyColumn: "customer_id"},
+		{Table: "customer_company", Column: "street", Value: DefaultAnonymiseValue, KeyColumn: "customer_id"},
+		{Table: "customer_company", Column: "city", Value: DefaultAnonymiseValue, KeyColumn: "customer_id"},
+		{Table: "customer_company", Column: "zip", Value: DefaultAnonymiseValue, KeyColumn: "customer_id"},
+		{Table: "customer_company", Column: "country", Value: DefaultAnonymiseValue, KeyColumn: "customer_id"},
 	},
 }
 

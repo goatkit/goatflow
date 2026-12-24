@@ -93,55 +93,46 @@ func (r *PermissionRepository) GetGroupPermissions(groupID uint) (map[uint][]str
 	return permissions, rows.Err()
 }
 
-// SetUserGroupPermission sets or updates a permission.
-func (r *PermissionRepository) SetUserGroupPermission(userID, groupID uint, permKey string, value int) error {
-	// In OTRS schema, presence of a row means the permission is granted
-	// If value is 0, we delete the row; if value is 1, we ensure the row exists
+// SetUserGroupPermission sets or updates a permission. Presence of a row
+// means the permission is granted; value 0 deletes the row, value 1 grants
+// it. The grant is a single upsert on the (user_id, group_id,
+// permission_key) unique key, so concurrent grants cannot duplicate the
+// row. actorID is recorded in the audit columns (1 when 0 is passed).
+func (r *PermissionRepository) SetUserGroupPermission(userID, groupID uint, permKey string, value int, actorID uint) error {
 	if value == 0 {
-		// Remove permission by deleting the row
-		deleteQuery := database.ConvertPlaceholders(`
-			DELETE FROM group_user 
-			WHERE user_id = ? AND group_id = ? AND permission_key = ?`)
-
-		_, err := r.db.Exec(deleteQuery, userID, groupID, permKey)
+		_, err := r.db.Exec(database.ConvertPlaceholders(`
+			DELETE FROM group_user
+			WHERE user_id = ? AND group_id = ? AND permission_key = ?`), userID, groupID, permKey)
 		if err != nil {
 			return fmt.Errorf("failed to remove permission: %w", err)
 		}
 		return nil
 	}
-
-	// Grant the permission, refreshing the audit fields when it is already
-	// granted. group_user has no unique key, so check for the row first.
-	var exists bool
-	err := r.db.QueryRow(database.ConvertPlaceholders(`
-		SELECT EXISTS(SELECT 1 FROM group_user WHERE user_id = ? AND group_id = ? AND permission_key = ?)`),
-		userID, groupID, permKey).Scan(&exists)
-	if err != nil {
-		return fmt.Errorf("failed to check permission: %w", err)
+	if actorID == 0 {
+		actorID = 1
 	}
-
-	if exists {
-		_, err = r.db.Exec(database.ConvertPlaceholders(`
-			UPDATE group_user SET change_time = NOW(), change_by = ?
-			WHERE user_id = ? AND group_id = ? AND permission_key = ?`),
-			userID, userID, groupID, permKey)
-	} else {
-		_, err = r.db.Exec(database.ConvertPlaceholders(`
-			INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
-			VALUES (?, ?, ?, NOW(), ?, NOW(), ?)`),
-			userID, groupID, permKey, userID, userID)
-	}
-	if err != nil {
+	query := database.ConvertUpsert(`
+		INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
+		VALUES (?, ?, ?, NOW(), ?, NOW(), ?)
+		ON DUPLICATE KEY UPDATE change_time = NOW(), change_by = VALUES(change_by)`,
+		"user_id", "group_id", "permission_key")
+	if _, err := r.db.Exec(query, userID, groupID, permKey, actorID, actorID); err != nil {
 		return fmt.Errorf("failed to set permission: %w", err)
 	}
-
 	return nil
 }
 
 // RemoveUserGroupPermission removes a specific permission.
 func (r *PermissionRepository) RemoveUserGroupPermission(userID, groupID uint, permKey string) error {
-	// OTRS doesn't delete, it sets permission_value to 0
-	return r.SetUserGroupPermission(userID, groupID, permKey, 0)
+	return r.SetUserGroupPermission(userID, groupID, permKey, 0, 0)
+}
+
+// DeleteAllForUser removes every group_user row for a user in one statement.
+func (r *PermissionRepository) DeleteAllForUser(userID uint) error {
+	if _, err := r.db.Exec(database.ConvertPlaceholders(`DELETE FROM group_user WHERE user_id = ?`), userID); err != nil {
+		return fmt.Errorf("failed to remove all permissions for user %d: %w", userID, err)
+	}
+	return nil
 }
 
 // GetUserGroupMatrix gets all permissions for a specific user-group combination.
@@ -175,7 +166,12 @@ func (r *PermissionRepository) GetUserGroupMatrix(userID, groupID uint) (map[str
 }
 
 // SetUserGroupMatrix sets all permissions for a user-group combination.
-func (r *PermissionRepository) SetUserGroupMatrix(userID, groupID uint, permissions map[string]bool) error {
+// actorID is recorded in the audit columns of inserted rows (1 when 0 is
+// passed); the grantee is never used as the actor.
+func (r *PermissionRepository) SetUserGroupMatrix(userID, groupID uint, permissions map[string]bool, actorID uint) error {
+	if actorID == 0 {
+		actorID = 1
+	}
 	// Start transaction for atomic update
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -190,14 +186,17 @@ func (r *PermissionRepository) SetUserGroupMatrix(userID, groupID uint, permissi
 		return fmt.Errorf("failed to delete existing permissions: %w", err)
 	}
 
-	// Insert new permissions
-	insertQuery := database.ConvertPlaceholders(`
+	// Insert new permissions (upserts, so a retry after a partial failure
+	// cannot duplicate rows).
+	insertQuery := database.ConvertUpsert(`
 		INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
-		VALUES (?, ?, ?, NOW(), ?, NOW(), ?)`)
+		VALUES (?, ?, ?, NOW(), ?, NOW(), ?)
+		ON DUPLICATE KEY UPDATE change_time = NOW(), change_by = VALUES(change_by)`,
+		"user_id", "group_id", "permission_key")
 
 	for permKey, enabled := range permissions {
 		if enabled {
-			_, err = tx.Exec(insertQuery, userID, groupID, permKey, 1, 1) // Using system user (1) for audit fields
+			_, err = tx.Exec(insertQuery, userID, groupID, permKey, actorID, actorID)
 			if err != nil {
 				return fmt.Errorf("failed to insert permission %s: %w", permKey, err)
 			}

@@ -25,11 +25,22 @@ type Server struct {
 	bridge *APIBridge
 
 	initialized bool
+	// stateless marks a per-request HTTP server: there is no session to
+	// carry the initialize handshake across requests, so tools/* are
+	// served without it (authentication is the gate). Persistent
+	// transports (SSE sessions) keep the initialize-first requirement.
+	stateless bool
 }
 
 // NewServer creates a new MCP server instance.
 func NewServer(bridge *APIBridge) *Server {
 	return &Server{bridge: bridge}
+}
+
+// NewStatelessServer creates a per-request HTTP server: no initialize
+// handshake is required, since each request builds a fresh instance.
+func NewStatelessServer(bridge *APIBridge) *Server {
+	return &Server{bridge: bridge, stateless: true}
 }
 
 // HandleMessage processes a JSON-RPC message for user and returns a response.
@@ -64,6 +75,14 @@ func (s *Server) HandleMessage(ctx context.Context, user UserContext, msg []byte
 			s.initialized = true
 		}
 		return nil, nil
+	}
+
+	// Tools (and ping) require a completed initialize handshake first on
+	// stateful transports; stateless HTTP requests have no session to
+	// carry the handshake across requests.
+	if !s.stateless && !s.initialized && req.Method != "initialize" {
+		resp := ErrorResponse(req.ID, ErrCodeInvalidRequest, "server not initialized: send initialize first")
+		return json.Marshal(resp)
 	}
 
 	var resp Response

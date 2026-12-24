@@ -187,11 +187,12 @@ func (s *APITokenService) ListUserTokens(ctx context.Context, userID int, userTy
 	return items, nil
 }
 
-// GenerateTokenForUser creates a token for a specific user (admin use)
+// GenerateTokenForUser creates a token for a specific user (admin use).
 // This is used when an admin creates a token on behalf of another user.
-// The adminID is recorded as created_by for audit purposes.
-func (s *APITokenService) GenerateTokenForUser(ctx context.Context, req *models.APITokenCreateRequest, targetUserID int, userType models.APITokenUserType, tenantID int, adminID int) (*models.APITokenCreateResponse, error) {
-	// Use the existing GenerateToken logic but with adminID as creator
+// The adminID is recorded as created_by for audit purposes. Tokens are
+// scoped by (user_id, user_type) — the user_api_tokens schema has no
+// tenant column, so no tenant parameter is taken.
+func (s *APITokenService) GenerateTokenForUser(ctx context.Context, req *models.APITokenCreateRequest, targetUserID int, userType models.APITokenUserType, adminID int) (*models.APITokenCreateResponse, error) {
 	return s.GenerateToken(ctx, req, targetUserID, userType, adminID)
 }
 

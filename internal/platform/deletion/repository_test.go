@@ -59,7 +59,7 @@ func TestRepository_RecycleBin(t *testing.T) {
 			t.Fatal("expected non-zero ID")
 		}
 
-		got, err := repo.GetRecycleBinEntry(testEntityType, testID)
+		got, err := repo.GetRecycleBinEntry(testEntityType, testID, 0)
 		if err != nil {
 			t.Fatalf("Get: %v", err)
 		}
@@ -91,19 +91,19 @@ func TestRepository_RecycleBin(t *testing.T) {
 	})
 
 	t.Run("RemoveFromRecycleBin", func(t *testing.T) {
-		err := repo.RemoveFromRecycleBin(testEntityType, testID)
+		err := repo.RemoveFromRecycleBin(testEntityType, testID, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		got, _ := repo.GetRecycleBinEntry(testEntityType, testID)
+		got, _ := repo.GetRecycleBinEntry(testEntityType, testID, 0)
 		if got != nil {
 			t.Error("expected nil after removal")
 		}
 	})
 
 	t.Run("GetRecycleBinEntry not found", func(t *testing.T) {
-		got, err := repo.GetRecycleBinEntry("nonexistent", 999999)
+		got, err := repo.GetRecycleBinEntry("nonexistent", 999999, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

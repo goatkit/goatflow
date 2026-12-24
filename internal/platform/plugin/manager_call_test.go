@@ -169,10 +169,15 @@ func TestEnableDisablePersistenceFailureSurfaces(t *testing.T) {
 	if err := mgr.Disable("demo"); err == nil {
 		t.Fatal("Disable with failing persistence: want error")
 	}
-	if !mgr.IsEnabled("demo") {
-		t.Error("in-memory state flipped despite failed persistence")
+	// In-memory state still flips (a broken DB must not take the plugin
+	// offline), but the caller learns the switch did not persist.
+	if mgr.IsEnabled("demo") {
+		t.Error("in-memory state should flip even when persistence fails")
 	}
 	if err := mgr.Enable("demo"); err == nil {
 		t.Fatal("Enable with failing persistence: want error")
+	}
+	if !mgr.IsEnabled("demo") {
+		t.Error("in-memory state should flip even when persistence fails")
 	}
 }

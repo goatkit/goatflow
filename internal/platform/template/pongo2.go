@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -62,8 +63,14 @@ func (r *Pongo2Renderer) Instance(name string, data interface{}) *pongo2.Templat
 	var err error
 	// no shadowing warnings
 
-	// Use absolute path for templates
-	fullPath := r.TemplateDir + "/" + name
+	// Resolve the template under TemplateDir only: absolute names and
+	// ".." traversal must not escape the template root.
+	fullPath, err := r.resolveTemplatePath(name)
+	if err != nil {
+		fmt.Printf("DEBUG Instance Error: %v\n", err)
+		tmpl, _ = pongo2.FromString("Template error")
+		return tmpl
+	}
 	fmt.Printf("DEBUG Instance: Loading template from %s\n", fullPath)
 
 	if r.Debug {
@@ -99,6 +106,29 @@ func (r *Pongo2Renderer) Instance(name string, data interface{}) *pongo2.Templat
 	return tmpl
 }
 
+// resolveTemplatePath joins name onto TemplateDir and rejects anything
+// that is absolute or escapes the root via "..".
+func (r *Pongo2Renderer) resolveTemplatePath(name string) (string, error) {
+	if filepath.IsAbs(name) {
+		return "", fmt.Errorf("template name must be relative: %q", name)
+	}
+	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
+		if part == ".." {
+			return "", fmt.Errorf("template name contains ..: %q", name)
+		}
+	}
+	root, err := filepath.Abs(r.TemplateDir)
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Join(root, filepath.Clean("/"+filepath.FromSlash(name)))
+	rel, err := filepath.Rel(root, full)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("template name escapes template dir: %q", name)
+	}
+	return full, nil
+}
+
 // Render renders a Pongo2 template.
 func (r *Pongo2Renderer) Render(c *gin.Context, code int, name string, data interface{}) error {
 	// Get language from context
@@ -111,8 +141,25 @@ func (r *Pongo2Renderer) Render(c *gin.Context, code int, name string, data inte
 	// Debug: Log the detected language
 	fmt.Printf("DEBUG: Detected language: %s\n", lang)
 
-	// Convert data to pongo2.Context
+	// Convert data to pongo2.Context. Handler data goes in first so the
+	// reserved security keys set below cannot be overridden by it.
 	ctx := make(pongo2.Context)
+	switch v := data.(type) {
+	case pongo2.Context:
+		for key, value := range v {
+			ctx[key] = value
+		}
+	case gin.H:
+		for key, value := range v {
+			ctx[key] = value
+		}
+	case map[string]interface{}:
+		for key, value := range v {
+			ctx[key] = value
+		}
+	default:
+		ctx["Data"] = data
+	}
 
 	// Add i18n function that captures the language
 	ctx["t"] = func(key string, args ...interface{}) string {
@@ -173,33 +220,19 @@ func (r *Pongo2Renderer) Render(c *gin.Context, code int, name string, data inte
 		}
 	}
 
-	if _, hasUser := ctx["User"]; !hasUser && !isCustomer {
+	// Identity comes from the request context, never from handler data:
+	// a handler-supplied User must not override the authenticated user.
+	if !isCustomer {
 		if user := r.getUserFromContext(c); user != nil {
 			user.IsInAdminGroup = isAdmin
 			ctx["User"] = user
+		} else {
+			delete(ctx, "User")
 		}
 	}
 
 	// Check for active/upcoming maintenance and add to context
 	r.addMaintenanceContext(ctx)
-
-	// Add the data
-	switch v := data.(type) {
-	case pongo2.Context:
-		for key, value := range v {
-			ctx[key] = value
-		}
-	case gin.H:
-		for key, value := range v {
-			ctx[key] = value
-		}
-	case map[string]interface{}:
-		for key, value := range v {
-			ctx[key] = value
-		}
-	default:
-		ctx["Data"] = data
-	}
 
 	// Get template
 	tmpl := r.Instance(name, data)
@@ -296,8 +329,7 @@ func (r *Pongo2Renderer) addMaintenanceContext(ctx pongo2.Context) {
 	if err == nil && active != nil {
 		// Use default message from config if not set in record
 		if active.NotifyMessage == nil || *active.NotifyMessage == "" {
-			cfg := config.Get()
-			if cfg.Maintenance.DefaultNotifyMessage != "" {
+			if cfg := config.Get(); cfg != nil && cfg.Maintenance.DefaultNotifyMessage != "" {
 				defaultMsg := cfg.Maintenance.DefaultNotifyMessage
 				active.NotifyMessage = &defaultMsg
 			}
@@ -307,10 +339,9 @@ func (r *Pongo2Renderer) addMaintenanceContext(ctx pongo2.Context) {
 	}
 
 	// Check upcoming - get minutes from config
-	cfg := config.Get()
-	upcomingMinutes := cfg.Maintenance.TimeNotifyUpcomingMinutes
-	if upcomingMinutes == 0 {
-		upcomingMinutes = 30 // Fallback if config not set
+	upcomingMinutes := 30 // Fallback if config not set
+	if cfg := config.Get(); cfg != nil && cfg.Maintenance.TimeNotifyUpcomingMinutes != 0 {
+		upcomingMinutes = cfg.Maintenance.TimeNotifyUpcomingMinutes
 	}
 	if coming, err := repo.IsComing(upcomingMinutes); err == nil && coming != nil {
 		ctx["MaintenanceComing"] = coming

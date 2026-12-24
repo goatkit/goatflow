@@ -273,10 +273,19 @@ func TestPluginAPIRoutesPrincipalGates(t *testing.T) {
 }
 
 // mcpCall posts one tools/call to HandleMCP as the principal set by auth.
+// tools/* are rejected before initialize, so initialize on the same engine
+// first (server state is per-engine).
 func mcpCall(t *testing.T, auth gin.HandlerFunc, tool string, args map[string]any) (text string, isError bool) {
 	t.Helper()
 	r := gin.New()
 	r.POST("/api/mcp", auth, HandleMCP)
+	initBody, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 0, "method": "initialize",
+		"params": map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "test", "version": "1"}}})
+	initReq := httptest.NewRequest("POST", "/api/mcp", bytes.NewReader(initBody))
+	initReq.Header.Set("Content-Type", "application/json")
+	initW := httptest.NewRecorder()
+	r.ServeHTTP(initW, initReq)
+	require.Equal(t, http.StatusOK, initW.Code, initW.Body.String())
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": tool, "arguments": args}})
 	req := httptest.NewRequest("POST", "/api/mcp", bytes.NewReader(body))

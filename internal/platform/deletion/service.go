@@ -131,6 +131,7 @@ func pluginCascadesFor(entityType, mode string) []CascadeHandler {
 // called per-request and any per-instance registrations would be lost
 // before dispatch.
 type Service struct {
+	db               *sql.DB
 	repo             *Repository
 	retentionDays    map[string]int // entityType → days
 	defaultRetention int
@@ -138,12 +139,13 @@ type Service struct {
 
 // NewService creates a new deletion service.
 func NewService() (*Service, error) {
-	repo, err := NewRepository()
+	db, err := database.GetDB()
 	if err != nil {
 		return nil, err
 	}
 	return &Service{
-		repo:             repo,
+		db:               db,
+		repo:             NewRepositoryWithDB(db),
 		retentionDays:    make(map[string]int),
 		defaultRetention: 60,
 	}, nil
@@ -152,10 +154,20 @@ func NewService() (*Service, error) {
 // NewServiceWithDB creates a deletion service with an explicit DB.
 func NewServiceWithDB(db *sql.DB) *Service {
 	return &Service{
+		db:               db,
 		repo:             NewRepositoryWithDB(db),
 		retentionDays:    make(map[string]int),
 		defaultRetention: 60,
 	}
+}
+
+// serviceDB returns the DB this service was constructed with, falling back
+// to the global DB for zero-value services.
+func (s *Service) serviceDB() (*sql.DB, error) {
+	if s.db != nil {
+		return s.db, nil
+	}
+	return database.GetDB()
 }
 
 // SetRetention sets the retention period for an entity type.
@@ -164,16 +176,30 @@ func (s *Service) SetRetention(entityType string, days int) {
 }
 
 // SoftDelete soft-deletes an entity: marks as deleted, anonymises PII, adds to recycle bin, logs.
+// Marking, anonymisation, the recycle-bin entry and the tombstone run in
+// one transaction on the service DB, so a failure (e.g. a rejected
+// recycle-bin insert) rolls the entity back instead of leaving it
+// anonymised but restorable-free.
 func (s *Service) SoftDelete(ctx context.Context, entityType string, entityID int64, userID int, reason string) error {
+	db, err := s.serviceDB()
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Soft-delete using the entity's native mechanism.
-	entityName, err := s.softDeleteEntity(entityType, entityID, userID)
+	entityName, err := s.softDeleteEntity(ctx, db, tx, entityType, entityID, userID)
 	if err != nil {
 		return fmt.Errorf("soft delete %s/%d: %w", entityType, entityID, err)
 	}
 
-	// Anonymise PII.
-	if err := s.repo.AnonymiseEntity(entityType, entityID); err != nil {
-		slog.Warn("anonymisation failed", "entity", entityType, "id", entityID, "error", err)
+	// Anonymise PII. A failure aborts the whole soft delete.
+	if err := s.repo.AnonymiseEntityCtx(ctx, tx, entityType, entityID); err != nil {
+		return fmt.Errorf("anonymise %s/%d: %w", entityType, entityID, err)
 	}
 
 	// Calculate expiry.
@@ -200,7 +226,7 @@ func (s *Service) SoftDelete(ctx context.Context, entityType string, entityID in
 		ExpiresAt:  expiresAt,
 		OrgID:      orgIDPtr,
 	}
-	if _, err := s.repo.AddToRecycleBin(entry); err != nil {
+	if _, err := s.repo.AddToRecycleBinCtx(ctx, tx, entry); err != nil {
 		return fmt.Errorf("add to recycle bin: %w", err)
 	}
 
@@ -209,23 +235,30 @@ func (s *Service) SoftDelete(ctx context.Context, entityType string, entityID in
 	if reason != "" {
 		reasonPtr = &reason
 	}
-	if err := s.repo.LogDeletion(&DeletionLog{
+	if err := s.repo.LogDeletionCtx(ctx, tx, &DeletionLog{
 		EntityType: entityType, EntityID: entityID, Action: ActionSoftDelete,
 		DeletedBy: userID, DeletedAt: time.Now(), OrgID: orgIDPtr, Reason: reasonPtr,
 	}); err != nil {
-		slog.Warn("deletion tombstone log failed", "action", ActionSoftDelete, "entity", entityType, "id", entityID, "error", err)
+		return fmt.Errorf("log deletion: %w", err)
 	}
 
-	// Plugin cascades (soft delete).
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("soft delete %s/%d: %w", entityType, entityID, err)
+	}
+
+	// Plugin cascades (soft delete) run after the commit.
 	s.runCascades(ctx, entityType, entityID, "soft")
 
 	return nil
 }
 
-// Restore restores a soft-deleted entity from the recycle bin.
+// Restore restores a soft-deleted entity from the recycle bin. The entry
+// must belong to the caller's organisation; another org's entry is
+// treated as absent.
 func (s *Service) Restore(ctx context.Context, entityType string, entityID int64, userID int) error {
+	orgID := organisation.OrgIDFromContext(ctx)
 	// Verify it's in the recycle bin.
-	entry, err := s.repo.GetRecycleBinEntry(entityType, entityID)
+	entry, err := s.repo.GetRecycleBinEntry(entityType, entityID, orgID)
 	if err != nil {
 		return err
 	}
@@ -233,50 +266,58 @@ func (s *Service) Restore(ctx context.Context, entityType string, entityID int64
 		return fmt.Errorf("entity %s/%d not found in recycle bin", entityType, entityID)
 	}
 
+	db, err := s.serviceDB()
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Restore using entity's native mechanism.
-	if err := s.restoreEntity(entityType, entityID, userID); err != nil {
+	if err := s.restoreEntity(ctx, db, tx, entityType, entityID, userID); err != nil {
 		return fmt.Errorf("restore %s/%d: %w", entityType, entityID, err)
 	}
 
 	// Remove from recycle bin.
-	if err := s.repo.RemoveFromRecycleBin(entityType, entityID); err != nil {
+	if err := s.repo.RemoveFromRecycleBinCtx(ctx, tx, entityType, entityID, orgID); err != nil {
 		return err
 	}
 
 	// Tombstone log.
-	orgID := organisation.OrgIDFromContext(ctx)
 	var orgIDPtr *int64
 	if orgID > 0 {
 		orgIDPtr = &orgID
 	}
-	if err := s.repo.LogDeletion(&DeletionLog{
+	if err := s.repo.LogDeletionCtx(ctx, tx, &DeletionLog{
 		EntityType: entityType, EntityID: entityID, Action: ActionRestore,
 		DeletedBy: userID, DeletedAt: time.Now(), OrgID: orgIDPtr,
 	}); err != nil {
-		slog.Warn("deletion tombstone log failed", "action", ActionRestore, "entity", entityType, "id", entityID, "error", err)
+		return fmt.Errorf("log deletion: %w", err)
 	}
-
-	return nil
+	return tx.Commit()
 }
 
-// HardDelete permanently removes an entity and all linked data.
+// HardDelete permanently removes an entity and all linked data. The entity
+// is deleted first; plugin cascades run afterwards so a cascade failure
+// cannot leave a half-deleted entity behind.
 func (s *Service) HardDelete(ctx context.Context, entityType string, entityID int64, userID int, reason string) error {
-	// Plugin cascades (hard delete) — before we delete the entity.
-	s.runCascades(ctx, entityType, entityID, "hard")
-
 	// Hard delete the entity.
-	if err := s.hardDeleteEntity(entityType, entityID); err != nil {
+	if err := s.hardDeleteEntity(ctx, entityType, entityID); err != nil {
 		return fmt.Errorf("hard delete %s/%d: %w", entityType, entityID, err)
 	}
 
+	orgID := organisation.OrgIDFromContext(ctx)
+
 	// Remove from recycle bin if present. The entity is already gone, so a
 	// failure here only leaves a stale bin entry that the next purge retries.
-	if err := s.repo.RemoveFromRecycleBin(entityType, entityID); err != nil {
+	if err := s.repo.RemoveFromRecycleBin(entityType, entityID, orgID); err != nil {
 		slog.Warn("recycle bin cleanup after hard delete failed", "entity", entityType, "id", entityID, "error", err)
 	}
 
 	// Tombstone log.
-	orgID := organisation.OrgIDFromContext(ctx)
 	var orgIDPtr *int64
 	if orgID > 0 {
 		orgIDPtr = &orgID
@@ -291,6 +332,9 @@ func (s *Service) HardDelete(ctx context.Context, entityType string, entityID in
 	}); err != nil {
 		slog.Warn("deletion tombstone log failed", "action", ActionHardDelete, "entity", entityType, "id", entityID, "error", err)
 	}
+
+	// Plugin cascades (hard delete) — after the entity is gone.
+	s.runCascades(ctx, entityType, entityID, "hard")
 
 	return nil
 }
@@ -356,76 +400,72 @@ func (s *Service) PurgeExpired(ctx context.Context) (int, error) {
 
 // --- Internal entity-type dispatch ---
 
-func (s *Service) softDeleteEntity(entityType string, entityID int64, userID int) (string, error) {
-	db, err := database.GetDB()
-	if err != nil {
-		return "", err
-	}
-
+func (s *Service) softDeleteEntity(ctx context.Context, db *sql.DB, q querier, entityType string, entityID int64, userID int) (string, error) {
 	now := time.Now()
 	switch entityType {
 	case EntityTicket:
-		title, err := lookupEntityName(db, "SELECT title FROM ticket WHERE id = ?", entityID)
+		title, err := lookupEntityName(ctx, q, "SELECT title FROM ticket WHERE id = ?", entityID)
 		if err != nil {
 			return "", err
 		}
-		closedStateID, err := lookups.ID(context.Background(), db, lookups.StateLookup, lookups.StateClosedSuccessful)
+		closedStateID, err := lookups.ID(ctx, db, lookups.StateLookup, lookups.StateClosedSuccessful)
 		if err != nil {
 			return title, err
 		}
-		_, err = db.Exec(database.ConvertPlaceholders(
+		_, err = q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE ticket SET archive_flag = 1, ticket_state_id = ?, change_time = ?, change_by = ? WHERE id = ?"),
 			closedStateID, now, userID, entityID)
 		return title, err
 
 	case EntityContact:
-		name, err := lookupEntityName(db, "SELECT CONCAT(first_name, ' ', last_name) FROM customer_user WHERE id = ?", entityID)
+		name, err := lookupEntityName(ctx, q, "SELECT CONCAT(first_name, ' ', last_name) FROM customer_user WHERE id = ?", entityID)
 		if err != nil {
 			return "", err
 		}
-		_, err = db.Exec(database.ConvertPlaceholders(
+		_, err = q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE customer_user SET valid_id = 2, change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
 		return name, err
 
 	case EntityAgent:
-		login, err := lookupEntityName(db, "SELECT login FROM users WHERE id = ?", entityID)
+		login, err := lookupEntityName(ctx, q, "SELECT login FROM users WHERE id = ?", entityID)
 		if err != nil {
 			return "", err
 		}
-		_, err = db.Exec(database.ConvertPlaceholders(
+		_, err = q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE users SET valid_id = 2, change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
 		return login, err
 
 	case EntityQueue:
-		name, err := lookupEntityName(db, "SELECT name FROM queue WHERE id = ?", entityID)
+		name, err := lookupEntityName(ctx, q, "SELECT name FROM queue WHERE id = ?", entityID)
 		if err != nil {
 			return "", err
 		}
-		_, err = db.Exec(database.ConvertPlaceholders(
+		_, err = q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE queue SET valid_id = 2, change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
 		return name, err
 
 	case EntityOrganisation:
-		name, err := lookupEntityName(db, "SELECT name FROM gk_organisation WHERE id = ?", entityID)
+		name, err := lookupEntityName(ctx, q, "SELECT name FROM gk_organisation WHERE id = ?", entityID)
 		if err != nil {
 			return "", err
 		}
-		_, err = db.Exec(database.ConvertPlaceholders(
+		_, err = q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE gk_organisation SET status = 'archived', change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
 		return name, err
 
 	case EntityCustomerGroup:
-		name, err := lookupEntityName(db, "SELECT name FROM customer_company WHERE customer_id = ?", entityID)
+		key := strconv.FormatInt(entityID, 10)
+		name, err := lookupEntityName(ctx, q, "SELECT name FROM customer_company WHERE customer_id = ?", key)
 		if err != nil {
 			return "", err
 		}
-		_, err = db.Exec(database.ConvertPlaceholders(
+		_, err = q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE customer_company SET valid_id = 2, change_time = ?, change_by = ? WHERE customer_id = ?"),
-			now, userID, entityID)
+			now, userID, key)
 		return name, err
 
 	default:
@@ -436,58 +476,59 @@ func (s *Service) softDeleteEntity(entityType string, entityID int64, userID int
 // lookupEntityName reads the display name of the entity being deleted. A
 // missing row is an error: otherwise the UPDATE below would touch nothing and
 // a phantom entry would land in the recycle bin.
-func lookupEntityName(db *sql.DB, query string, entityID int64) (string, error) {
+func lookupEntityName(ctx context.Context, q querier, query string, key any) (string, error) {
 	var name string
-	err := db.QueryRow(database.ConvertPlaceholders(query), entityID).Scan(&name)
+	err := q.QueryRowContext(ctx, database.ConvertPlaceholders(query), key).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("entity %d not found", entityID)
+		return "", fmt.Errorf("entity %v not found", key)
 	}
 	if err != nil {
-		return "", fmt.Errorf("look up entity %d: %w", entityID, err)
+		return "", fmt.Errorf("look up entity %v: %w", key, err)
 	}
 	return name, nil
 }
 
-func (s *Service) restoreEntity(entityType string, entityID int64, userID int) error {
-	db, err := database.GetDB()
-	if err != nil {
-		return err
-	}
-
+func (s *Service) restoreEntity(ctx context.Context, db *sql.DB, q querier, entityType string, entityID int64, userID int) error {
 	now := time.Now()
 	switch entityType {
 	case EntityTicket:
-		newStateID, err := lookups.ID(context.Background(), db, lookups.StateLookup, lookups.StateNew)
+		newStateID, err := lookups.ID(ctx, db, lookups.StateLookup, lookups.StateNew)
 		if err != nil {
 			return err
 		}
-		_, err = db.Exec(database.ConvertPlaceholders(
+		_, err = q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE ticket SET archive_flag = 0, ticket_state_id = ?, change_time = ?, change_by = ? WHERE id = ?"),
 			newStateID, now, userID, entityID)
 		return err
 
 	case EntityContact:
-		_, err := db.Exec(database.ConvertPlaceholders(
+		_, err := q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE customer_user SET valid_id = 1, change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
 		return err
 
 	case EntityAgent:
-		_, err := db.Exec(database.ConvertPlaceholders(
+		_, err := q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE users SET valid_id = 1, change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
 		return err
 
 	case EntityQueue:
-		_, err := db.Exec(database.ConvertPlaceholders(
+		_, err := q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE queue SET valid_id = 1, change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
 		return err
 
 	case EntityOrganisation:
-		_, err := db.Exec(database.ConvertPlaceholders(
+		_, err := q.ExecContext(ctx, database.ConvertPlaceholders(
 			"UPDATE gk_organisation SET status = 'active', change_time = ?, change_by = ? WHERE id = ?"),
 			now, userID, entityID)
+		return err
+
+	case EntityCustomerGroup:
+		_, err := q.ExecContext(ctx, database.ConvertPlaceholders(
+			"UPDATE customer_company SET valid_id = 1, change_time = ?, change_by = ? WHERE customer_id = ?"),
+			now, userID, strconv.FormatInt(entityID, 10))
 		return err
 
 	default:
@@ -495,33 +536,33 @@ func (s *Service) restoreEntity(entityType string, entityID int64, userID int) e
 	}
 }
 
-func (s *Service) hardDeleteEntity(entityType string, entityID int64) error {
-	db, err := database.GetDB()
+func (s *Service) hardDeleteEntity(ctx context.Context, entityType string, entityID int64) error {
+	db, err := s.serviceDB()
 	if err != nil {
 		return err
 	}
 
 	switch entityType {
 	case EntityTicket:
-		return hardDeleteTicket(context.Background(), db, entityID)
+		return hardDeleteTicket(ctx, db, entityID)
 
 	case EntityContact:
-		_, err := db.Exec(database.ConvertPlaceholders("DELETE FROM customer_user WHERE id = ?"), entityID)
-		return err
+		return execInTx(ctx, db, entityID, "DELETE FROM customer_user WHERE id = ?")
 
 	case EntityAgent:
-		return execInTx(db, entityID,
+		return execInTx(ctx, db, entityID,
 			"DELETE FROM group_user WHERE user_id = ?",
 			"DELETE FROM users WHERE id = ?",
 		)
 
 	case EntityQueue:
-		_, err := db.Exec(database.ConvertPlaceholders("DELETE FROM queue WHERE id = ?"), entityID)
-		return err
+		return hardDeleteQueue(ctx, db, entityID)
 
 	case EntityOrganisation:
-		_, err := db.Exec(database.ConvertPlaceholders("DELETE FROM gk_organisation WHERE id = ?"), entityID)
-		return err
+		return execInTx(ctx, db, entityID, "DELETE FROM gk_organisation WHERE id = ?")
+
+	case EntityCustomerGroup:
+		return hardDeleteCustomerGroup(ctx, db, entityID)
 
 	default:
 		return fmt.Errorf("unsupported entity type for hard delete: %s", entityType)
@@ -530,15 +571,88 @@ func (s *Service) hardDeleteEntity(entityType string, entityID int64) error {
 
 // execInTx runs each statement with entityID as its only argument in one
 // transaction, so a failing child delete leaves the entity fully intact.
-func execInTx(db *sql.DB, entityID int64, stmts ...string) error {
-	tx, err := db.Begin()
+func execInTx(ctx context.Context, db *sql.DB, entityID int64, stmts ...string) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, stmt := range stmts {
-		if _, err := tx.Exec(database.ConvertPlaceholders(stmt), entityID); err != nil {
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(stmt), entityID); err != nil {
 			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// hardDeleteCustomerGroup removes a customer_company row (keyed by the
+// varchar customer_id) and the rows that reference it, in one transaction.
+func hardDeleteCustomerGroup(ctx context.Context, db *sql.DB, entityID int64) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	key := strconv.FormatInt(entityID, 10)
+	for _, stmt := range []string{
+		"DELETE FROM customer_user_customer WHERE customer_id = ?",
+		"DELETE FROM customer_user WHERE customer_id = ?",
+		"DELETE FROM customer_company WHERE customer_id = ?",
+	} {
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(stmt), key); err != nil {
+			return fmt.Errorf("hard delete customer_group %d: %w", entityID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// hardDeleteQueue removes a queue and everything that references it, in one
+// transaction: tickets (with their full article cascade) first, then the
+// queue-scoped child rows, then the queue itself. The foreign keys are
+// RESTRICT, so a bare DELETE fails whenever the queue has tickets.
+func hardDeleteQueue(ctx context.Context, db *sql.DB, queueID int64) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, database.ConvertPlaceholders("SELECT id FROM ticket WHERE queue_id = ?"), queueID)
+	if err != nil {
+		return fmt.Errorf("list tickets of queue %d: %w", queueID, err)
+	}
+	var ticketIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		ticketIDs = append(ticketIDs, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, ticketID := range ticketIDs {
+		if err := hardDeleteTicketTx(ctx, db, tx, ticketID); err != nil {
+			return err
+		}
+	}
+
+	for _, stmt := range []string{
+		"DELETE FROM ticket_history WHERE queue_id = ?",
+		"DELETE FROM ticket_index WHERE queue_id = ?",
+		"DELETE FROM personal_queues WHERE queue_id = ?",
+		"DELETE FROM queue_auto_response WHERE queue_id = ?",
+		"DELETE FROM queue_preferences WHERE queue_id = ?",
+		"DELETE FROM queue_standard_template WHERE queue_id = ?",
+		"DELETE FROM queue WHERE id = ?",
+	} {
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(stmt), queueID); err != nil {
+			return fmt.Errorf("hard delete queue %d: %w", queueID, err)
 		}
 	}
 	return tx.Commit()
@@ -557,7 +671,15 @@ func hardDeleteTicket(ctx context.Context, db *sql.DB, ticketID int64) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := hardDeleteTicketTx(ctx, db, tx, ticketID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+// hardDeleteTicketTx is hardDeleteTicket's body on a caller-owned tx, so
+// queue hard deletes can cascade through tickets in the same transaction.
+func hardDeleteTicketTx(ctx context.Context, db *sql.DB, tx *sql.Tx, ticketID int64) error {
 	articleContentMu.RLock()
 	deleteContent := articleContentDeleter
 	articleContentMu.RUnlock()
@@ -625,7 +747,7 @@ func hardDeleteTicket(ctx context.Context, db *sql.DB, ticketID int64) error {
 		key, key); err != nil {
 		return fmt.Errorf("hard delete links of ticket %d: %w", ticketID, err)
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Service) runCascades(ctx context.Context, entityType string, entityID int64, mode string) {
@@ -641,9 +763,18 @@ func (s *Service) runCascades(ctx context.Context, entityType string, entityID i
 	}
 
 	for _, h := range pluginCascadesFor(entityType, mode) {
-		if err := h(ctx, entityType, entityID); err != nil {
-			slog.Warn("plugin cascade handler failed", "entity", entityType, "id", entityID, "mode", mode, "error", err)
-		}
+		// A panicking plugin cascade must not take the request down;
+		// the entity deletion itself already committed.
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Warn("plugin cascade handler panicked", "entity", entityType, "id", entityID, "mode", mode, "panic", r)
+				}
+			}()
+			if err := h(ctx, entityType, entityID); err != nil {
+				slog.Warn("plugin cascade handler failed", "entity", entityType, "id", entityID, "mode", mode, "error", err)
+			}
+		}()
 	}
 }
 

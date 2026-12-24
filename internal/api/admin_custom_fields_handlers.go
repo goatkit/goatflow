@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -122,7 +123,7 @@ func handleCreateCustomField(c *gin.Context) {
 	}
 
 	if err := c.ShouldBind(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
 
@@ -151,7 +152,8 @@ func handleCreateCustomField(c *gin.Context) {
 	}
 
 	if err := customfields.ValidateFieldDef(def); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		log.Printf("custom field validation: %v", err)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid field definition"})
 		return
 	}
 
@@ -164,7 +166,8 @@ func handleCreateCustomField(c *gin.Context) {
 	userID := getUserID(c)
 	id, err := repo.CreateDef(def, userID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		log.Printf("custom field create: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create custom field"})
 		return
 	}
 
@@ -214,7 +217,7 @@ func handleUpdateCustomField(c *gin.Context) {
 	}
 
 	if err := c.ShouldBind(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request data"})
 		return
 	}
 
@@ -235,7 +238,8 @@ func handleUpdateCustomField(c *gin.Context) {
 
 	userID := getUserID(c)
 	if err := repo.UpdateDef(existing, userID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		log.Printf("custom field update: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update custom field"})
 		return
 	}
 
@@ -274,7 +278,8 @@ func handleDeleteCustomField(c *gin.Context) {
 
 	userID := getUserID(c)
 	if err := repo.SoftDeleteDef(id, userID); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		log.Printf("custom field delete: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete custom field"})
 		return
 	}
 

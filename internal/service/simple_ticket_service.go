@@ -274,27 +274,97 @@ func (s *SimpleTicketService) GetMessages(ticketID uint) ([]*SimpleTicketMessage
 
 	// Attachments come from the article storage (DB or FS); HTML body parts
 	// are not attachments. Each one is addressed by ticket, article and file id.
+	if err := s.attachAttachments(db, ticketID, dbMessages); err != nil {
+		return nil, err
+	}
+
+	return dbMessages, nil
+}
+
+// attachAttachments fills msg.Attachments. The DB backend is queried once
+// for all articles; the filesystem backend has no batch listing, so it
+// falls back to one ListAttachments call per article.
+func (s *SimpleTicketService) attachAttachments(db *sql.DB, ticketID uint, dbMessages []*SimpleTicketMessage) error {
+	if len(dbMessages) == 0 {
+		return nil
+	}
+	if storage.Active().Backend == storage.BackendDB {
+		return s.attachAttachmentsDB(db, ticketID, dbMessages)
+	}
 	store := storage.ForDB(db)
 	for _, msg := range dbMessages {
 		atts, err := store.ListAttachments(context.Background(), int64(msg.ID)) // #nosec G115 -- msg.ID was scanned from article.id (a positive BIGINT)
 		if err != nil {
-			return nil, fmt.Errorf("list attachments of article %d: %w", msg.ID, err)
+			return fmt.Errorf("list attachments of article %d: %w", msg.ID, err)
 		}
-		for _, a := range atts {
-			if storage.IsHTMLBody(a) {
-				continue
-			}
-			msg.Attachments = append(msg.Attachments, &SimpleAttachment{
-				ID:          uint(a.FileID), // #nosec G115 -- FileID is a 1-based attachment index within the article
-				MessageID:   msg.ID,
-				Filename:    a.Filename,
-				ContentType: a.ContentType,
-				Size:        a.Size,
-				URL:         fmt.Sprintf("/api/tickets/%d/articles/%d/attachments/%d", ticketID, msg.ID, a.FileID),
-				CreatedAt:   msg.CreatedAt,
-			})
-		}
+		appendAttachments(msg, ticketID, atts)
 	}
+	return nil
+}
 
-	return dbMessages, nil
+func (s *SimpleTicketService) attachAttachmentsDB(db *sql.DB, ticketID uint, dbMessages []*SimpleTicketMessage) error {
+	ids := make([]int64, 0, len(dbMessages))
+	for _, msg := range dbMessages {
+		ids = append(ids, int64(msg.ID)) // #nosec G115 -- msg.ID was scanned from article.id (a positive BIGINT)
+	}
+	placeholders := strings.Repeat("?,", len(ids)-1) + "?"
+	query := database.ConvertPlaceholders(`
+		SELECT article_id, id, filename, content_type, content_id, content_alternative,
+		       disposition, COALESCE(octet_length(content), 0), create_time, create_by
+		FROM article_data_mime_attachment
+		WHERE article_id IN (` + placeholders + `)
+		ORDER BY article_id, id`)
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return fmt.Errorf("list attachments of ticket %d: %w", ticketID, err)
+	}
+	defer rows.Close()
+
+	// Group by article in scan order, then append in article order below.
+	grouped := make(map[uint][]storage.Attachment, len(dbMessages))
+	for rows.Next() {
+		var a storage.Attachment
+		var filename, contentType, contentID, contentAlt, disposition sql.NullString
+		if err := rows.Scan(
+			&a.ArticleID, &a.FileID, &filename, &contentType, &contentID, &contentAlt,
+			&disposition, &a.Size, &a.CreateTime, &a.CreateBy,
+		); err != nil {
+			return fmt.Errorf("scan attachment of ticket %d: %w", ticketID, err)
+		}
+		a.Filename = filename.String
+		a.ContentType = contentType.String
+		a.ContentID = contentID.String
+		a.ContentAlternative = contentAlt.String
+		a.Disposition = disposition.String
+		articleID := uint(a.ArticleID) // #nosec G115 -- article_id was scanned from the DB
+		grouped[articleID] = append(grouped[articleID], a)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate attachments of ticket %d: %w", ticketID, err)
+	}
+	for _, msg := range dbMessages {
+		appendAttachments(msg, ticketID, grouped[msg.ID])
+	}
+	return nil
+}
+
+func appendAttachments(msg *SimpleTicketMessage, ticketID uint, atts []storage.Attachment) {
+	for _, a := range atts {
+		if storage.IsHTMLBody(a) {
+			continue
+		}
+		msg.Attachments = append(msg.Attachments, &SimpleAttachment{
+			ID:          uint(a.FileID), // #nosec G115 -- FileID is a 1-based attachment index within the article
+			MessageID:   msg.ID,
+			Filename:    a.Filename,
+			ContentType: a.ContentType,
+			Size:        a.Size,
+			URL:         fmt.Sprintf("/api/tickets/%d/articles/%d/attachments/%d", ticketID, msg.ID, a.FileID),
+			CreatedAt:   msg.CreatedAt,
+		})
+	}
 }

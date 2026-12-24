@@ -165,18 +165,27 @@ func handleCustomerUploadAttachment(db *sql.DB) gin.HandlerFunc {
 			return
 		}
 
-		processFormAttachments(files, attachmentProcessParams{
+		stored, failed := processFormAttachmentsCounted(files, attachmentProcessParams{
 			ctx:       ctx,
 			db:        db,
 			ticketID:  ticketID,
 			articleID: articleID,
 			userID:    systemUserID,
 		})
+		if stored == 0 && failed > 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"error":   "All uploaded files were rejected",
+			})
+			return
+		}
 
 		c.Header("HX-Trigger", "attachments-updated")
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": "Attachments uploaded successfully",
+			"stored":  stored,
+			"failed":  failed,
 		})
 	}
 }

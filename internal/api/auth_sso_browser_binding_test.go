@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,10 +31,12 @@ import (
 // fakeOIDCIdP is a minimal OpenID Provider: discovery, JWKS and a token
 // endpoint that returns an ID token for email signed with its key.
 type fakeOIDCIdP struct {
-	srv      *httptest.Server
-	key      *rsa.PrivateKey
-	clientID string
-	email    string
+	srv       *httptest.Server
+	key       *rsa.PrivateKey
+	clientID  string
+	email     string
+	mu        sync.Mutex
+	lastNonce string
 }
 
 func newFakeOIDCIdP(t *testing.T, clientID, email string) *fakeOIDCIdP {
@@ -52,6 +55,14 @@ func newFakeOIDCIdP(t *testing.T, clientID, email string) *fakeOIDCIdP {
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 		})
 	})
+	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
+		// Record the nonce the provider sent so /token can echo it back in
+		// the id_token, as a real IdP would.
+		f.mu.Lock()
+		f.lastNonce = r.URL.Query().Get("nonce")
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
@@ -62,10 +73,18 @@ func newFakeOIDCIdP(t *testing.T, clientID, email string) *fakeOIDCIdP {
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
 		now := time.Now()
-		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+		f.mu.Lock()
+		nonce := f.lastNonce
+		f.mu.Unlock()
+		claims := jwt.MapClaims{
 			"iss": f.srv.URL, "aud": f.clientID, "sub": "sso-user", "email": f.email,
-			"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
-		})
+			"email_verified": true,
+			"iat":           now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		}
+		if nonce != "" {
+			claims["nonce"] = nonce
+		}
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 		tok.Header["kid"] = "k1"
 		signed, err := tok.SignedString(f.key)
 		require.NoError(t, err)
@@ -125,7 +144,7 @@ func location(w *httptest.ResponseRecorder) string { return w.Header().Get("Loca
 
 // startSSOLogin runs the redirect handler and returns the state token the
 // IdP will send back and the browser-binding cookie that was set.
-func startSSOLogin(t *testing.T, redirect gin.HandlerFunc, providerID uint, stateParam string) (string, *http.Cookie) {
+func startSSOLogin(t *testing.T, redirect gin.HandlerFunc, providerID uint, stateParam string) (string, *http.Cookie, string) {
 	t.Helper()
 	c, w := ssoContext(http.MethodGet, "/auth/"+strconv.FormatUint(uint64(providerID), 10), nil, providerID)
 	redirect(c)
@@ -140,7 +159,7 @@ func startSSOLogin(t *testing.T, redirect gin.HandlerFunc, providerID uint, stat
 	assert.True(t, ck.HttpOnly)
 	assert.Equal(t, ssoBrowserCookieMaxAge, ck.MaxAge)
 	assert.Len(t, ck.Value, 64)
-	return state, ck
+	return state, ck, u.String()
 }
 
 // The OIDC callback is accepted only from the browser that started the
@@ -172,11 +191,11 @@ func TestOIDCCallbackRequiresBrowserBinding(t *testing.T) {
 	}
 
 	t.Run("redirect sets a Lax cookie bound to the state", func(t *testing.T) {
-		_, ck := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
+		_, ck, _ := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
 		assert.Equal(t, http.SameSiteLaxMode, ck.SameSite)
 	})
 	t.Run("callback without the cookie is rejected", func(t *testing.T) {
-		state, _ := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
+		state, _, _ := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
 		w := callback(t, state, nil)
 		assert.Contains(t, location(w), "error=invalid_state", "got %s", location(w))
 		assert.Nil(t, responseCookie(w, "auth_token"))
@@ -184,14 +203,19 @@ func TestOIDCCallbackRequiresBrowserBinding(t *testing.T) {
 		assert.False(t, ok, "a rejected state must not be retryable")
 	})
 	t.Run("callback with another browser's cookie is rejected", func(t *testing.T) {
-		state, _ := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
-		_, other := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
+		state, _, _ := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
+		_, other, _ := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
 		w := callback(t, state, other)
 		assert.Contains(t, location(w), "error=invalid_state", "got %s", location(w))
 		assert.Nil(t, responseCookie(w, "auth_token"))
 	})
 	t.Run("callback from the starting browser logs in and clears the cookie", func(t *testing.T) {
-		state, ck := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
+		state, ck, authURL := startSSOLogin(t, handleOIDCRedirect, providerID, "state")
+		// Visit /authorize so the fake IdP records the nonce (as a real
+		// IdP would), then complete the callback for the same state.
+		resp, err := http.Get(authURL)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
 		w := callback(t, state, ck)
 		assert.Equal(t, "/dashboard", location(w))
 		assert.NotNil(t, responseCookie(w, "auth_token"))
@@ -237,7 +261,7 @@ func TestSAMLCallbackRequiresBrowserBinding(t *testing.T) {
 	}
 
 	t.Run("redirect sets a cookie that survives the cross-site POST", func(t *testing.T) {
-		_, ck := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
+		_, ck, _ := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
 		if ck.Secure {
 			assert.Equal(t, http.SameSiteNoneMode, ck.SameSite)
 		} else {
@@ -245,18 +269,18 @@ func TestSAMLCallbackRequiresBrowserBinding(t *testing.T) {
 		}
 	})
 	t.Run("ACS without the cookie is rejected", func(t *testing.T) {
-		state, _ := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
+		state, _, _ := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
 		w := acs(t, state, nil)
 		assert.Contains(t, location(w), "error=invalid_state", "got %s", location(w))
 	})
 	t.Run("ACS with another browser's cookie is rejected", func(t *testing.T) {
-		state, _ := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
-		_, other := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
+		state, _, _ := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
+		_, other, _ := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
 		w := acs(t, state, other)
 		assert.Contains(t, location(w), "error=invalid_state", "got %s", location(w))
 	})
 	t.Run("ACS from the starting browser passes the state check", func(t *testing.T) {
-		state, ck := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
+		state, ck, _ := startSSOLogin(t, handleSAMLRedirect, providerID, "RelayState")
 		w := acs(t, state, ck)
 		assert.Contains(t, location(w), "error=auth_failed", "got %s", location(w))
 		cleared := responseCookie(w, ssoBrowserCookie)

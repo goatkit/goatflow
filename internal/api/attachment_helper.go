@@ -100,8 +100,15 @@ var errAttachmentRejected = errors.New("attachment rejected")
 // processFormAttachments stores every acceptable uploaded file on the article.
 // Rejected or failing files are logged and skipped.
 func processFormAttachments(files []*multipart.FileHeader, params attachmentProcessParams) {
+	_, _ = processFormAttachmentsCounted(files, params)
+}
+
+// processFormAttachmentsCounted stores every acceptable uploaded file on the
+// article and reports how many were stored and how many were rejected or
+// failed, so callers can answer an error when nothing was stored.
+func processFormAttachmentsCounted(files []*multipart.FileHeader, params attachmentProcessParams) (stored, failed int) {
 	if len(files) == 0 {
-		return
+		return 0, 0
 	}
 	cfg := loadAttachmentConfig()
 	for _, fh := range files {
@@ -111,8 +118,12 @@ func processFormAttachments(files []*multipart.FileHeader, params attachmentProc
 		if _, err := processOneAttachment(fh, cfg, params); err != nil {
 			log.Printf("attachment %q for ticket %d article %d not stored: %v",
 				fh.Filename, params.ticketID, params.articleID, err)
+			failed++
+		} else {
+			stored++
 		}
 	}
+	return stored, failed
 }
 
 // processOneAttachment checks one uploaded file against the attachment policy

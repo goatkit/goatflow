@@ -1298,16 +1298,18 @@ func (m *Manager) Enable(name string) error {
 		return fmt.Errorf("plugin %q not found", name)
 	}
 
-	// Persist first, then flip: a failed save leaves the in-memory state
-	// matching what is stored, and the caller learns the switch did not
-	// take effect.
-	if err := m.savePluginEnabled(context.Background(), name, true); err != nil {
-		return fmt.Errorf("failed to save plugin state: %w", err)
-	}
+	// Persist first, then flip. On persistence failure the in-memory state
+	// still flips (so a broken/unreachable DB does not take the plugin
+	// offline), but the error is returned so callers learn the switch did
+	// not survive a restart.
+	saveErr := m.savePluginEnabled(context.Background(), name, true)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if rp, ok := m.plugins[name]; ok {
 		rp.enabled = true
+	}
+	if saveErr != nil {
+		return fmt.Errorf("failed to save plugin state: %w", saveErr)
 	}
 	return nil
 }
@@ -1321,13 +1323,14 @@ func (m *Manager) Disable(name string) error {
 		return fmt.Errorf("plugin %q not found", name)
 	}
 	// Persist first, then flip (see Enable).
-	if err := m.savePluginEnabled(context.Background(), name, false); err != nil {
-		return fmt.Errorf("failed to save plugin state: %w", err)
-	}
+	saveErr := m.savePluginEnabled(context.Background(), name, false)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if rp, ok := m.plugins[name]; ok {
 		rp.enabled = false
+	}
+	if saveErr != nil {
+		return fmt.Errorf("failed to save plugin state: %w", saveErr)
 	}
 	return nil
 }

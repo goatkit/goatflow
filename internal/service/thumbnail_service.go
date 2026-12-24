@@ -106,8 +106,9 @@ func calculateThumbnailScale(srcWidth, srcHeight, maxWidth, maxHeight int) float
 
 // GetOrCreateThumbnail gets a thumbnail from cache or generates it.
 func (s *ThumbnailService) GetOrCreateThumbnail(ctx context.Context, attachmentID int, data []byte, contentType string, opts ThumbnailOptions) ([]byte, string, error) {
-	// Generate cache key
-	cacheKey := s.generateCacheKey(attachmentID, opts)
+	// Generate cache key, keyed on the source content hash so a replaced
+	// attachment cannot be served a stale thumbnail from its old bytes.
+	cacheKey := s.generateCacheKey(attachmentID, data, opts)
 
 	// Try to get from cache
 	cached, err := s.redisClient.Get(ctx, cacheKey).Result()
@@ -168,12 +169,17 @@ func (s *ThumbnailService) InvalidateThumbnail(ctx context.Context, attachmentID
 	return nil
 }
 
-// generateCacheKey creates a unique cache key for a thumbnail.
-func (s *ThumbnailService) generateCacheKey(attachmentID int, opts ThumbnailOptions) string {
-	// Create a hash of the options for uniqueness
+// generateCacheKey creates a unique cache key for a thumbnail. The key hashes
+// both the thumbnail options and the source bytes, so identical attachment
+// ids with replaced content produce different keys.
+func (s *ThumbnailService) generateCacheKey(attachmentID int, data []byte, opts ThumbnailOptions) string {
 	optStr := fmt.Sprintf("%dx%d-q%d-%s", opts.Width, opts.Height, opts.Quality, opts.Format)
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(optStr)))
-	return fmt.Sprintf("thumbnail:%d:%s", attachmentID, hash[:8])
+	h := sha256.New()
+	h.Write([]byte(optStr))
+	h.Write([]byte{0})
+	h.Write(data)
+	hash := fmt.Sprintf("%x", h.Sum(nil))
+	return fmt.Sprintf("thumbnail:%d:%s", attachmentID, hash[:16])
 }
 
 // IsSupportedImageType checks if a content type can be thumbnailed.

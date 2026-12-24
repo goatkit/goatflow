@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"log/slog"
 	"time"
 
 	"github.com/goatkit/goatflow/internal/models"
@@ -77,7 +78,6 @@ func (r *UserRepository) GetByEmail(email string) (*models.User, error) {
 
 // GetByLogin retrieves a user by login username.
 func (r *UserRepository) GetByLogin(login string) (*models.User, error) {
-	fmt.Printf("UserRepository.GetByLogin: Looking for user '%s'\n", login)
 	query := database.ConvertPlaceholders(`
 		SELECT id, login, pw, title, first_name, last_name,
 		       valid_id, create_time, create_by, change_time, change_by
@@ -109,12 +109,12 @@ func (r *UserRepository) GetByLogin(login string) (*models.User, error) {
 	}
 
 	if err == sql.ErrNoRows {
-		fmt.Printf("UserRepository.GetByLogin: No rows found for '%s'\n", login)
+		slog.Debug("GetByLogin: user not found")
 		return nil, fmt.Errorf("user not found")
 	}
 
 	if err != nil {
-		fmt.Printf("UserRepository.GetByLogin: Error: %v\n", err)
+		slog.Debug("GetByLogin: lookup failed", "err", err)
 		return nil, err
 	}
 
@@ -151,8 +151,6 @@ func (r *UserRepository) GetByLogin(login string) (*models.User, error) {
 		// Default to Agent if no group found
 		user.Role = "Agent"
 	}
-
-	fmt.Printf("UserRepository.GetByLogin: User %s has role %s\n", user.Login, user.Role)
 
 	return &user, nil
 }
@@ -297,25 +295,90 @@ func (r *UserRepository) SetValidID(id uint, validID int, changeBy uint, changeT
 	return nil
 }
 
-// ListWithGroups retrieves all users with their associated groups.
+// ListWithGroups retrieves all users with their associated groups in a
+// single query (LEFT JOIN), instead of one group query per user.
 func (r *UserRepository) ListWithGroups() ([]*models.User, error) {
-	users, err := r.List()
+	query := database.ConvertPlaceholders(`
+		SELECT u.id, u.login, u.pw, u.title, u.first_name, u.last_name,
+		       u.valid_id, u.create_time, u.create_by, u.change_time, u.change_by,
+		       g.name
+		FROM users u
+		LEFT JOIN group_user gu ON gu.user_id = u.id
+		LEFT JOIN groups g ON g.id = gu.group_id AND g.valid_id = 1
+		ORDER BY u.last_name, u.first_name, g.name`)
+
+	rows, err := r.db.Query(query)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 
-	// Fetch groups for each user
-	for _, user := range users {
-		groups, err := r.GetUserGroups(user.ID)
-		if err != nil {
-			// Log error but continue - we don't want to fail the entire list
-			// just because one user's groups couldn't be fetched
-			continue
+	byID := make(map[uint]*models.User)
+	var order []*models.User
+	for rows.Next() {
+		var user models.User
+		var title sql.NullString
+		var password sql.NullString
+		var groupName sql.NullString
+		if err := rows.Scan(
+			&user.ID, &user.Login, &password, &title, &user.FirstName, &user.LastName,
+			&user.ValidID, &user.CreateTime, &user.CreateBy, &user.ChangeTime, &user.ChangeBy,
+			&groupName,
+		); err != nil {
+			return nil, err
 		}
-		user.Groups = groups
+		existing, ok := byID[user.ID]
+		if !ok {
+			if title.Valid {
+				user.Title = title.String
+			}
+			if password.Valid {
+				user.Password = password.String
+			}
+			user.Role = "Agent"
+			user.Email = user.Login
+			existing = &user
+			byID[user.ID] = existing
+			order = append(order, existing)
+		}
+		if groupName.Valid && groupName.String != "" {
+			existing.Groups = append(existing.Groups, groupName.String)
+		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return order, nil
+}
 
-	return users, nil
+// CreateTx is Create on a caller-owned transaction.
+func (r *UserRepository) CreateTx(tx *sql.Tx, user *models.User) error {
+	if len(user.Title) > 50 {
+		user.Title = user.Title[:50]
+	}
+	id, err := database.GetAdapter().InsertWithReturningTx(tx, database.ConvertPlaceholders(`
+		INSERT INTO users (
+			login, pw, title, first_name, last_name,
+			valid_id, create_time, create_by, change_time, change_by
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		) RETURNING id`),
+		user.Login,
+		user.Password,
+		user.Title,
+		user.FirstName,
+		user.LastName,
+		user.ValidID,
+		user.CreateTime,
+		user.CreateBy,
+		user.ChangeTime,
+		user.ChangeBy,
+	)
+	if err != nil {
+		return err
+	}
+	user.ID = uint(id) // #nosec G115 -- users.id auto-increment key, never negative
+	return nil
 }
 
 // GetUserGroups retrieves the group names for a specific user.

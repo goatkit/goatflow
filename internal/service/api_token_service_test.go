@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -54,6 +55,28 @@ func TestParseExpiration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GenerateTokenForUser scopes the token by (target user, user type) and
+// records the admin as created_by; there is no tenant column to scope by.
+func TestGenerateTokenForUserScopesByTargetAndRecordsAdmin(t *testing.T) {
+	t.Setenv("TEST_DB_DRIVER", "mysql")
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	mock.ExpectExec("INSERT INTO user_api_tokens").
+		WithArgs(42, models.APITokenUserAgent, "admin-made", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(9, 1))
+
+	svc := NewAPITokenService(db)
+	resp, err := svc.GenerateTokenForUser(context.Background(),
+		&models.APITokenCreateRequest{Name: "admin-made", Scopes: []string{"tickets:read"}},
+		42, models.APITokenUserAgent, 99)
+	require.NoError(t, err)
+	assert.Equal(t, int64(9), resp.ID)
+	assert.Equal(t, "admin-made", resp.Name)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestTokenFormatGeneration(t *testing.T) {

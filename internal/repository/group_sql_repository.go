@@ -221,18 +221,20 @@ func (r *GroupSQLRepository) Update(group *models.Group) error {
 	return nil
 }
 
-// Delete permanently deletes a group and removes all member associations.
+// Delete permanently deletes a group and removes all member associations,
+// atomically: if the group delete fails, the membership delete is rolled back.
 func (r *GroupSQLRepository) Delete(id uint) error {
-	// First, remove all group members
-	_, err := r.db.Exec(database.ConvertPlaceholders(`DELETE FROM group_user WHERE group_id = ?`), id)
+	tx, err := r.db.Begin()
 	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(database.ConvertPlaceholders(`DELETE FROM group_user WHERE group_id = ?`), id); err != nil {
 		return fmt.Errorf("failed to remove group members: %w", err)
 	}
 
-	// Then delete the group itself
-	query := database.ConvertPlaceholders(`DELETE FROM groups WHERE id = ?`)
-
-	result, err := r.db.Exec(query, id)
+	result, err := tx.Exec(database.ConvertPlaceholders(`DELETE FROM groups WHERE id = ?`), id)
 	if err != nil {
 		return fmt.Errorf("failed to delete group: %w", err)
 	}
@@ -246,6 +248,38 @@ func (r *GroupSQLRepository) Delete(id uint) error {
 		return fmt.Errorf("group not found")
 	}
 
+	return tx.Commit()
+}
+
+// CreateTx is Create on a caller-owned transaction.
+func (r *GroupSQLRepository) CreateTx(tx *sql.Tx, group *models.Group) error {
+	if group == nil {
+		return errors.New("group is required")
+	}
+	if strings.TrimSpace(group.Name) == "" {
+		return errors.New("group name is required")
+	}
+	now := time.Now()
+	id, err := database.GetAdapter().InsertWithReturningTx(
+		tx,
+		database.ConvertPlaceholders(`
+			INSERT INTO groups (name, comments, valid_id, create_time, create_by, change_time, change_by)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`),
+		group.Name,
+		group.Comments,
+		group.ValidID,
+		now,
+		group.CreateBy,
+		now,
+		group.ChangeBy,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to create group: %w", err)
+	}
+	group.ID = id
+	group.CreateTime = now
+	group.ChangeTime = now
 	return nil
 }
 

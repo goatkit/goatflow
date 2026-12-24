@@ -26,6 +26,7 @@ const (
 )
 
 var (
+	encKeyMu   sync.RWMutex
 	encKey     []byte
 	encKeyOnce sync.Once
 	encKeyErr  error
@@ -33,24 +34,30 @@ var (
 
 // GetKey returns the platform encryption key, initialising it on first call.
 // Key source priority: SetKey override > env var > auto-generated.
+// The initialised key is read under a mutex: an unsynchronised fast path
+// raced SetKey (and the first initialisation) under -race.
 func GetKey() ([]byte, error) {
-	if encKey != nil {
-		return encKey, encKeyErr
+	encKeyMu.RLock()
+	initialised := encKey != nil || encKeyErr != nil
+	encKeyMu.RUnlock()
+	if !initialised {
+		encKeyOnce.Do(func() {
+			encKeyMu.Lock()
+			defer encKeyMu.Unlock()
+			encKey, encKeyErr = loadOrGenerateKey()
+		})
 	}
-	encKeyOnce.Do(func() {
-		encKey, encKeyErr = loadOrGenerateKey()
-	})
+	encKeyMu.RLock()
+	defer encKeyMu.RUnlock()
 	return encKey, encKeyErr
 }
 
 // SetKey sets the encryption key directly (for testing).
 func SetKey(key []byte) {
+	encKeyMu.Lock()
+	defer encKeyMu.Unlock()
 	encKey = key
-	if key == nil {
-		encKeyErr = nil
-	} else {
-		encKeyErr = nil
-	}
+	encKeyErr = nil
 }
 
 func loadOrGenerateKey() ([]byte, error) {
@@ -128,10 +135,11 @@ func Decrypt(ciphertext []byte, key []byte) ([]byte, error) {
 }
 
 // ValueHint returns the last 4 characters of a string for masked display.
-// Returns the full string if shorter than 5 characters.
+// Short values leak too much of the secret when returned whole, so they
+// get no hint at all.
 func ValueHint(value string) string {
 	if len(value) <= 4 {
-		return value
+		return ""
 	}
 	return value[len(value)-4:]
 }

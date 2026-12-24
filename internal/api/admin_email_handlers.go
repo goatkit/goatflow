@@ -138,13 +138,17 @@ func handleAdminEmailQueueRetry(c *gin.Context) {
 	}
 
 	// Reset the email for retry by clearing due_time and last_smtp_code/message
-	_, err = db.Exec(database.ConvertPlaceholders(`
+	result, err := db.Exec(database.ConvertPlaceholders(`
 		UPDATE mail_queue
 		SET due_time = NULL, last_smtp_code = NULL, last_smtp_message = NULL
 		WHERE id = ?
 	`), id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to retry email"})
+		return
+	}
+	if n, rerr := result.RowsAffected(); rerr != nil || n == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Email not found"})
 		return
 	}
 

@@ -20,46 +20,39 @@ func NewDefaultHostAPI() *DefaultHostAPI {
 	return &DefaultHostAPI{}
 }
 
-// DBQuery executes a query and returns rows as maps.
+// DBQuery is not wired in the default host; callers must use ProdHostAPI.
 func (h *DefaultHostAPI) DBQuery(ctx context.Context, query string, args ...any) ([]map[string]any, error) {
-	// TODO: Wire to actual database
-	return nil, nil
+	return nil, fmt.Errorf("database not available in default host")
 }
 
-// DBExec executes a statement and returns affected rows.
+// DBExec is not wired in the default host.
 func (h *DefaultHostAPI) DBExec(ctx context.Context, query string, args ...any) (int64, error) {
-	// TODO: Wire to actual database
-	return 0, nil
+	return 0, fmt.Errorf("database not available in default host")
 }
 
-// CacheGet retrieves a value from cache.
+// CacheGet is not wired in the default host.
 func (h *DefaultHostAPI) CacheGet(ctx context.Context, key string) ([]byte, bool, error) {
-	// TODO: Wire to Valkey/Redis
-	return nil, false, nil
+	return nil, false, fmt.Errorf("cache not available in default host")
 }
 
-// CacheSet stores a value in cache.
+// CacheSet is not wired in the default host.
 func (h *DefaultHostAPI) CacheSet(ctx context.Context, key string, value []byte, ttlSeconds int) error {
-	// TODO: Wire to Valkey/Redis
-	return nil
+	return fmt.Errorf("cache not available in default host")
 }
 
-// CacheDelete removes a value from cache.
+// CacheDelete is not wired in the default host.
 func (h *DefaultHostAPI) CacheDelete(ctx context.Context, key string) error {
-	// TODO: Wire to Valkey/Redis
-	return nil
+	return fmt.Errorf("cache not available in default host")
 }
 
-// HTTPRequest makes an outbound HTTP request.
+// HTTPRequest is not wired in the default host.
 func (h *DefaultHostAPI) HTTPRequest(ctx context.Context, method, url string, headers map[string]string, body []byte) (int, []byte, error) {
-	// TODO: Implement HTTP client
-	return 200, nil, nil
+	return 0, nil, fmt.Errorf("HTTP client not available in default host")
 }
 
-// SendEmail sends an email.
+// SendEmail is not wired in the default host.
 func (h *DefaultHostAPI) SendEmail(ctx context.Context, to, subject, body string, html bool) error {
-	// TODO: Wire to email provider
-	return nil
+	return fmt.Errorf("email not available in default host")
 }
 
 // Log writes a log entry.
@@ -67,10 +60,9 @@ func (h *DefaultHostAPI) Log(ctx context.Context, level, message string, fields 
 	log.Printf("[plugin:%s] %s %v", level, message, fields)
 }
 
-// ConfigGet retrieves a configuration value.
+// ConfigGet is not wired in the default host.
 func (h *DefaultHostAPI) ConfigGet(ctx context.Context, key string) (string, error) {
-	// TODO: Wire to config system
-	return "", nil
+	return "", fmt.Errorf("config not available in default host")
 }
 
 // Translate translates a key to the current locale.
@@ -124,19 +116,19 @@ func (h *DefaultHostAPI) OrgID(ctx context.Context) int64 {
 	return 0
 }
 
-// CustomFieldsGet retrieves custom field values for an entity.
+// CustomFieldsGet is not wired in the default host.
 func (h *DefaultHostAPI) CustomFieldsGet(ctx context.Context, entityType string, objectID int64, fields []string) (map[string]any, error) {
-	return nil, nil
+	return nil, fmt.Errorf("custom fields not available in default host")
 }
 
-// CustomFieldsSet stores custom field values for an entity.
+// CustomFieldsSet is not wired in the default host.
 func (h *DefaultHostAPI) CustomFieldsSet(ctx context.Context, entityType string, objectID int64, values map[string]any) error {
-	return nil
+	return fmt.Errorf("custom fields not available in default host")
 }
 
-// CustomFieldsQuery finds entities by custom field values.
+// CustomFieldsQuery is not wired in the default host.
 func (h *DefaultHostAPI) CustomFieldsQuery(ctx context.Context, entityType string, filters []CustomFieldFilter) ([]int64, error) {
-	return nil, nil
+	return nil, fmt.Errorf("custom fields not available in default host")
 }
 
 // CreateArticleAttachment is not available in default host.

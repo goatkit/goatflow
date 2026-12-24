@@ -137,8 +137,9 @@ func HandleMCP(c *gin.Context) {
 		return
 	}
 
-	// Create MCP server instance for this request
-	server := mcp.NewServer(mcpBridge)
+	// Create MCP server instance for this request. Stateless: each HTTP
+	// request is a fresh instance, so no initialize handshake applies.
+	server := mcp.NewStatelessServer(mcpBridge)
 
 	// Handle the message
 	response, err := server.HandleMessage(c.Request.Context(), user, body)

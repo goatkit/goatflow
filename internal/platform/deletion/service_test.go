@@ -51,7 +51,7 @@ func TestService_FullLifecycle(t *testing.T) {
 		}
 
 		// Remove from bin (simulating restore outcome).
-		svc.repo.RemoveFromRecycleBin(testEntityType, testID)
+		svc.repo.RemoveFromRecycleBin(testEntityType, testID, 0)
 		svc.repo.LogDeletion(&DeletionLog{
 			EntityType: testEntityType, EntityID: testID, Action: ActionRestore,
 			DeletedBy: 1, DeletedAt: time.Now(),
@@ -113,7 +113,7 @@ func TestService_SoftDeleteMissingEntity(t *testing.T) {
 	if err := svc.SoftDelete(context.Background(), EntityQueue, missingID, 1, "test"); err == nil {
 		t.Fatal("expected error soft-deleting a queue that does not exist")
 	}
-	entry, err := svc.repo.GetRecycleBinEntry(EntityQueue, missingID)
+	entry, err := svc.repo.GetRecycleBinEntry(EntityQueue, missingID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

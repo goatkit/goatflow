@@ -79,13 +79,18 @@ func set(c *gin.Context, name, value string, maxAge int, httpOnly bool) {
 }
 
 func secureCookieRequired() bool {
+	// An explicit GOATFLOW_AUTH_SESSION_SECURE override wins, even with a
+	// loaded config (tests and deployments set it deliberately).
+	if v, present := os.LookupEnv("GOATFLOW_AUTH_SESSION_SECURE"); present {
+		return truthy(v)
+	}
 	if isProductionEnv(os.Getenv("APP_ENV")) || isProductionEnv(os.Getenv("GOATFLOW_APP_ENV")) {
 		return true
 	}
 	if cfg := config.Get(); cfg != nil {
 		return cfg.App.IsProduction() || cfg.Auth.Session.Secure
 	}
-	return truthy(os.Getenv("GOATFLOW_AUTH_SESSION_SECURE"))
+	return false
 }
 
 func sameSiteMode() http.SameSite {

@@ -279,12 +279,28 @@ func (i *I18n) mergeTranslations(target, source map[string]interface{}) {
 	}
 }
 
-// GetTranslations returns all translations for a language.
+// GetTranslations returns a deep copy of all translations for a language.
+// Callers must not mutate the live internal map.
 func (i *I18n) GetTranslations(lang string) map[string]interface{} {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 
-	return i.translations[lang]
+	return deepCopyTranslations(i.translations[lang])
+}
+
+func deepCopyTranslations(m map[string]interface{}) map[string]interface{} {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		if nested, ok := v.(map[string]interface{}); ok {
+			out[k] = deepCopyTranslations(nested)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // GetAllKeys returns all translation keys for a language in dot notation.

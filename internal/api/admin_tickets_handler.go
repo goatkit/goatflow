@@ -1,7 +1,7 @@
 package api
 
 import (
-	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/flosch/pongo2/v6"
@@ -25,6 +25,9 @@ func HandleAdminTickets(c *gin.Context) {
 	queueFilter := c.Query("queue")
 	searchQuery := c.Query("search")
 	page := queryInt(c, "page", 1)
+	if page < 1 {
+		page = 1
+	}
 	limit := 20
 	offset := (page - 1) * limit
 
@@ -101,8 +104,9 @@ func HandleAdminTickets(c *gin.Context) {
 	// Execute query
 	rows, err := db.Query(database.ConvertPlaceholders(query), args...)
 	if err != nil {
+		log.Printf("admin tickets: list tickets: %v", err)
 		getPongo2Renderer().HTML(c, http.StatusInternalServerError, "error.pongo2", pongo2.Context{
-			"error": fmt.Sprintf("Failed to fetch tickets: %v", err),
+			"error": "Failed to fetch tickets",
 		})
 		return
 	}

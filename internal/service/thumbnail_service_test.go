@@ -51,6 +51,19 @@ func TestIsSupportedImageType(t *testing.T) {
 	}
 }
 
+// The cache key must hash the source bytes: replacing an attachment's
+// content under the same id must not serve the old thumbnail.
+func TestThumbnailCacheKeyIncludesContentHash(t *testing.T) {
+	svc := &ThumbnailService{}
+	opts := DefaultThumbnailOptions()
+	first := svc.generateCacheKey(7, []byte("first image bytes"), opts)
+	second := svc.generateCacheKey(7, []byte("replaced image bytes"), opts)
+	same := svc.generateCacheKey(7, []byte("first image bytes"), opts)
+
+	assert.NotEqual(t, first, second, "changed content must change the cache key")
+	assert.Equal(t, first, same, "identical content must hit the same key")
+}
+
 // TestCalculateThumbnailScale tests the calculateThumbnailScale function
 func TestCalculateThumbnailScale(t *testing.T) {
 	tests := []struct {

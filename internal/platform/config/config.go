@@ -13,9 +13,14 @@ import (
 )
 
 var (
-	cfg  *Config
-	once sync.Once
-	mu   sync.RWMutex
+	cfg *Config
+	mu  sync.RWMutex
+	// loadMu guards loadDone/loadErr: the first Load attempt's outcome is
+	// remembered, so a failed first load surfaces its error on retry
+	// instead of being swallowed by a sync.Once.
+	loadMu   sync.Mutex
+	loadDone bool
+	loadErr  error
 )
 
 // Config represents the application configuration. The database
@@ -222,10 +227,17 @@ type RunnerConfig struct {
 	} `mapstructure:"session_cleanup"`
 }
 
-// Load initializes the configuration with hot reload support.
+// Load initializes the configuration with hot reload support. Only the first
+// call performs the load; later calls return the first call's error (or nil
+// on success) so a failed first load is never silently forgotten.
 func Load(configPath string) error {
-	var err error
-	once.Do(func() {
+	loadMu.Lock()
+	defer loadMu.Unlock()
+	if loadDone {
+		return loadErr
+	}
+	loadErr = func() error {
+		var err error
 		v := viper.New()
 
 		// Set config type
@@ -236,7 +248,7 @@ func Load(configPath string) error {
 		v.AddConfigPath(configPath)
 		if err = v.ReadInConfig(); err != nil {
 			err = fmt.Errorf("failed to read default config: %w", err)
-			return
+			return err
 		}
 
 		// Load environment-specific config (optional)
@@ -245,7 +257,7 @@ func Load(configPath string) error {
 			// It's OK if config.yaml doesn't exist
 			if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 				err = fmt.Errorf("failed to merge config: %w", err)
-				return
+				return err
 			}
 			err = nil
 		}
@@ -259,7 +271,7 @@ func Load(configPath string) error {
 		cfg = &Config{}
 		if err = v.Unmarshal(cfg); err != nil {
 			err = fmt.Errorf("failed to unmarshal config: %w", err)
-			return
+			return err
 		}
 		cfg.App.Env = AppEnv(cfg)
 
@@ -282,15 +294,21 @@ func Load(configPath string) error {
 			cfg = newCfg
 			fmt.Println("Configuration reloaded successfully")
 		})
-	})
-
-	return err
+		return err
+	}()
+	loadDone = true
+	return loadErr
 }
 
-// Get returns the current configuration (thread-safe).
+// Get returns the current configuration (thread-safe). Before any successful
+// load it returns a non-nil empty configuration so callers can dereference
+// it without a nil check.
 func Get() *Config {
 	mu.RLock()
 	defer mu.RUnlock()
+	if cfg == nil {
+		return &Config{}
+	}
 	return cfg
 }
 
@@ -385,6 +403,9 @@ func LoadFromFile(configFile string) error {
 	}
 	cfg.App.Env = AppEnv(cfg)
 
+	loadMu.Lock()
+	loadDone, loadErr = true, nil
+	loadMu.Unlock()
 	return nil
 }
 

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -59,91 +60,6 @@ func HandleAdminUsersList(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "users": users})
-}
-
-// Admin Groups CRUD Handlers
-
-// HandleAdminGroupsCreate handles POST /admin/groups.
-func HandleAdminGroupsCreate(c *gin.Context) {
-	var req struct {
-		Name     string `json:"name" form:"name"`
-		Comments string `json:"comments" form:"comments"`
-		ValidID  int    `json:"valid_id" form:"valid_id"`
-	}
-
-	if err := c.ShouldBind(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
-		return
-	}
-
-	db, err := database.GetDB()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database connection failed"})
-		return
-	}
-
-	// TODO: Create group
-	_ = db
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Group created"})
-}
-
-// HandleAdminGroupsUpdate handles PUT /admin/groups/:id.
-func HandleAdminGroupsUpdate(c *gin.Context) {
-	groupID := c.Param("id")
-	id, err := strconv.Atoi(groupID)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid group ID"})
-		return
-	}
-
-	var req struct {
-		Name     string `json:"name" form:"name"`
-		Comments string `json:"comments" form:"comments"`
-		ValidID  int    `json:"valid_id" form:"valid_id"`
-	}
-
-	if err := c.ShouldBind(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
-		return
-	}
-
-	db, err := database.GetDB()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database connection failed"})
-		return
-	}
-
-	// TODO: Update group
-	_ = db
-	_ = id
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Group updated"})
-}
-
-// HandleAdminGroupsDelete handles DELETE /admin/groups/:id.
-func HandleAdminGroupsDelete(c *gin.Context) {
-	groupID := c.Param("id")
-	id, err := strconv.Atoi(groupID)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid group ID"})
-		return
-	}
-
-	db, err := database.GetDB()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Database connection failed"})
-		return
-	}
-
-	// Soft delete - set valid_id = 2
-	_, err = db.Exec(database.ConvertPlaceholders("UPDATE groups SET valid_id = 2 WHERE id = ?"), id)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete group"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Group deleted"})
 }
 
 // HandleAdminGroupsUsers handles GET /admin/groups/:id/users.
@@ -288,6 +204,36 @@ func HandleAdminGroupsRemoveUser(c *gin.Context) {
 		return
 	}
 	db := dbService.GetDB()
+
+	// Removing the last valid admin from the admin group, or removing the
+	// acting admin, would lock everyone out.
+	var groupName string
+	if err := db.QueryRow(database.ConvertPlaceholders("SELECT name FROM `groups` WHERE id = ?"), gid).Scan(&groupName); err == nil &&
+		strings.EqualFold(groupName, "admin") {
+		if uid == GetUserIDFromCtx(c, 0) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "You cannot remove yourself from the admin group"})
+			return
+		}
+		var otherAdmins int
+		if err := db.QueryRow(database.ConvertPlaceholders(`
+			SELECT COUNT(*) FROM users u
+			JOIN group_user gu ON gu.user_id = u.id AND gu.permission_key = 'rw'
+			JOIN `+"`groups`"+` g ON g.id = gu.group_id
+			WHERE u.valid_id = 1 AND LOWER(g.name) = 'admin' AND u.id <> ?`), uid).Scan(&otherAdmins); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to check admin count"})
+			return
+		}
+		var targetIsAdmin bool
+		_ = db.QueryRow(database.ConvertPlaceholders(`
+			SELECT EXISTS(SELECT 1 FROM users u
+			JOIN group_user gu ON gu.user_id = u.id AND gu.permission_key = 'rw'
+			JOIN `+"`groups`"+` g ON g.id = gu.group_id
+			WHERE u.id = ? AND u.valid_id = 1 AND LOWER(g.name) = 'admin')`), uid).Scan(&targetIsAdmin)
+		if targetIsAdmin && otherAdmins == 0 {
+			c.JSON(http.StatusConflict, gin.H{"error": "Cannot remove the last admin from the admin group"})
+			return
+		}
+	}
 
 	// Remove user from group
 	_, err = db.Exec(database.ConvertPlaceholders("DELETE FROM group_user WHERE user_id = ? AND group_id = ?"), uid, gid)

@@ -44,12 +44,24 @@ func TestServerInitialize(t *testing.T) {
 	}
 }
 
+func initializeServer(t *testing.T, server *Server) {
+	t.Helper()
+	reqBytes, _ := json.Marshal(Request{
+		JSONRPC: "2.0", ID: 0, Method: "initialize",
+		Params: json.RawMessage(`{"protocolVersion":"2024-11-05","clientInfo":{"name":"test","version":"1.0"}}`),
+	})
+	if _, err := server.HandleMessage(context.Background(), testAdmin, reqBytes); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+}
+
 func TestServerToolsList(t *testing.T) {
 	// Initialize with some test routes
 	initTestTools(t)
 
 	bridge := NewAPIBridge()
 	server := NewServer(bridge)
+	initializeServer(t, server)
 
 	req := Request{
 		JSONRPC: "2.0",
@@ -90,6 +102,7 @@ func TestServerToolsList(t *testing.T) {
 func TestServerMethodNotFound(t *testing.T) {
 	bridge := NewAPIBridge()
 	server := NewServer(bridge)
+	initializeServer(t, server)
 
 	req := Request{
 		JSONRPC: "2.0",
@@ -139,6 +152,7 @@ func TestServerIgnoresNotifications(t *testing.T) {
 func TestServerPing(t *testing.T) {
 	bridge := NewAPIBridge()
 	server := NewServer(bridge)
+	initializeServer(t, server)
 
 	req := Request{
 		JSONRPC: "2.0",

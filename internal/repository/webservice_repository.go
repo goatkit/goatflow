@@ -159,17 +159,24 @@ func (r *WebserviceRepository) Create(ctx context.Context, ws *models.Webservice
 		RETURNING id
 	`)
 
-	id, err := database.GetAdapter().InsertWithReturning(r.db, query,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	id, err := database.GetAdapter().InsertWithReturningTx(tx, query,
 		ws.Name, configYAML, ws.ValidID, now, userID, now, userID,
 	)
 	if err != nil {
 		return 0, err
 	}
 
-	// Create history entry
-	if err := r.createHistoryEntry(ctx, int(id), configYAML, userID); err != nil {
-		// Log but don't fail - history is secondary
-		_ = err
+	if err := r.createHistoryEntryWith(ctx, tx, int(id), configYAML, userID); err != nil {
+		return 0, fmt.Errorf("create webservice history: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 
 	return int(id), nil
@@ -191,7 +198,13 @@ func (r *WebserviceRepository) Update(ctx context.Context, ws *models.Webservice
 		WHERE id = ?
 	`)
 
-	result, err := r.db.ExecContext(ctx, query,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, query,
 		ws.Name, configYAML, ws.ValidID, now, userID, ws.ID,
 	)
 	if err != nil {
@@ -206,30 +219,32 @@ func (r *WebserviceRepository) Update(ctx context.Context, ws *models.Webservice
 		return sql.ErrNoRows
 	}
 
-	// Create history entry
-	if err := r.createHistoryEntry(ctx, ws.ID, configYAML, userID); err != nil {
-		_ = err
+	// History is part of the same write: a history failure rolls the
+	// update back instead of leaving an unaudited change.
+	if err := r.createHistoryEntryWith(ctx, tx, ws.ID, configYAML, userID); err != nil {
+		return fmt.Errorf("update webservice history: %w", err)
 	}
-
-	return nil
+	return tx.Commit()
 }
 
-// Delete deletes a webservice configuration.
+// Delete deletes a webservice configuration, atomically: if the config
+// delete fails, the history delete is rolled back with it.
 func (r *WebserviceRepository) Delete(ctx context.Context, id int) error {
-	// Delete history entries first (foreign key constraint)
-	historyQuery := database.ConvertPlaceholders(`
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 		DELETE FROM gi_webservice_config_history WHERE config_id = ?
-	`)
-	if _, err := r.db.ExecContext(ctx, historyQuery, id); err != nil {
+	`), id); err != nil {
 		return fmt.Errorf("failed to delete history: %w", err)
 	}
 
-	// Delete the config
-	query := database.ConvertPlaceholders(`
+	result, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 		DELETE FROM gi_webservice_config WHERE id = ?
-	`)
-
-	result, err := r.db.ExecContext(ctx, query, id)
+	`), id)
 	if err != nil {
 		return err
 	}
@@ -242,7 +257,7 @@ func (r *WebserviceRepository) Delete(ctx context.Context, id int) error {
 		return sql.ErrNoRows
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 // Exists checks if a webservice with the given name exists.
@@ -370,6 +385,14 @@ func (r *WebserviceRepository) parseConfig(ws *models.WebserviceConfig) error {
 
 // createHistoryEntry creates a history entry for config changes.
 func (r *WebserviceRepository) createHistoryEntry(ctx context.Context, configID int, configYAML []byte, userID int) error {
+	return r.createHistoryEntryWith(ctx, r.db, configID, configYAML, userID)
+}
+
+// createHistoryEntryWith writes the history row on exec (*sql.DB or *sql.Tx).
+func (r *WebserviceRepository) createHistoryEntryWith(ctx context.Context, exec interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, configID int, configYAML []byte, userID int) error {
 	// Calculate MD5 hash
 	hash := md5.Sum(configYAML) // #nosec G401 -- OTRS-compatible config_md5 dedup checksum, not a security use
 	configMD5 := hex.EncodeToString(hash[:])
@@ -379,7 +402,7 @@ func (r *WebserviceRepository) createHistoryEntry(ctx context.Context, configID 
 		SELECT EXISTS(SELECT 1 FROM gi_webservice_config_history WHERE config_md5 = ? LIMIT 1)
 	`)
 	var exists bool
-	if err := r.db.QueryRowContext(ctx, checkQuery, configMD5).Scan(&exists); err != nil {
+	if err := exec.QueryRowContext(ctx, checkQuery, configMD5).Scan(&exists); err != nil {
 		return err
 	}
 	if exists {
@@ -393,7 +416,7 @@ func (r *WebserviceRepository) createHistoryEntry(ctx context.Context, configID 
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`)
 
-	_, err := r.db.ExecContext(ctx, query,
+	_, err := exec.ExecContext(ctx, query,
 		configID, configYAML, configMD5, now, userID, now, userID,
 	)
 	return err

@@ -862,11 +862,24 @@ func handleAgentTicketAssign(db *sql.DB) gin.HandlerFunc {
 			return
 		}
 
+		// The target must be an existing, valid agent.
+		var targetExists bool
+		if err := db.QueryRow(database.ConvertPlaceholders(
+			"SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND valid_id = 1)"), agentID).Scan(&targetExists); err != nil {
+			log.Printf("ERROR: Failed to check assign target %d: %v", agentID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to assign agent"})
+			return
+		}
+		if !targetExists {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Agent not found"})
+			return
+		}
+
 		// Log the assignment for debugging
 		currentUserID := c.GetUint("user_id")
 
 		// Update responsible user
-		_, err = db.Exec(database.ConvertPlaceholders(`
+		res, err := db.Exec(database.ConvertPlaceholders(`
 			UPDATE ticket 
 			SET responsible_user_id = ?, change_time = CURRENT_TIMESTAMP, change_by = ?
 			WHERE id = ?
@@ -875,6 +888,10 @@ func handleAgentTicketAssign(db *sql.DB) gin.HandlerFunc {
 		if err != nil {
 			log.Printf("ERROR: Failed to assign ticket %s to agent %d: %v", ticketID, agentID, err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to assign agent"})
+			return
+		}
+		if n, rerr := res.RowsAffected(); rerr != nil || n == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Ticket not found"})
 			return
 		}
 
@@ -886,10 +903,27 @@ func handleAgentTicketAssign(db *sql.DB) gin.HandlerFunc {
 func handleAgentTicketPriority(db *sql.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ticketID := c.Param("id")
-		priorityID := c.PostForm("priority_id")
+		priorityID, err := strconv.Atoi(strings.TrimSpace(c.PostForm("priority_id")))
+		if err != nil || priorityID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid priority ID"})
+			return
+		}
+
+		// The target must be an existing, valid priority.
+		var priorityExists bool
+		if err := db.QueryRow(database.ConvertPlaceholders(
+			"SELECT EXISTS(SELECT 1 FROM ticket_priority WHERE id = ? AND valid_id = 1)"), priorityID).Scan(&priorityExists); err != nil {
+			log.Printf("ERROR: Failed to check priority %d: %v", priorityID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update priority"})
+			return
+		}
+		if !priorityExists {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Priority not found"})
+			return
+		}
 
 		// Update ticket priority
-		_, err := db.Exec(database.ConvertPlaceholders(`
+		res, err := db.Exec(database.ConvertPlaceholders(`
 			UPDATE ticket 
 			SET ticket_priority_id = ?, change_time = CURRENT_TIMESTAMP, change_by = ?
 			WHERE id = ?
@@ -897,6 +931,10 @@ func handleAgentTicketPriority(db *sql.DB) gin.HandlerFunc {
 
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update priority"})
+			return
+		}
+		if n, rerr := res.RowsAffected(); rerr != nil || n == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Ticket not found"})
 			return
 		}
 

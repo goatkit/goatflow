@@ -329,8 +329,10 @@ database:
 		// Reset the config singleton
 		mu.Lock()
 		cfg = nil
-		once = sync.Once{}
 		mu.Unlock()
+		loadMu.Lock()
+		loadDone, loadErr = false, nil
+		loadMu.Unlock()
 
 		// Load the config
 		err = LoadFromFile(configFile)
@@ -370,6 +372,26 @@ app:
 		// The error comes from viper.ReadInConfig when YAML is invalid
 		assert.Contains(t, err.Error(), "failed to read config file")
 	})
+}
+
+// A failed first Load must surface its error on retry instead of being
+// swallowed by a once-guard, and Get before load returns a safe non-nil value.
+func TestLoadRemembersFirstFailure(t *testing.T) {
+	mu.Lock()
+	cfg = nil
+	mu.Unlock()
+	loadMu.Lock()
+	loadDone, loadErr = false, nil
+	loadMu.Unlock()
+
+	err1 := Load("/nonexistent-goatflow-config-dir")
+	require.Error(t, err1)
+
+	err2 := Load("/nonexistent-goatflow-config-dir")
+	require.Error(t, err2, "retry must return the first load's error, not nil")
+	assert.Equal(t, err1.Error(), err2.Error())
+
+	assert.NotNil(t, Get(), "Get before a successful load must not return nil")
 }
 
 func TestGet(t *testing.T) {
@@ -438,8 +460,10 @@ func TestMustLoad(t *testing.T) {
 		// Reset the singleton
 		mu.Lock()
 		cfg = nil
-		once = sync.Once{}
 		mu.Unlock()
+		loadMu.Lock()
+		loadDone, loadErr = false, nil
+		loadMu.Unlock()
 
 		// This should panic
 		MustLoad("/non/existent/path")

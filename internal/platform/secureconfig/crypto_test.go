@@ -117,9 +117,10 @@ func TestValueHint(t *testing.T) {
 		want  string
 	}{
 		{"secret_abc123def456", "f456"},
-		{"abcd", "abcd"},
-		{"abc", "abc"},
-		{"ab", "ab"},
+		// Short secrets must not be returned whole.
+		{"abcd", ""},
+		{"abc", ""},
+		{"ab", ""},
 		{"", ""},
 		{"12345", "2345"},
 	}
@@ -130,6 +131,26 @@ func TestValueHint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetKey_ConcurrentSetAndGet(t *testing.T) {
+	key := testKey(t)
+	SetKey(key)
+	defer SetKey(key)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			SetKey(key)
+		}
+	}()
+	for range 200 {
+		got, err := GetKey()
+		if err != nil || !bytes.Equal(got, key) {
+			t.Fatalf("GetKey = %v, %v; want the SetKey key", got, err)
+		}
+	}
+	<-done
 }
 
 func TestMaskedDisplay(t *testing.T) {

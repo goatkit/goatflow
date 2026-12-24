@@ -4,9 +4,12 @@ import (
 	"testing"
 	"time"
 
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/goatkit/goatflow/internal/models"
+	"github.com/goatkit/goatflow/internal/platform/database"
 )
 
 // TestSystemMaintenanceModel tests the model struct and its methods
@@ -185,4 +188,29 @@ func TestSystemMaintenanceModelFields(t *testing.T) {
 	assert.Equal(t, 1, m.ValidID)
 	assert.Equal(t, 1, m.CreateBy)
 	assert.Equal(t, 1, m.ChangeBy)
+}
+
+// Create must go through database.ConvertPlaceholders before the adapter:
+// on PostgreSQL the INSERT is sent with dollar-numbered placeholders,
+// on MySQL with question-mark placeholders.
+func TestSystemMaintenanceCreateUsesAdapterWithConvertedPlaceholders(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	if database.IsPostgreSQL() {
+		mock.ExpectQuery("INSERT INTO system_maintenance").
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
+	} else {
+		mock.ExpectExec("INSERT INTO system_maintenance").
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(42, 1))
+	}
+
+	repo := NewSystemMaintenanceRepository(db)
+	m := &models.SystemMaintenance{StartDate: 1, StopDate: 2, Comments: "c", ValidID: 1, CreateBy: 1, ChangeBy: 1}
+	require.NoError(t, repo.Create(m))
+	assert.Equal(t, 42, m.ID)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

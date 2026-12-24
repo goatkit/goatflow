@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/mod/semver"
@@ -19,14 +20,24 @@ import (
 	"github.com/goatkit/goatflow/pkg/plugin"
 )
 
+// Cache bounds for marketplace downloads.
+const (
+	maxIndexBytes = 10 << 20  // 10 MiB
+	maxZipBytes   = 200 << 20 // 200 MiB
+	maxSigBytes   = 1 << 20   // 1 MiB
+	indexCacheTTL = 5 * time.Minute
+)
+
 // Client provides marketplace operations: fetch index, install, update, search.
 type Client struct {
-	indexURL    string
-	pluginsDir  string
-	httpClient  *http.Client
-	index       *Index
-	verifier    signing.Verifier
-	verifierErr error // a bad trusted-key setting refuses every install
+	indexURL     string
+	pluginsDir   string
+	httpClient   *http.Client
+	indexMu      sync.Mutex
+	index        *Index
+	indexFetched time.Time
+	verifier     signing.Verifier
+	verifierErr  error // a bad trusted-key setting refuses every install
 }
 
 // NewClient creates a marketplace client. Signatures are checked as
@@ -46,9 +57,13 @@ func NewClient(pluginsDir string) *Client {
 	}
 }
 
-// FetchIndex downloads and parses the marketplace index.
+// FetchIndex downloads and parses the marketplace index, caching the
+// result for indexCacheTTL. Concurrent callers serialise on the cache
+// mutex so only one fetch happens at a time.
 func (c *Client) FetchIndex() (*Index, error) {
-	if c.index != nil {
+	c.indexMu.Lock()
+	defer c.indexMu.Unlock()
+	if c.index != nil && (c.indexFetched.IsZero() || time.Since(c.indexFetched) < indexCacheTTL) {
 		return c.index, nil
 	}
 
@@ -62,9 +77,12 @@ func (c *Client) FetchIndex() (*Index, error) {
 		return nil, fmt.Errorf("marketplace index returned %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxIndexBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read marketplace index: %w", err)
+	}
+	if int64(len(body)) > maxIndexBytes {
+		return nil, fmt.Errorf("marketplace index exceeds %d bytes", maxIndexBytes)
 	}
 
 	var index Index
@@ -73,6 +91,7 @@ func (c *Client) FetchIndex() (*Index, error) {
 	}
 
 	c.index = &index
+	c.indexFetched = time.Now()
 	return &index, nil
 }
 
@@ -357,9 +376,16 @@ func (c *Client) download(entry *PluginEntry, ver string) (zipPath string, clean
 		return "", cleanup, fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
 	}
 
-	if _, err := io.Copy(zipFile, resp.Body); err != nil {
+	if _, err := io.Copy(zipFile, io.LimitReader(resp.Body, maxZipBytes+1)); err != nil {
 		_ = zipFile.Close()
 		return "", cleanup, fmt.Errorf("write plugin zip: %w", err)
+	}
+	if info, err := zipFile.Stat(); err != nil {
+		_ = zipFile.Close()
+		return "", cleanup, fmt.Errorf("write plugin zip: %w", err)
+	} else if info.Size() > maxZipBytes {
+		_ = zipFile.Close()
+		return "", cleanup, fmt.Errorf("plugin zip exceeds %d bytes", maxZipBytes)
 	}
 	if err := zipFile.Close(); err != nil {
 		return "", cleanup, fmt.Errorf("write plugin zip: %w", err)
@@ -397,10 +423,19 @@ func (c *Client) verifySignature(entry *PluginEntry, ver, zipPath string) error 
 	sigPath := sigFile.Name()
 	defer os.Remove(sigPath)
 
-	if _, err := io.Copy(sigFile, sigResp.Body); err != nil {
+	if _, err := io.Copy(sigFile, io.LimitReader(sigResp.Body, maxSigBytes+1)); err != nil {
 		_ = sigFile.Close()
 		_ = sigResp.Body.Close()
 		return fmt.Errorf("write signature: %w", err)
+	}
+	if info, err := sigFile.Stat(); err != nil {
+		_ = sigFile.Close()
+		_ = sigResp.Body.Close()
+		return fmt.Errorf("write signature: %w", err)
+	} else if info.Size() > maxSigBytes {
+		_ = sigFile.Close()
+		_ = sigResp.Body.Close()
+		return fmt.Errorf("plugin signature exceeds %d bytes", maxSigBytes)
 	}
 	_ = sigResp.Body.Close()
 	if err := sigFile.Close(); err != nil {

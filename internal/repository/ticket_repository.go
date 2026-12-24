@@ -133,8 +133,58 @@ func (r *TicketRepository) Create(ticket *models.Ticket) error {
 	}
 }
 
+// CreateTx is Create on a caller-owned transaction: it generates a ticket
+// number and inserts the ticket via tx, without committing.
+func (r *TicketRepository) CreateTx(ctx context.Context, tx *sql.Tx, ticket *models.Ticket) error {
+	if (r.generator == nil || r.store == nil) && (defaultTicketNumberGen != nil && defaultTicketNumberStore != nil) {
+		r.generator = defaultTicketNumberGen
+		r.store = defaultTicketNumberStore
+	}
+	if r.generator == nil || r.store == nil {
+		return fmt.Errorf("ticket number generator not initialized")
+	}
+	const randomRetries = 5
+	try := 0
+	for {
+		try++
+		genCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		n, err := r.generator.Next(genCtx, r.store)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("ticket number generation failed: %w", err)
+		}
+		ticket.TicketNumber = n
+		ticket.CreateTime = time.Now()
+		ticket.ChangeTime = time.Now()
+		if err := r.insertTicketTx(tx, ticket); err == nil {
+			return nil
+		} else if r.generator.Name() == "Random" && isUniqueTNError(err) && try < randomRetries {
+			log.Printf("⚠️  Random TN collision on %s (attempt %d) retrying", n, try)
+			continue
+		} else {
+			return err
+		}
+	}
+}
+
 // insertTicket performs the actual INSERT returning ticket id.
 func (r *TicketRepository) insertTicket(ticket *models.Ticket) error {
+	adapter := database.GetAdapter()
+	return r.insertTicketImpl(ticket, func(q string, args ...interface{}) (int64, error) {
+		return adapter.InsertWithReturning(r.db, q, args...)
+	})
+}
+
+// insertTicketTx is insertTicket on a caller-owned transaction.
+func (r *TicketRepository) insertTicketTx(tx *sql.Tx, ticket *models.Ticket) error {
+	adapter := database.GetAdapter()
+	return r.insertTicketImpl(ticket, func(q string, args ...interface{}) (int64, error) {
+		return adapter.InsertWithReturningTx(tx, q, args...)
+	})
+}
+
+func (r *TicketRepository) insertTicketImpl(ticket *models.Ticket, insert func(query string, args ...interface{}) (int64, error)) error {
+	// sql-converted: column name is the internal TicketTypeColumn identifier; ConvertPlaceholders runs below
 	query := fmt.Sprintf(`
 		INSERT INTO ticket (
 			tn, title, queue_id, ticket_lock_id, %s,
@@ -152,8 +202,6 @@ func (r *TicketRepository) insertTicket(ticket *models.Ticket) error {
 	// Convert placeholders for MySQL compatibility
 	query = database.ConvertPlaceholders(query)
 
-	// Use adapter for database-specific handling
-	adapter := database.GetAdapter()
 	args := []interface{}{
 		ticket.TicketNumber,
 		ticket.Title,
@@ -180,11 +228,7 @@ func (r *TicketRepository) insertTicket(ticket *models.Ticket) error {
 		ticket.ChangeTime,
 		ticket.ChangeBy,
 	}
-	ticketID, err := adapter.InsertWithReturning(
-		r.db,
-		query,
-		args...,
-	)
+	ticketID, err := insert(query, args...)
 	if err != nil {
 		return err
 	}
@@ -1309,6 +1353,9 @@ func (r *TicketRepository) ensureHistoryType(ctx context.Context, name string) (
 		return 0, err
 	}
 
+	// ticket_history_type is a cached lookup table: drop the cache so the
+	// new row is visible to the next resolution.
+	lookups.Invalidate(r.db)
 	return int(id64), nil
 }
 

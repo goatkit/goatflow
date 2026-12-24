@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,7 +16,55 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/audit"
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/sysconfig"
 )
+
+// checkCustomerPasswordPolicy enforces the customer password policy
+// (CustomerPreferencesGroups###Password) on an admin-set customer password.
+// It answers 400/500 and reports false when the password is rejected.
+func checkCustomerPasswordPolicy(c *gin.Context, db *sql.DB, password string) bool {
+	policy, err := sysconfig.LoadCustomerPasswordPolicy(db)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   "Failed to load password policy",
+		})
+		return false
+	}
+	if verr := policy.ValidatePassword(password); verr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   passwordPolicyMessage(c, verr.Code, policy),
+			"code":    verr.Code,
+		})
+		return false
+	}
+	return true
+}
+
+// checkCustomerCompanyExists answers 400 when customerID names no
+// customer_company row. Returns true when the company exists.
+func checkCustomerCompanyExists(c *gin.Context, db *sql.DB, customerID string) bool {
+	var exists bool
+	if err := db.QueryRow(database.ConvertPlaceholders(
+		"SELECT EXISTS(SELECT 1 FROM customer_company WHERE customer_id = ?)"), customerID).Scan(&exists); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   internalDBError(c, "check customer company", err),
+		})
+		return false
+	}
+	if !exists {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "Customer company not found",
+		})
+		return false
+	}
+	return true
+}
+
+func validCustomerID(v int) bool { return v == 1 || v == 2 || v == 3 }
 
 // HandleAdminCustomerUsersList handles GET /admin/customer-users.
 func HandleAdminCustomerUsersList(c *gin.Context) {
@@ -110,7 +159,7 @@ func HandleAdminCustomerUsersList(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"error":   "Failed to fetch customer users: " + err.Error(),
+			"error":   internalDBError(c, "list customer users", err),
 		})
 		return
 	}
@@ -361,7 +410,7 @@ func HandleAdminCustomerUsersCreate(c *gin.Context) {
 	if err := c.ShouldBind(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   err.Error(),
+			"error":   "Invalid request data",
 		})
 		return
 	}
@@ -383,6 +432,16 @@ func HandleAdminCustomerUsersCreate(c *gin.Context) {
 	if req.ValidID == 0 {
 		req.ValidID = 1
 	}
+	if !validCustomerID(req.ValidID) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "valid_id must be 1, 2 or 3",
+		})
+		return
+	}
+	if !checkCustomerCompanyExists(c, db, req.CustomerID) {
+		return
+	}
 
 	// Check if login already exists
 	var existingID int
@@ -399,9 +458,12 @@ func HandleAdminCustomerUsersCreate(c *gin.Context) {
 	// Hash password if provided
 	hashedPassword := ""
 	if req.Password != "" {
+		if !checkCustomerPasswordPolicy(c, db, req.Password) {
+			return
+		}
 		hashedPassword, err = auth.NewPasswordHasher().HashPassword(req.Password)
 		if err != nil {
-			c.JSON(passwordHashErrorStatus(err), gin.H{"success": false, "error": "Failed to hash password: " + err.Error()})
+			c.JSON(passwordHashErrorStatus(err), gin.H{"success": false, "error": "Failed to hash password"})
 			return
 		}
 	}
@@ -424,7 +486,7 @@ func HandleAdminCustomerUsersCreate(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"error":   "Failed to create customer user: " + err.Error(),
+			"error":   internalDBError(c, "create customer user", err),
 		})
 		return
 	}
@@ -488,7 +550,7 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 	if err := c.ShouldBind(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   err.Error(),
+			"error":   "Invalid request data",
 		})
 		return
 	}
@@ -503,6 +565,24 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 			"success": false,
 			"error":   "Database connection failed",
 		})
+		return
+	}
+
+	// Set default valid_id if not provided (like create), then whitelist it.
+	if req.ValidID == 0 {
+		req.ValidID = 1
+	}
+	if !validCustomerID(req.ValidID) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "valid_id must be 1, 2 or 3",
+		})
+		return
+	}
+	if !checkCustomerCompanyExists(c, db, req.CustomerID) {
+		return
+	}
+	if req.Password != "" && !checkCustomerPasswordPolicy(c, db, req.Password) {
 		return
 	}
 
@@ -540,7 +620,7 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 	if req.Password != "" {
 		hashedPassword, err := auth.NewPasswordHasher().HashPassword(req.Password)
 		if err != nil {
-			c.JSON(passwordHashErrorStatus(err), gin.H{"success": false, "error": "Failed to hash password: " + err.Error()})
+			c.JSON(passwordHashErrorStatus(err), gin.H{"success": false, "error": "Failed to hash password"})
 			return
 		}
 		updateQuery += ", pw = ? WHERE id = ?"
@@ -550,7 +630,17 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 		args = append(args, id)
 	}
 
-	result, err := db.Exec(database.ConvertPlaceholders(updateQuery), args...)
+	tx, err := db.BeginTx(c.Request.Context(), nil)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   internalDBError(c, "begin customer user update", err),
+		})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.Exec(database.ConvertPlaceholders(updateQuery), args...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
@@ -567,6 +657,28 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{
 			"success": false,
 			"error":   "Customer user not found",
+		})
+		return
+	}
+	if req.Password != "" {
+		// A password change must invalidate the customer's live sessions,
+		// which are keyed by the login they were created with.
+		oldLogin, _ := before["login"].(string)
+		if oldLogin == "" {
+			oldLogin = req.Login
+		}
+		if err := killCustomerSessions(tx, oldLogin); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"success": false,
+				"error":   internalDBError(c, "invalidate customer sessions", err),
+			})
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"success": false,
+			"error":   internalDBError(c, "commit customer user update", err),
 		})
 		return
 	}
@@ -771,8 +883,14 @@ func HandleAdminCustomerUsersImportForm(c *gin.Context) {
 }
 
 // HandleAdminCustomerUsersImport handles POST /admin/customer-users/import.
+// maxCustomerUserImportBytes bounds the CSV import upload.
+const maxCustomerUserImportBytes = 5 << 20
+
+// maxCustomerUserImportRows bounds the number of data rows an import accepts.
+const maxCustomerUserImportRows = 10000
+
 func HandleAdminCustomerUsersImport(c *gin.Context) {
-	file, _, err := c.Request.FormFile("csv_file")
+	file, header, err := c.Request.FormFile("csv_file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
@@ -782,12 +900,20 @@ func HandleAdminCustomerUsersImport(c *gin.Context) {
 	}
 	defer file.Close()
 
+	if header.Size > maxCustomerUserImportBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{
+			"success": false,
+			"error":   "CSV file is too large",
+		})
+		return
+	}
+
 	reader := csv.NewReader(file)
 	records, err := reader.ReadAll()
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   "Failed to parse CSV: " + err.Error(),
+			"error":   "Failed to parse CSV",
 		})
 		return
 	}
@@ -799,7 +925,18 @@ func HandleAdminCustomerUsersImport(c *gin.Context) {
 		})
 		return
 	}
+	if len(records)-1 > maxCustomerUserImportRows {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "CSV has too many rows",
+		})
+		return
+	}
 
+	actorID, ok := auditUserID(c)
+	if !ok {
+		return
+	}
 	db, err := database.GetDB()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -852,14 +989,14 @@ func HandleAdminCustomerUsersImport(c *gin.Context) {
 			continue
 		}
 
-		// Insert customer user
+		// Insert customer user, attributed to the acting admin.
 		insertQuery := database.ConvertPlaceholders(`
 			INSERT INTO customer_user (
 				login, email, customer_id, title, first_name, last_name,
 				phone, fax, mobile, street, zip, city, country, comments,
 				valid_id, create_by, change_by
 			) VALUES (
-				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1
+				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?
 			)`)
 
 		_, err = db.Exec(insertQuery,
@@ -877,10 +1014,12 @@ func HandleAdminCustomerUsersImport(c *gin.Context) {
 			getColumn("city"),
 			getColumn("country"),
 			getColumn("comments"),
+			actorID, actorID,
 		)
 
 		if err != nil {
-			errors = append(errors, fmt.Sprintf("Row %d: Database error: %s", i+1, err.Error()))
+			log.Printf("customer user import row %d: %v", i+1, err)
+			errors = append(errors, fmt.Sprintf("Row %d: database error", i+1))
 			failed++
 		} else {
 			imported++
@@ -1016,7 +1155,7 @@ func HandleAdminCustomerUsersBulkAction(c *gin.Context) {
 	if err := c.ShouldBind(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"error":   err.Error(),
+			"error":   "Invalid request data",
 		})
 		return
 	}
@@ -1091,7 +1230,7 @@ func HandleAdminCustomerUsersBulkAction(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"error":   "Failed to perform bulk action: " + err.Error(),
+			"error":   internalDBError(c, "customer user bulk action", err),
 		})
 		return
 	}
