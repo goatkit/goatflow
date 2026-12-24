@@ -10,7 +10,7 @@ x-email-env: &email-env
   GOATFLOW_EMAIL_SMTP_USER: ${SMTP_USER:-}
   GOATFLOW_EMAIL_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   GOATFLOW_EMAIL_SMTP_TLS: ${SMTP_TLS:-false}
-  GOATFLOW_EMAIL_SMTP_SKIP_VERIFY: ${SMTP_SKIP_VERIFY:-true}
+  GOATFLOW_EMAIL_SMTP_SKIP_VERIFY: ${SMTP_SKIP_VERIFY:-false}
   GOATFLOW_EMAIL_FROM: ${EMAIL_FROM:-noreply@goatflow.local}
   GOATFLOW_EMAIL_ENABLED: ${EMAIL_ENABLED:-true}
 
@@ -151,6 +151,8 @@ services:
       STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_REQUESTS_PER_MINUTE: ${RATE_LIMIT_REQUESTS_PER_MINUTE:-300}
+      # Reverse-proxy IPs/CIDRs trusted for X-Forwarded-For (ClientIP); unset = ignore forwarded headers
+      GOATFLOW_TRUSTED_PROXIES: ${GOATFLOW_TRUSTED_PROXIES:-}
       # Outgoing email (TOTP / plugin mail is sent directly by the backend)
       <<: [*email-env, *plugin-signing-env]
       # Plugin system (defaults set in Dockerfile, override here if needed)
@@ -212,6 +214,8 @@ services:
       STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_REQUESTS_PER_MINUTE: ${RATE_LIMIT_REQUESTS_PER_MINUTE:-300}
+      # Reverse-proxy IPs/CIDRs trusted for X-Forwarded-For (ClientIP); unset = ignore forwarded headers
+      GOATFLOW_TRUSTED_PROXIES: ${GOATFLOW_TRUSTED_PROXIES:-}
       # Outgoing email (customer-side direct sends)
       <<: [*email-env, *plugin-signing-env]
     stop_grace_period: 45s

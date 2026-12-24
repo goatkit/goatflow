@@ -17,23 +17,28 @@ on:
     # Weekly Monday 03:00 UTC baseline check
     - cron: '0 3 * * 1'
   workflow_dispatch:
+    # Defaults match the checked-in baseline (docs/performance/baseline-1000vu.json,
+    # 1000 VUs) and the Makefile defaults (LOAD_BASELINE_VUS=1000,
+    # PERF_MAX_P95_RATIO=1.5, PERF_MIN_P95_DELTA_MS=5.0). A smaller, looser
+    # candidate (e.g. 200 VUs, ratio 3.0) cannot regress against a 1000-VU
+    # baseline, so the gate would pass almost any slowdown.
     inputs:
       vus:
-        description: 'Peak k6 virtual users'
+        description: 'Peak k6 virtual users (must match the 1000-VU baseline)'
         required: false
-        default: '200'
+        default: '1000'
       hold:
         description: 'k6 hold duration'
         required: false
-        default: '20s'
+        default: '40s'
       max_p95_ratio:
         description: 'Allowed candidate/baseline p95 ratio'
         required: false
-        default: '3.0'
+        default: '1.5'
       min_p95_delta_ms:
         description: 'Minimum absolute p95 headroom in ms'
         required: false
-        default: '25.0'
+        default: '5.0'
 
 permissions:
   contents: read
@@ -85,8 +90,8 @@ jobs:
 
       - name: Run k6 workload
         env:
-          CI_PERF_VUS: ${{ github.event.inputs.vus || '200' }}
-          CI_PERF_HOLD: ${{ github.event.inputs.hold || '20s' }}
+          CI_PERF_VUS: ${{ github.event.inputs.vus || '1000' }}
+          CI_PERF_HOLD: ${{ github.event.inputs.hold || '40s' }}
         run: |
           LOAD_TEST_PREPARE_STACK=0 \
           LOAD_BASELINE_VUS="$CI_PERF_VUS" \
@@ -100,8 +105,8 @@ jobs:
 
       - name: Compare against checked-in baseline
         env:
-          CI_MAX_P95_RATIO: ${{ github.event.inputs.max_p95_ratio || '3.0' }}
-          CI_MIN_P95_DELTA_MS: ${{ github.event.inputs.min_p95_delta_ms || '25.0' }}
+          CI_MAX_P95_RATIO: ${{ github.event.inputs.max_p95_ratio || '1.5' }}
+          CI_MIN_P95_DELTA_MS: ${{ github.event.inputs.min_p95_delta_ms || '5.0' }}
         run: |
           python3 scripts/perf/check_perf_regression.py \
             --baseline docs/performance/baseline-1000vu.json \

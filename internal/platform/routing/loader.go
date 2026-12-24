@@ -557,7 +557,9 @@ func (l *RouteLoader) GetLoadedRoutes() map[string]*RouteConfig {
 
 // LoadYAMLRoutes is a package-level function that creates a RouteLoader and loads all routes.
 func LoadYAMLRoutes(router *gin.Engine, routesPath string, registry HandlerResolver) error {
-	loader, err := NewRouteLoader(routesPath, registry, router, WithHotReload(false))
+	// Strict: an unknown middleware or missing handler must fail the load
+	// instead of registering the route unguarded or silently dropping it.
+	loader, err := NewRouteLoader(routesPath, registry, router, WithHotReload(false), WithStrictMode(true))
 	if err != nil {
 		return fmt.Errorf("failed to create route loader: %w", err)
 	}
@@ -581,7 +583,9 @@ func LoadYAMLRoutesFromGlobalMap(router *gin.Engine, routesPath string) error {
 	// Store globally so subsystems (e.g. MCP bridge) can look up handlers and middleware
 	globalRegistry = registry
 
-	loader, err := NewRouteLoader(routesPath, registry, router, WithHotReload(false))
+	// Strict: an unknown middleware or missing handler must fail the load
+	// instead of registering the route unguarded or silently dropping it.
+	loader, err := NewRouteLoader(routesPath, registry, router, WithHotReload(false), WithStrictMode(true))
 	if err != nil {
 		return fmt.Errorf("failed to create route loader: %w", err)
 	}

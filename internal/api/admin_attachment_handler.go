@@ -388,9 +388,12 @@ func handleAdminAttachmentDownload(c *gin.Context) {
 		return
 	}
 
-	// Set headers for file download
+	// Set headers for file download: sanitised disposition (a filename
+	// containing a quote must not break out of the header value) and
+	// nosniff, like the preview handler.
 	c.Header("Content-Type", contentType)
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
+	c.Header("Content-Disposition", contentDisposition("attachment", filename))
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Length", strconv.Itoa(len(content)))
 
 	// Send the file content

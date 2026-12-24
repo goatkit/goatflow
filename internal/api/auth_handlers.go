@@ -19,6 +19,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/httpcookie"
 	"github.com/goatkit/goatflow/internal/platform/service"
 	"github.com/goatkit/goatflow/internal/platform/shared"
+	custservice "github.com/goatkit/goatflow/internal/service"
 )
 
 // HandleAuthLogin handles the login form submission.
@@ -171,7 +172,11 @@ var HandleAuthLogin = func(c *gin.Context) {
 			}
 			token, err = sessionMgr.CreateCustomerSession(custLogin, c.ClientIP(), c.Request.UserAgent())
 		} else {
-			token, err = sessionMgr.CreateAgentSession(int(user.ID), username, c.ClientIP(), c.Request.UserAgent())
+			// Store the canonical login, not the typed identifier: a
+			// login typed as the account's email must still be matched
+			// by password-reset session killing (killSessions matches
+			// the sessions' UserLogin against the account's login).
+			token, err = sessionMgr.CreateAgentSession(int(user.ID), user.Login, c.ClientIP(), c.Request.UserAgent())
 		}
 		if err != nil {
 			if strings.Contains(contentType, "application/json") {
@@ -206,17 +211,31 @@ var HandleAuthLogin = func(c *gin.Context) {
 	}
 
 	// Get user's preferred session timeout and regenerate JWT with that duration.
+	// Customers' ids overlap agents' ids, so customers must use the
+	// login-keyed CustomerPreferencesService, never the id-keyed agent one.
 	sessionTimeout := shared.GetSystemSessionMaxTime()
 	if db, err := database.GetDB(); err == nil && db != nil {
-		prefService := service.NewUserPreferencesService(db)
-		if userTimeout := prefService.GetSessionTimeout(int(user.ID)); userTimeout > 0 {
-			sessionTimeout = shared.ResolveSessionTimeout(userTimeout)
-		}
+		if isCustomer {
+			cprefService := custservice.NewCustomerPreferencesService(db)
+			if userTimeout := cprefService.GetSessionTimeout(user.Login); userTimeout > 0 {
+				sessionTimeout = shared.ResolveSessionTimeout(userTimeout)
+			}
+			if preLoginLang, err := c.Cookie("goatflow_lang"); err == nil && preLoginLang != "" {
+				if setErr := cprefService.SetLanguage(user.Login, preLoginLang); setErr != nil {
+					log.Printf("Failed to save customer language preference: %v", setErr)
+				}
+			}
+		} else {
+			prefService := service.NewUserPreferencesService(db)
+			if userTimeout := prefService.GetSessionTimeout(int(user.ID)); userTimeout > 0 {
+				sessionTimeout = shared.ResolveSessionTimeout(userTimeout)
+			}
 
-		// Persist pre-login language selection to user preferences
-		if preLoginLang, err := c.Cookie("goatflow_lang"); err == nil && preLoginLang != "" {
-			if setErr := prefService.SetLanguage(int(user.ID), preLoginLang); setErr != nil {
-				log.Printf("Failed to save language preference: %v", setErr)
+			// Persist pre-login language selection to user preferences
+			if preLoginLang, err := c.Cookie("goatflow_lang"); err == nil && preLoginLang != "" {
+				if setErr := prefService.SetLanguage(int(user.ID), preLoginLang); setErr != nil {
+					log.Printf("Failed to save language preference: %v", setErr)
+				}
 			}
 		}
 	}

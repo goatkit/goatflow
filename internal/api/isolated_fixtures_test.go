@@ -43,6 +43,52 @@ var (
 	}
 )
 
+// grantAdminGroupMembership adds userID to the 'admin' group (creating the
+// group if the test DB has none) and removes the membership again at test
+// end. Admin access is derived from group membership, not the JWT claim, so
+// fixtures minting admin tokens must grant membership first.
+func grantAdminGroupMembership(t *testing.T, userID int) {
+	t.Helper()
+	db := isolatedDB(t)
+	var groupID int
+	err := db.QueryRow(database.ConvertPlaceholders(
+		`SELECT id FROM ` + "`groups`" + ` WHERE LOWER(name) = 'admin' ORDER BY id LIMIT 1`)).Scan(&groupID)
+	created := false
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			require.NoError(t, err)
+		}
+		var createdGroupID int64
+		createdGroupID, err = database.GetAdapter().InsertWithReturning(db, database.ConvertPlaceholders(`
+			INSERT INTO `+"`groups`"+` (name, comments, valid_id, create_time, create_by, change_time, change_by)
+			VALUES ('admin', 'isolated test admin group', 1, CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP, 1)
+			RETURNING id`))
+		require.NoError(t, err)
+		groupID = int(createdGroupID)
+		created = true
+	}
+	var existing int
+	_ = db.QueryRow(database.ConvertPlaceholders(
+		`SELECT COUNT(*) FROM group_user WHERE user_id = ? AND group_id = ?`), userID, groupID).Scan(&existing)
+	_, err = db.Exec(database.ConvertPlaceholders(`
+		INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
+		SELECT ?, g.id, 'rw', CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP, 1
+		FROM `+"`groups`"+` g WHERE g.id = ? AND NOT EXISTS (
+			SELECT 1 FROM group_user gu WHERE gu.user_id = ? AND gu.group_id = g.id)`), userID, groupID, userID)
+	require.NoError(t, err)
+	// Only remove the membership if this call created it — deleting a
+	// pre-existing (seeded) row would strip later tests' admin access.
+	inserted := existing == 0
+	t.Cleanup(func() {
+		if inserted {
+			_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM group_user WHERE user_id = ? AND group_id = ?`), userID, groupID)
+		}
+		if created {
+			_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM `groups` WHERE id = ?"), groupID)
+		}
+	})
+}
+
 // createIsolatedAgent inserts an agent owned by the calling test.
 func createIsolatedAgent(t *testing.T, prefix string) (int, string) {
 	t.Helper()

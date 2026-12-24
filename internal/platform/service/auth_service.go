@@ -220,7 +220,7 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*platfo
 // group_user.
 func (s *AuthService) issueTokens(user *platformmodels.User, sessionID string, accessDuration time.Duration) (string, string, error) {
 	kind, isAdmin := auth.AccountKindAgent, false
-	if user.Role == "Customer" {
+	if strings.EqualFold(user.Role, "Customer") {
 		kind = auth.AccountKindCustomer
 	} else if user.ID != 0 {
 		// ID 0 is not a users row (e.g. static provider accounts), so it can

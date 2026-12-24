@@ -1187,14 +1187,25 @@ func (h *DynamicModuleHandler) handleUpdate(c *gin.Context, config *ModuleConfig
 		}
 	}
 
+	if len(sets) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no updatable fields provided"})
+		return
+	}
+	// Existence check, not RowsAffected: MySQL counts only rows whose
+	// values actually changed, so a no-op update of a real record can
+	// legitimately report 0 affected.
+	if !h.recordExists(config, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "record not found"})
+		return
+	}
+
 	values = append(values, id)
 
 	query := fmt.Sprintf("UPDATE %s SET %s WHERE id = ?",
 		config.Module.Table,
 		strings.Join(sets, ", ")) //nolint:gk-sql-sprintf // trusted schema identifier from validated field config; values bound via ?
 
-	_, err = h.exec(query, values...)
-	if err != nil {
+	if _, err := h.exec(query, values...); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -1249,8 +1260,11 @@ func (h *DynamicModuleHandler) handleDelete(c *gin.Context, config *ModuleConfig
 		query = fmt.Sprintf("DELETE FROM %s WHERE id = ?", config.Module.Table) //nolint:gk-sql-sprintf // trusted schema identifier from validated field config; values bound via ?
 	}
 
-	_, err := h.exec(query, id)
-	if err != nil {
+	if !h.recordExists(config, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "record not found"})
+		return
+	}
+	if _, err := h.exec(query, id); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -1265,6 +1279,14 @@ func (h *DynamicModuleHandler) handleDelete(c *gin.Context, config *ModuleConfig
 		"success": true,
 		"message": fmt.Sprintf("%s %s successfully", config.Module.Singular, action),
 	})
+}
+
+// recordExists reports whether a row with the given id exists in the
+// module's table.
+func (h *DynamicModuleHandler) recordExists(config *ModuleConfig, id string) bool {
+	var one int
+	query := fmt.Sprintf("SELECT 1 FROM %s WHERE id = ?", config.Module.Table) //nolint:gk-sql-sprintf // trusted schema identifier from validated field config; values bound via ?
+	return h.queryRow(query, id).Scan(&one) == nil
 }
 
 // Helper methods
@@ -1928,18 +1950,18 @@ type simpleDatabaseWrapper struct {
 var validSchemaTableNameRe = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
 
 var blockedSchemaTables = map[string]bool{
-	"users":                    true,
-	"customer_user":            true,
-	"sessions":                 true,
-	"user_api_tokens":          true,
-	"group_user":               true,
-	"role_user":                true,
-	"group_role":               true,
-	"gk_secure_config":         true,
-	"gk_identity_provider":     true,
-	"gk_audit_event":           true,
-	"gk_totp_pending":          true,
-	"gk_webauthn_credential":   true,
+	"users":                  true,
+	"customer_user":          true,
+	"sessions":               true,
+	"user_api_tokens":        true,
+	"group_user":             true,
+	"role_user":              true,
+	"group_role":             true,
+	"gk_secure_config":       true,
+	"gk_identity_provider":   true,
+	"gk_audit_event":         true,
+	"gk_totp_pending":        true,
+	"gk_webauthn_credential": true,
 }
 
 type simpleTxWrapper struct {

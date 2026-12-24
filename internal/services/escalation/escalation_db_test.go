@@ -209,6 +209,28 @@ func otherAgent(t *testing.T, db *sql.DB) int {
 
 func clockAt(at *time.Time) Option { return WithClock(func() time.Time { return *at }) }
 
+// setStepDeadline sets (deadline > 0) or clears (deadline <= 0) the
+// ProcessManagementStepDeadline dynamic field of a ticket.
+func setStepDeadline(t *testing.T, db *sql.DB, ticketID int, deadline int64) {
+	t.Helper()
+	var fieldID int
+	err := db.QueryRow(database.ConvertPlaceholders(
+		`SELECT id FROM dynamic_field WHERE name = 'ProcessManagementStepDeadline'`)).Scan(&fieldID)
+	if err != nil {
+		now := time.Now().UTC()
+		fieldID = insertID(t, db, `
+			INSERT INTO dynamic_field (internal_field, name, label, field_order, field_type, object_type,
+				config, valid_id, create_time, create_by, change_time, change_by)
+			VALUES (0, 'ProcessManagementStepDeadline', 'ProcessManagementStepDeadline', 1, 'Text', 'Ticket',
+				'', 1, ?, 1, ?, 1)`, now, now)
+	}
+	exec(t, db, `DELETE FROM dynamic_field_value WHERE field_id = ? AND object_id = ?`, fieldID, ticketID)
+	if deadline > 0 {
+		insertID(t, db, `INSERT INTO dynamic_field_value (field_id, object_id, value_text)
+			VALUES (?, ?, ?)`, fieldID, ticketID, fmt.Sprintf("%d", deadline))
+	}
+}
+
 func unix(y int, m time.Month, d, h, min int) int64 { return utc(y, m, d, h, min).Unix() }
 
 func TestIndexBuild_QueueSettingsAndWorkingHours(t *testing.T) {
@@ -432,4 +454,39 @@ func TestIndexer_RebuildsChangedTicketsAndFollowsSettings(t *testing.T) {
 	_, err = ix.RunOnce(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, unix(2026, 1, 19, 9, 0), indexOf(t, db, before).Update, "Mon 09:00 + 1h: next Monday 08:00-09:00")
+}
+
+// Regression: a started process-step escalation must emit
+// EscalationStepTimeStop when the step deadline is cleared or superseded
+// after it passed (it previously never fired: the stop loop skipped
+// ProcessStep and Index had no step field).
+func TestIndexBuild_ProcessStepStopWhenDeadlinePasses(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	f := newFixture(t, db, 0, 0, 0, 0)
+	now := utc(2026, 1, 12, 8, 0)
+	svc := NewService(db, clockAt(&now))
+	id := f.ticket(t, utc(2026, 1, 12, 8, 0), nil)
+	agent := otherAgent(t, db)
+
+	setStepDeadline(t, db, id, unix(2026, 1, 12, 9, 0))
+	require.NoError(t, svc.TicketEscalationIndexBuild(ctx, id, 1))
+	assert.Equal(t, unix(2026, 1, 12, 9, 0), indexOf(t, db, id).Escalation)
+
+	// Moving the deadline while it is still future stops nothing.
+	setStepDeadline(t, db, id, unix(2026, 1, 12, 11, 0))
+	now = utc(2026, 1, 12, 8, 30)
+	require.NoError(t, svc.TicketEscalationIndexBuild(ctx, id, 1))
+	assert.Empty(t, events(t, db, id))
+
+	// After the deadline has passed, clearing the step stops it.
+	setStepDeadline(t, db, id, 0)
+	now = utc(2026, 1, 12, 12, 0)
+	require.NoError(t, svc.TicketEscalationIndexBuild(ctx, id, agent))
+	assert.Zero(t, indexOf(t, db, id).Escalation)
+	assert.Equal(t, []string{fmt.Sprintf("EscalationStepTimeStop by %d", agent)}, events(t, db, id))
+
+	// Rebuilding again raises nothing more.
+	require.NoError(t, svc.TicketEscalationIndexBuild(ctx, id, agent))
+	assert.Equal(t, []string{fmt.Sprintf("EscalationStepTimeStop by %d", agent)}, events(t, db, id))
 }

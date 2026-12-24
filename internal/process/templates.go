@@ -396,7 +396,7 @@ func (s *Service) InstantiateTemplate(
 			if valErr != nil {
 				return nil, valErr
 			}
-			if err := s.writeOTRSDynamicFieldValue(ctx, ticket.ID, prep); err != nil {
+			if err := s.writeOTRSDynamicFieldValue(ctx, s.repo.db, ticket.ID, prep); err != nil {
 				return nil, err
 			}
 			if prep.RawText != prep.OldText {
@@ -498,7 +498,9 @@ func (s *Service) rollbackInstantiatedTicket(ctx context.Context, ticketID int) 
 		`DELETE FROM article_data_mime WHERE article_id IN (SELECT id FROM article WHERE ticket_id = ?)`,
 		`DELETE FROM article WHERE ticket_id = ?`,
 		`DELETE FROM ticket_history WHERE ticket_id = ?`,
-		`DELETE FROM dynamic_field_value WHERE object_id = ?`,
+		// object_id is a shared namespace across object types: restrict to
+		// Ticket fields so a User (or other) value with the same id survives.
+		`DELETE FROM dynamic_field_value WHERE object_id = ? AND field_id IN (SELECT id FROM dynamic_field WHERE LOWER(object_type) = 'ticket')`,
 		`DELETE FROM ticket WHERE id = ?`,
 	}
 	for _, q := range stmts {
@@ -507,7 +509,7 @@ func (s *Service) rollbackInstantiatedTicket(ctx context.Context, ticketID int) 
 		}
 	}
 	// Custom-field values are optional storage; ignore a missing table.
-	_, _ = tx.ExecContext(ctx, database.ConvertPlaceholders(`DELETE FROM gk_custom_field_value WHERE object_id = ?`), ticketID)
+	_, _ = tx.ExecContext(ctx, database.ConvertPlaceholders(`DELETE FROM gk_custom_field_value WHERE object_id = ? AND field_id IN (SELECT id FROM gk_custom_field_def WHERE LOWER(entity_type) = 'ticket')`), ticketID)
 	return tx.Commit()
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -21,10 +22,16 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/shared"
 )
 
+// errUserNotActive reports a 2FA completion for an account that is missing
+// or no longer valid (valid_id != 1). Callers refuse with 401 rather than
+// issuing a token.
+var errUserNotActive = errors.New("user account is not active")
+
 // resolveUserRole determines the role and admin status for a user by checking
 // their admin group membership. Used by all login paths (direct, 2FA)
 // to ensure consistent JWT claims. A failed lookup is an error: a guessed
-// role would silently demote administrators for the token's lifetime.
+// role would silently demote administrators for the token's lifetime. An
+// account disabled after the first factor is refused here, at completion.
 func resolveUserRole(userID uint) (role string, isAdmin bool, err error) {
 	db, err := database.GetDB()
 	if err == nil && db == nil {
@@ -32,6 +39,17 @@ func resolveUserRole(userID uint) (role string, isAdmin bool, err error) {
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("resolve role for user %d: %w", userID, err)
+	}
+	var validID int
+	if err := db.QueryRow(database.ConvertPlaceholders(
+		`SELECT valid_id FROM users WHERE id = ?`), userID).Scan(&validID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, errUserNotActive
+		}
+		return "", false, fmt.Errorf("resolve role for user %d: %w", userID, err)
+	}
+	if validID != 1 {
+		return "", false, errUserNotActive
 	}
 	var cnt int
 	if err := db.QueryRow(database.ConvertPlaceholders(
@@ -189,11 +207,21 @@ func handleLogout(c *gin.Context) {
 func handleCustomerLogout(c *gin.Context) {
 	claims := requestClaims(c)
 	if sessionSvc := shared.GetSessionService(); sessionSvc != nil {
-		// The customer session cookie, and the legacy session_id cookie.
+		// Kill every session this logout names: the session cookies and
+		// the session bound to the presented token (claims.SessionID),
+		// mirroring handleLogout. Killing only the cookie sessions left
+		// a token bound to a different session id usable after logout.
+		sessionIDs := map[string]bool{}
 		for _, name := range []string{"customer_session_id", "session_id"} {
 			if sessionID, err := c.Cookie(name); err == nil && sessionID != "" {
-				_ = sessionSvc.KillSession(sessionID) // Best effort, don't fail logout
+				sessionIDs[sessionID] = true
 			}
+		}
+		if claims != nil && claims.SessionID != "" {
+			sessionIDs[claims.SessionID] = true
+		}
+		for sessionID := range sessionIDs {
+			_ = sessionSvc.KillSession(sessionID) // Best effort, don't fail logout
 		}
 	}
 	recordLogout(c, claims)
@@ -409,6 +437,12 @@ func handle2FAVerify(jwtManager *auth.JWTManager) gin.HandlerFunc {
 			return
 		}
 		role, isAdmin, err := resolveUserRole(uint(userID))
+		if errors.Is(err, errUserNotActive) {
+			sessionMgr.InvalidateSession(pendingToken)
+			httpcookie.SetAuth(c, "2fa_pending", "", -1)
+			c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "Invalid or expired session - please login again"})
+			return
+		}
 		if err != nil {
 			log.Printf("2FA login: %v", err)
 			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to generate token"})

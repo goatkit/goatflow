@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/goatkit/goatflow/internal/platform/config"
-	"github.com/goatkit/goatflow/internal/platform/constants"
 	"github.com/goatkit/goatflow/internal/platform/runner"
+	"github.com/goatkit/goatflow/internal/platform/shared"
 	"github.com/goatkit/goatflow/internal/repository"
 	"github.com/goatkit/goatflow/internal/service"
 )
@@ -77,8 +77,9 @@ func (t *SessionCleanupTask) Timeout() time.Duration {
 func (t *SessionCleanupTask) Run(ctx context.Context) error {
 	t.logger.Println("Starting session cleanup...")
 
-	// Clean up sessions that exceed max age (absolute lifetime)
-	maxAge := time.Duration(constants.MaxSessionTimeout) * time.Second
+	// Clean up sessions that exceed max age (absolute lifetime), using the
+	// configured limit rather than a hardcoded constant.
+	maxAge := time.Duration(shared.GetSystemSessionMaxTime()) * time.Second
 	maxAgeCount, err := t.sessionSvc.CleanupByMaxAge(maxAge)
 	if err != nil {
 		t.logger.Printf("Error cleaning up sessions by max age: %v", err)
@@ -86,13 +87,19 @@ func (t *SessionCleanupTask) Run(ctx context.Context) error {
 		t.logger.Printf("Cleaned up %d sessions exceeding max age (%v)", maxAgeCount, maxAge)
 	}
 
-	// Clean up sessions that have been idle too long
-	idleTimeout := time.Duration(constants.DefaultSessionIdleTimeout) * time.Second
-	idleCount, err := t.sessionSvc.CleanupExpired(idleTimeout)
-	if err != nil {
-		t.logger.Printf("Error cleaning up idle sessions: %v", err)
-	} else if idleCount > 0 {
-		t.logger.Printf("Cleaned up %d idle sessions (idle > %v)", idleCount, idleTimeout)
+	// Clean up sessions that have been idle too long, using the configured
+	// idle limit. A configured idle of 0 disables idle cleanup (a zero
+	// duration would otherwise delete every session).
+	idleCount := 0
+	if idleSeconds := shared.GetSystemSessionIdleTime(); idleSeconds > 0 {
+		idleTimeout := time.Duration(idleSeconds) * time.Second
+		var err error
+		idleCount, err = t.sessionSvc.CleanupExpired(idleTimeout)
+		if err != nil {
+			t.logger.Printf("Error cleaning up idle sessions: %v", err)
+		} else if idleCount > 0 {
+			t.logger.Printf("Cleaned up %d idle sessions (idle > %v)", idleCount, idleTimeout)
+		}
 	}
 
 	totalCleaned := maxAgeCount + idleCount

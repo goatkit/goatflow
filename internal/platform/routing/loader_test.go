@@ -70,6 +70,70 @@ spec:
 	})
 }
 
+// Unknown middleware or a missing handler must fail the load rather than
+// registering the route unguarded or silently dropping it.
+func TestLoadYAMLRoutesRejectsUnknownMiddlewareAndMissingHandler(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	load := func(t *testing.T, yaml string) error {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte(yaml), 0o644); err != nil {
+			t.Fatalf("write yaml: %v", err)
+		}
+		registry := NewHandlerRegistry()
+		if err := registry.RegisterMiddleware("auth", func(c *gin.Context) { c.Next() }); err != nil {
+			t.Fatalf("register middleware: %v", err)
+		}
+		if err := registry.Register("handleOK", func(c *gin.Context) { c.Status(http.StatusNoContent) }); err != nil {
+			t.Fatalf("register handler: %v", err)
+		}
+		return LoadYAMLRoutes(gin.New(), dir, registry)
+	}
+	const head = `apiVersion: v1
+kind: RouteGroup
+metadata:
+  name: bad
+  enabled: true
+spec:
+  prefix: /api
+`
+	t.Run("unknown group middleware", func(t *testing.T) {
+		err := load(t, head+`  middleware:
+    - no-such-middleware
+  routes:
+    - path: /ok
+      method: GET
+      handler: handleOK
+`)
+		if err == nil {
+			t.Fatal("expected load error for unknown group middleware, got nil")
+		}
+	})
+	t.Run("unknown route middleware", func(t *testing.T) {
+		err := load(t, head+`  routes:
+    - path: /ok
+      method: GET
+      handler: handleOK
+      middleware:
+        - no-such-middleware
+`)
+		if err == nil {
+			t.Fatal("expected load error for unknown route middleware, got nil")
+		}
+	})
+	t.Run("missing handler", func(t *testing.T) {
+		err := load(t, head+`  routes:
+    - path: /ok
+      method: GET
+      handler: handleMissing
+`)
+		if err == nil {
+			t.Fatal("expected load error for missing handler, got nil")
+		}
+	})
+}
+
 func TestLoadYAMLRoutesFromGlobalMap_SetsGlobalRegistry(t *testing.T) {
 	t.Parallel()
 	gin.SetMode(gin.TestMode)

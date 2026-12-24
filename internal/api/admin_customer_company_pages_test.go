@@ -237,20 +237,30 @@ func TestAdminCustomerCompanyTicketsPage(t *testing.T) {
 		assert.Contains(t, body, `id="company-ticket-total" style="color: var(--gk-text-primary);">2<`)
 	})
 
-	t.Run("admin outside the admin group sees only readable queues", func(t *testing.T) {
+	t.Run("admin claim without group membership is rejected", func(t *testing.T) {
 		agentID, login := createIsolatedAgent(t, "ccp_admin")
 		_, err := f.db.Exec(database.ConvertPlaceholders(`
 			INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
 			VALUES (?, ?, 'ro', CURRENT_TIMESTAMP, 1, CURRENT_TIMESTAMP, 1)`), agentID, f.visibleGroup)
 		require.NoError(t, err)
 		// An admin-scoped credential for an agent who is not in the admin group.
+		// Admin access is derived from group membership, so this is demoted.
+		token := testSessionToken(t, uint(agentID), login, login, "Admin", true, 0)
+
+		w := companyPageGet(t, router, token, "/admin/customer/companies/"+f.company+"/tickets")
+		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	})
+
+	t.Run("admin-group member sees every queue regardless of queue grants", func(t *testing.T) {
+		agentID, login := createIsolatedAgent(t, "ccp_admin_member")
+		grantAdminGroupMembership(t, agentID)
 		token := testSessionToken(t, uint(agentID), login, login, "Admin", true, 0)
 
 		w := companyPageGet(t, router, token, "/admin/customer/companies/"+f.company+"/tickets")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		body := w.Body.String()
 		assert.Contains(t, body, `data-tn="`+f.oldTicketTN+`"`)
-		assert.NotContains(t, body, f.newTicketTN, "ticket in a queue the admin can't read is hidden")
+		assert.Contains(t, body, `data-tn="`+f.newTicketTN+`"`)
 	})
 
 	t.Run("unknown company is 404", func(t *testing.T) {

@@ -20,6 +20,9 @@
 #   6. ROADMAP.md     **Version** header -> 'X.Y.Z (released <date>).
 #                     Previous release: <old>'; the planned Version Summary
 #                     row is marked '🚧 In review' (or added below 1.0.0)
+#   7. coverage-targets.json  active_release -> X.Y.Z, so the coverage gate
+#                     (make test-coverage-check, no --release override)
+#                     enforces this release's floor, not a stale one
 #
 # It NEVER commits or tags. Review the diff, commit, then tag vX.Y.Z and
 # let CI build. A Go test (internal/platform/version/version_consistency_test.go)
@@ -160,6 +163,20 @@ else:
     if new == src:
         sys.exit("no ghcr.io/goatkit/goatflow:<tag> pin found in README.md TrueNAS section")
     open(p, "w").write(new)
+PY
+
+say "docs/testing/coverage-targets.json (active_release)"
+python3 - "$VERSION" <<'PY'
+import json, sys
+version = sys.argv[1]
+p = "docs/testing/coverage-targets.json"
+data = json.load(open(p))
+if data.get("active_release") != version:
+    data["active_release"] = version
+    open(p, "w").write(json.dumps(data, indent=2) + "\n")
+    print(f"  active_release -> {version}")
+else:
+    print("  active_release already at version")
 PY
 
 # ------------------------------------------------------------- roadmap

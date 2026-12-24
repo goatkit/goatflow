@@ -26,6 +26,18 @@ var (
 	initErr        error
 )
 
+// directDB is the cached pool returned by GetDirectDB, keyed by driver+DSN
+// so an environment change opens (and replaces) a fresh pool.
+var (
+	directDBMu  sync.Mutex
+	directDB    *sql.DB
+	directDBKey string
+)
+
+// directOpenSQL opens a *sql.DB; a package-level seam so tests can substitute
+// a mock driver without a live database server.
+var directOpenSQL = tracing.OpenSQL
+
 // InitializeServiceRegistry initializes the global service registry.
 func InitializeServiceRegistry() (*registry.ServiceRegistry, error) {
 	once.Do(func() {
@@ -283,7 +295,9 @@ func GetDB() (*sql.DB, error) {
 	return db, nil
 }
 
-// GetDirectDB creates a direct database connection using environment variables.
+// GetDirectDB returns a direct database connection using environment
+// variables, cached by driver+DSN: repeated calls return the same pool
+// instead of opening (and leaking) a fresh one per call.
 func GetDirectDB() *sql.DB {
 	if os.Getenv("APP_ENV") == "test" {
 		if dbconfig.Env("HOST") == "" && os.Getenv("DATABASE_URL") == "" {
@@ -297,9 +311,7 @@ func GetDirectDB() *sql.DB {
 
 	// Check for DATABASE_URL first
 	if dbURL := os.Getenv("DATABASE_URL"); dbURL != "" {
-		if db := openAndPing(driver, dbURL); db != nil {
-			return db
-		}
+		return cachedDirectDB(driver, dbURL)
 	}
 
 	// Use individual environment variables (namespaced per driver via dbconfig)
@@ -317,13 +329,32 @@ func GetDirectDB() *sql.DB {
 		dsn = fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true&multiStatements=true&timeout=5s",
 			user, password, host, dbconfig.EnvInt("PORT", 3306), name)
 	}
-	return openAndPing(driver, dsn)
+	return cachedDirectDB(driver, dsn)
+}
+
+// cachedDirectDB returns the cached pool for driver+dsn, opening and pinging
+// a new one only when the key changes or no pool is cached.
+func cachedDirectDB(driver, dsn string) *sql.DB {
+	key := driver + "\x00" + dsn
+	directDBMu.Lock()
+	defer directDBMu.Unlock()
+	if directDB != nil && directDBKey == key {
+		return directDB
+	}
+	if directDB != nil {
+		_ = directDB.Close()
+		directDB, directDBKey = nil, ""
+	}
+	if db := openAndPing(driver, dsn); db != nil {
+		directDB, directDBKey = db, key
+	}
+	return directDB
 }
 
 // openAndPing opens a connection pool and verifies it within a bounded time,
 // returning nil when the server is unreachable.
 func openAndPing(driver, dsn string) *sql.DB {
-	db, err := tracing.OpenSQL(driver, dsn)
+	db, err := directOpenSQL(driver, dsn)
 	if err != nil {
 		return nil
 	}

@@ -583,8 +583,10 @@ func TestWebhookRoutes(t *testing.T) {
 	router := gin.New()
 	require.NoError(t, routing.LoadYAMLRoutesForTesting(router))
 
+	grantAdminGroupMembership(t, 1)
 	adminToken := testSessionToken(t, 1, "root@localhost", "root@localhost", "Admin", false, 0)
-	agentToken := testSessionToken(t, 1, "root@localhost", "root@localhost", "Agent", false, 0)
+	agentID, agentLogin := createIsolatedAgent(t, "webhook_agent")
+	agentToken := testSessionToken(t, uint(agentID), agentLogin, agentLogin, "Agent", false, 0)
 
 	code, _ := doWebhookRequest(t, router, http.MethodGet, "/api/v1/webhooks", nil)
 	assert.Equal(t, http.StatusUnauthorized, code)

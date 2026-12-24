@@ -95,7 +95,10 @@ func TestPriorityWriteRoutes(t *testing.T) {
 	})
 
 	t.Run("non-admin agent is rejected", func(t *testing.T) {
-		agentToken := testSessionToken(t, GetTestAuthConfig().UserID, "agent@localhost", "agent@localhost", "Agent", false, 0)
+		// A genuinely non-admin user: user 1 is the seeded admin, so minting
+		// for GetTestAuthConfig().UserID would (correctly) be promoted.
+		agentID, agentLogin := createIsolatedAgent(t, "prio_nonadmin")
+		agentToken := testSessionToken(t, uint(agentID), agentLogin, agentLogin, "Agent", false, 0)
 		w := send(t, agentToken, http.MethodDelete, fmt.Sprintf("/api/v1/priorities/%d", id), nil)
 		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 

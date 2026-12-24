@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/goatkit/goatflow/internal/platform/auth"
+	platformmodels "github.com/goatkit/goatflow/internal/platform/models"
 	"github.com/goatkit/goatflow/internal/platform/yamlmgmt"
 )
 
@@ -71,5 +72,23 @@ func TestAuthService_FallbackNoProviders(t *testing.T) {
 	_, _, err := svc.Login(context.Background(), "any", "x")
 	if err == nil {
 		t.Fatalf("expected failure with no providers")
+	}
+}
+
+// TestIssueTokensCustomerRoleCaseInsensitive: a role spelled with different
+// case ("customer") must still mint customer-kind refresh tokens.
+func TestIssueTokensCustomerRoleCaseInsensitive(t *testing.T) {
+	svc := NewAuthService(nil, testJWTManager(t), nil, nil, nil)
+	// ID 5 exercises the customer branch (no admin-group DB lookup).
+	_, refresh, err := svc.issueTokens(&platformmodels.User{ID: 5, Login: "cust@example.test", Role: "customer"}, "sid-1", time.Hour)
+	if err != nil {
+		t.Fatalf("issueTokens: %v", err)
+	}
+	claims, err := svc.jwtManager.ValidateRefreshToken(refresh)
+	if err != nil {
+		t.Fatalf("validate refresh: %v", err)
+	}
+	if claims.Kind != auth.AccountKindCustomer {
+		t.Fatalf("refresh kind = %q, want %q", claims.Kind, auth.AccountKindCustomer)
 	}
 }

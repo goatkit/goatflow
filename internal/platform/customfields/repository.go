@@ -1,6 +1,7 @@
 package customfields
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,41 @@ import (
 
 	"github.com/goatkit/goatflow/internal/platform/database"
 )
+
+// Querier is satisfied by both *sql.DB and *sql.Tx, letting custom-field
+// reads/writes participate in a caller's transaction.
+type Querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func (r *Repository) querierOrDB(q Querier) Querier {
+	if q != nil {
+		return q
+	}
+	return r.db
+}
+
+// withQuerierTx runs fn on q directly when q is already a *sql.Tx, or in a
+// fresh transaction when q is a *sql.DB. Other queriers run directly.
+func withQuerierTx(ctx context.Context, q Querier, fn func(Querier) error) error {
+	if _, isTx := q.(*sql.Tx); isTx {
+		return fn(q)
+	}
+	if db, isDB := q.(*sql.DB); isDB {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return fn(q)
+}
 
 // Repository provides CRUD operations for custom field definitions and values.
 type Repository struct {
@@ -33,6 +69,11 @@ func NewRepositoryWithDB(db *sql.DB) *Repository {
 
 // ListDefs retrieves field definitions with optional filters.
 func (r *Repository) ListDefs(entityType, ownerType, ownerName string, activeOnly bool) ([]FieldDef, error) {
+	return r.ListDefsWith(context.Background(), r.db, entityType, ownerType, ownerName, activeOnly)
+}
+
+// ListDefsWith is ListDefs executed through q (e.g. a *sql.Tx).
+func (r *Repository) ListDefsWith(ctx context.Context, q Querier, entityType, ownerType, ownerName string, activeOnly bool) ([]FieldDef, error) {
 	query := `
 		SELECT id, name, label, entity_type, field_type,
 		       owner_type, owner_name, migrated_from,
@@ -64,7 +105,7 @@ func (r *Repository) ListDefs(entityType, ownerType, ownerName string, activeOnl
 	}
 
 	query += " ORDER BY entity_type, section, field_order, name"
-	rows, err := r.db.Query(database.ConvertPlaceholders(query), args...)
+	rows, err := r.querierOrDB(q).QueryContext(ctx, database.ConvertPlaceholders(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list custom field defs: %w", err)
 	}
@@ -90,6 +131,11 @@ func (r *Repository) GetDef(id int64) (*FieldDef, error) {
 
 // GetDefByEntityAndName retrieves a field definition by entity type and name.
 func (r *Repository) GetDefByEntityAndName(entityType, name string) (*FieldDef, error) {
+	return r.GetDefByEntityAndNameWith(context.Background(), r.db, entityType, name)
+}
+
+// GetDefByEntityAndNameWith is GetDefByEntityAndName executed through q.
+func (r *Repository) GetDefByEntityAndNameWith(ctx context.Context, q Querier, entityType, name string) (*FieldDef, error) {
 	query := database.ConvertPlaceholders(`
 		SELECT id, name, label, entity_type, field_type,
 		       owner_type, owner_name, migrated_from,
@@ -99,7 +145,7 @@ func (r *Repository) GetDefByEntityAndName(entityType, name string) (*FieldDef, 
 		FROM gk_custom_field_def WHERE entity_type = ? AND name = ?
 	`)
 
-	row := r.db.QueryRow(query, entityType, name)
+	row := r.querierOrDB(q).QueryRowContext(ctx, query, entityType, name)
 	return scanFieldDef(row)
 }
 
@@ -187,6 +233,11 @@ func (r *Repository) HardDeleteDef(id int64) error {
 // GetValues retrieves all custom field values for an entity, joined with definitions.
 // If fieldNames is non-empty, only those fields are returned.
 func (r *Repository) GetValues(entityType string, objectID int64, fieldNames []string) (map[string]any, error) {
+	return r.GetValuesWith(context.Background(), r.db, entityType, objectID, fieldNames)
+}
+
+// GetValuesWith is GetValues executed through q (e.g. a *sql.Tx).
+func (r *Repository) GetValuesWith(ctx context.Context, q Querier, entityType string, objectID int64, fieldNames []string) (map[string]any, error) {
 	query := `
 		SELECT d.name, d.field_type,
 		       v.val_text, v.val_int, v.val_decimal, v.val_decimal2,
@@ -206,7 +257,7 @@ func (r *Repository) GetValues(entityType string, objectID int64, fieldNames []s
 		query += " AND d.name IN (" + strings.Join(placeholders, ",") + ")"
 	}
 
-	rows, err := r.db.Query(database.ConvertPlaceholders(query), args...)
+	rows, err := r.querierOrDB(q).QueryContext(ctx, database.ConvertPlaceholders(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("get custom field values: %w", err)
 	}
@@ -237,13 +288,19 @@ func (r *Repository) GetValues(entityType string, objectID int64, fieldNames []s
 // values is field_name → value (or field_name → FieldOp for atomic operations).
 // The caller is responsible for validation.
 func (r *Repository) SetValues(entityType string, objectID int64, values map[string]any) error {
-	// Look up all field defs we need.
+	return r.SetValuesWith(context.Background(), r.db, entityType, objectID, values)
+}
+
+// SetValuesWith is SetValues executed through q (e.g. a *sql.Tx), so the
+// writes join the caller's transaction and roll back with it.
+func (r *Repository) SetValuesWith(ctx context.Context, q Querier, entityType string, objectID int64, values map[string]any) error {
+	q = r.querierOrDB(q)
 	names := make([]string, 0, len(values))
 	for name := range values {
 		names = append(names, name)
 	}
 
-	defs, err := r.getDefsByNames(entityType, names)
+	defs, err := r.getDefsByNamesWith(ctx, q, entityType, names)
 	if err != nil {
 		return err
 	}
@@ -254,15 +311,14 @@ func (r *Repository) SetValues(entityType string, objectID int64, values map[str
 			return fmt.Errorf("unknown custom field %q for entity type %q", name, entityType)
 		}
 
-		// Route atomic operations to dedicated handlers.
 		if op, isOp := AsFieldOp(val); isOp {
-			if err := r.atomicUpdate(def, objectID, op); err != nil {
+			if err := r.atomicUpdateWith(ctx, q, def, objectID, op); err != nil {
 				return fmt.Errorf("atomic op %q on field %q: %w", op.Op, name, err)
 			}
 			continue
 		}
 
-		if err := r.upsertValue(def, objectID, val); err != nil {
+		if err := r.upsertValueWith(ctx, q, def, objectID, val); err != nil {
 			return fmt.Errorf("set custom field %q: %w", name, err)
 		}
 	}
@@ -318,27 +374,32 @@ func (r *Repository) QueryByFields(entityType string, filters []FieldFilter) ([]
 
 // --- Atomic operations ---
 
-// atomicUpdate dispatches to the appropriate atomic handler.
 func (r *Repository) atomicUpdate(def *FieldDef, objectID int64, op *FieldOp) error {
+	return r.atomicUpdateWith(context.Background(), r.db, def, objectID, op)
+}
+
+func (r *Repository) atomicUpdateWith(ctx context.Context, q Querier, def *FieldDef, objectID int64, op *FieldOp) error {
 	switch op.Op {
 	case OpIncrement:
-		return r.atomicIncrement(def, objectID, op)
+		return r.atomicIncrementWith(ctx, q, def, objectID, op)
 	case OpAppend:
-		return r.atomicAppend(def, objectID, op)
+		return r.atomicAppendWith(ctx, q, def, objectID, op)
 	case OpRemove:
-		return r.atomicRemove(def, objectID, op)
+		return r.atomicRemoveWith(ctx, q, def, objectID, op)
 	case OpCAS:
-		return r.atomicCAS(def, objectID, op)
+		return r.atomicCASWith(ctx, q, def, objectID, op)
 	case OpToggle:
-		return r.atomicToggle(def, objectID)
+		return r.atomicToggleWith(ctx, q, def, objectID)
 	default:
 		return fmt.Errorf("unsupported operation %q", op.Op)
 	}
 }
 
-// atomicIncrement adds a delta to a numeric field. If the row doesn't exist,
-// it inserts with the delta as the initial value.
 func (r *Repository) atomicIncrement(def *FieldDef, objectID int64, op *FieldOp) error {
+	return r.atomicIncrementWith(context.Background(), r.db, def, objectID, op)
+}
+
+func (r *Repository) atomicIncrementWith(ctx context.Context, q Querier, def *FieldDef, objectID int64, op *FieldOp) error {
 	col := StorageColumn(def.FieldType)
 	delta, err := toFloat64(op.Value)
 	if err != nil {
@@ -361,7 +422,7 @@ func (r *Repository) atomicIncrement(def *FieldDef, objectID int64, op *FieldOp)
 	updateQuery := database.ConvertPlaceholders(
 		fmt.Sprintf("UPDATE gk_custom_field_value SET %s = %s + ? WHERE %s", col, col, where), //nolint:gk-sql-sprintf // internal schema identifier; values bound via ?
 	)
-	result, err := r.db.Exec(updateQuery, args...)
+	result, err := r.querierOrDB(q).ExecContext(ctx, updateQuery, args...)
 	if err != nil {
 		return err
 	}
@@ -376,7 +437,7 @@ func (r *Repository) atomicIncrement(def *FieldDef, objectID int64, op *FieldOp)
 		"SELECT 1 FROM gk_custom_field_value WHERE field_id = ? AND object_id = ?",
 	)
 	var dummy int
-	err = r.db.QueryRow(existsQuery, def.ID, objectID).Scan(&dummy)
+	err = r.querierOrDB(q).QueryRowContext(ctx, existsQuery, def.ID, objectID).Scan(&dummy)
 	if err == nil {
 		// Row exists but constraint was violated.
 		if op.Floor != nil || op.Ceiling != nil {
@@ -400,7 +461,7 @@ func (r *Repository) atomicIncrement(def *FieldDef, objectID int64, op *FieldOp)
 			(field_id, object_id, val_text, val_int, val_decimal, val_decimal2, val_date, val_datetime, val_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
-	_, err = r.db.Exec(insQuery,
+	_, err = r.querierOrDB(q).ExecContext(ctx, insQuery,
 		fv.FieldID, fv.ObjectID,
 		fv.ValText, fv.ValInt, fv.ValDecimal, fv.ValDecimal2,
 		fv.ValDate, fv.ValDatetime, fv.ValJSON,
@@ -408,127 +469,113 @@ func (r *Repository) atomicIncrement(def *FieldDef, objectID int64, op *FieldOp)
 	return err
 }
 
-// atomicAppend adds an item to a multi_select JSON array.
 func (r *Repository) atomicAppend(def *FieldDef, objectID int64, op *FieldOp) error {
+	return r.atomicAppendWith(context.Background(), r.db, def, objectID, op)
+}
+
+func (r *Repository) atomicAppendWith(ctx context.Context, q Querier, def *FieldDef, objectID int64, op *FieldOp) error {
 	item, ok := op.Value.(string)
 	if !ok {
 		return fmt.Errorf("append requires string value")
 	}
-
-	tx, err := r.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
-
-	// Read current value.
-	selQuery := database.ConvertPlaceholders(
-		"SELECT val_json FROM gk_custom_field_value WHERE field_id = ? AND object_id = ?",
-	)
-	var current []string
-	var valJSON *json.RawMessage
-	err = tx.QueryRow(selQuery, def.ID, objectID).Scan(&valJSON)
-
-	if err == sql.ErrNoRows {
-		// No existing row — insert with single-element array.
-		current = []string{item}
-	} else if err != nil {
-		return err
-	} else if valJSON != nil {
-		if err := json.Unmarshal(*valJSON, &current); err != nil {
-			return fmt.Errorf("unmarshal multi_select: %w", err)
+	return withQuerierTx(ctx, r.querierOrDB(q), func(qx Querier) error {
+		selQuery := database.ConvertPlaceholders(
+			"SELECT val_json FROM gk_custom_field_value WHERE field_id = ? AND object_id = ?",
+		)
+		var current []string
+		var valJSON *json.RawMessage
+		err := qx.QueryRowContext(ctx, selQuery, def.ID, objectID).Scan(&valJSON)
+		if err == sql.ErrNoRows {
+			current = []string{item}
+		} else if err != nil {
+			return err
+		} else if valJSON != nil {
+			if err := json.Unmarshal(*valJSON, &current); err != nil {
+				return fmt.Errorf("unmarshal multi_select: %w", err)
+			}
+			for _, v := range current {
+				if v == item {
+					return nil
+				}
+			}
+			current = append(current, item)
+		} else {
+			current = []string{item}
 		}
-		// Check for duplicates.
-		for _, v := range current {
-			if v == item {
-				return tx.Commit() // Already present, no-op.
+		raw, err := json.Marshal(current)
+		if err != nil {
+			return err
+		}
+		if valJSON == nil {
+			jrm := json.RawMessage(raw)
+			insQuery := database.ConvertPlaceholders(`
+				INSERT INTO gk_custom_field_value
+					(field_id, object_id, val_text, val_int, val_decimal, val_decimal2, val_date, val_datetime, val_json)
+				VALUES (?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?)
+			`)
+			if _, err := qx.ExecContext(ctx, insQuery, def.ID, objectID, jrm); err != nil {
+				return err
+			}
+		} else {
+			updQuery := database.ConvertPlaceholders(
+				"UPDATE gk_custom_field_value SET val_json = ? WHERE field_id = ? AND object_id = ?",
+			)
+			if _, err := qx.ExecContext(ctx, updQuery, json.RawMessage(raw), def.ID, objectID); err != nil {
+				return err
 			}
 		}
-		current = append(current, item)
-	} else {
-		current = []string{item}
-	}
-
-	raw, err := json.Marshal(current)
-	if err != nil {
-		return err
-	}
-
-	if valJSON == nil {
-		// Insert new row.
-		jrm := json.RawMessage(raw)
-		insQuery := database.ConvertPlaceholders(`
-			INSERT INTO gk_custom_field_value
-				(field_id, object_id, val_text, val_int, val_decimal, val_decimal2, val_date, val_datetime, val_json)
-			VALUES (?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?)
-		`)
-		if _, err := tx.Exec(insQuery, def.ID, objectID, jrm); err != nil {
-			return err
-		}
-	} else {
-		updQuery := database.ConvertPlaceholders(
-			"UPDATE gk_custom_field_value SET val_json = ? WHERE field_id = ? AND object_id = ?",
-		)
-		if _, err := tx.Exec(updQuery, json.RawMessage(raw), def.ID, objectID); err != nil {
-			return err
-		}
-	}
-
-	return tx.Commit()
+		return nil
+	})
 }
 
-// atomicRemove removes an item from a multi_select JSON array.
 func (r *Repository) atomicRemove(def *FieldDef, objectID int64, op *FieldOp) error {
+	return r.atomicRemoveWith(context.Background(), r.db, def, objectID, op)
+}
+
+func (r *Repository) atomicRemoveWith(ctx context.Context, q Querier, def *FieldDef, objectID int64, op *FieldOp) error {
 	item, ok := op.Value.(string)
 	if !ok {
 		return fmt.Errorf("remove requires string value")
 	}
-
-	tx, err := r.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
-
-	selQuery := database.ConvertPlaceholders(
-		"SELECT val_json FROM gk_custom_field_value WHERE field_id = ? AND object_id = ?",
-	)
-	var valJSON *json.RawMessage
-	err = tx.QueryRow(selQuery, def.ID, objectID).Scan(&valJSON)
-	if err == sql.ErrNoRows || valJSON == nil {
-		return tx.Commit() // Nothing to remove from.
-	}
-	if err != nil {
-		return err
-	}
-
-	var current []string
-	if err := json.Unmarshal(*valJSON, &current); err != nil {
-		return fmt.Errorf("unmarshal multi_select: %w", err)
-	}
-
-	filtered := make([]string, 0, len(current))
-	for _, v := range current {
-		if v != item {
-			filtered = append(filtered, v)
+	return withQuerierTx(ctx, r.querierOrDB(q), func(qx Querier) error {
+		selQuery := database.ConvertPlaceholders(
+			"SELECT val_json FROM gk_custom_field_value WHERE field_id = ? AND object_id = ?",
+		)
+		var valJSON *json.RawMessage
+		err := qx.QueryRowContext(ctx, selQuery, def.ID, objectID).Scan(&valJSON)
+		if err == sql.ErrNoRows || valJSON == nil {
+			return nil
 		}
-	}
-
-	raw, err := json.Marshal(filtered)
-	if err != nil {
+		if err != nil {
+			return err
+		}
+		var current []string
+		if err := json.Unmarshal(*valJSON, &current); err != nil {
+			return fmt.Errorf("unmarshal multi_select: %w", err)
+		}
+		filtered := make([]string, 0, len(current))
+		for _, v := range current {
+			if v != item {
+				filtered = append(filtered, v)
+			}
+		}
+		raw, err := json.Marshal(filtered)
+		if err != nil {
+			return err
+		}
+		updQuery := database.ConvertPlaceholders(
+			"UPDATE gk_custom_field_value SET val_json = ? WHERE field_id = ? AND object_id = ?",
+		)
+		_, err = qx.ExecContext(ctx, updQuery, json.RawMessage(raw), def.ID, objectID)
 		return err
-	}
-	updQuery := database.ConvertPlaceholders(
-		"UPDATE gk_custom_field_value SET val_json = ? WHERE field_id = ? AND object_id = ?",
-	)
-	if _, err := tx.Exec(updQuery, json.RawMessage(raw), def.ID, objectID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
-// atomicCAS performs a compare-and-swap: set to new value only if current equals expected.
 func (r *Repository) atomicCAS(def *FieldDef, objectID int64, op *FieldOp) error {
+	return r.atomicCASWith(context.Background(), r.db, def, objectID, op)
+}
+
+func (r *Repository) atomicCASWith(ctx context.Context, q Querier, def *FieldDef, objectID int64, op *FieldOp) error {
 	col := StorageColumn(def.FieldType)
 
 	// Build the expected value for the WHERE clause.
@@ -548,7 +595,7 @@ func (r *Repository) atomicCAS(def *FieldDef, objectID int64, op *FieldOp) error
 	updateQuery := database.ConvertPlaceholders(
 		fmt.Sprintf("UPDATE gk_custom_field_value SET %s = ? WHERE field_id = ? AND object_id = ? AND %s = ?", col, col), //nolint:gk-sql-sprintf // internal schema identifier; values bound via ?
 	)
-	result, err := r.db.Exec(updateQuery, newCol, def.ID, objectID, expectCol)
+	result, err := r.querierOrDB(q).ExecContext(ctx, updateQuery, newCol, def.ID, objectID, expectCol)
 	if err != nil {
 		return err
 	}
@@ -559,12 +606,15 @@ func (r *Repository) atomicCAS(def *FieldDef, objectID int64, op *FieldOp) error
 	return nil
 }
 
-// atomicToggle flips a boolean field value.
 func (r *Repository) atomicToggle(def *FieldDef, objectID int64) error {
+	return r.atomicToggleWith(context.Background(), r.db, def, objectID)
+}
+
+func (r *Repository) atomicToggleWith(ctx context.Context, q Querier, def *FieldDef, objectID int64) error {
 	updateQuery := database.ConvertPlaceholders(
 		"UPDATE gk_custom_field_value SET val_int = CASE WHEN val_int = 1 THEN 0 ELSE 1 END WHERE field_id = ? AND object_id = ?",
 	)
-	result, err := r.db.Exec(updateQuery, def.ID, objectID)
+	result, err := r.querierOrDB(q).ExecContext(ctx, updateQuery, def.ID, objectID)
 	if err != nil {
 		return err
 	}
@@ -578,7 +628,7 @@ func (r *Repository) atomicToggle(def *FieldDef, objectID int64) error {
 				(field_id, object_id, val_text, val_int, val_decimal, val_decimal2, val_date, val_datetime, val_json)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`)
-		_, err = r.db.Exec(insQuery,
+		_, err = r.querierOrDB(q).ExecContext(ctx, insQuery,
 			fv.FieldID, fv.ObjectID,
 			fv.ValText, fv.ValInt, fv.ValDecimal, fv.ValDecimal2,
 			fv.ValDate, fv.ValDatetime, fv.ValJSON,
@@ -622,6 +672,10 @@ func fieldValueColumn(fv *FieldValue, col string) any {
 // --- Internal helpers ---
 
 func (r *Repository) getDefsByNames(entityType string, names []string) (map[string]*FieldDef, error) {
+	return r.getDefsByNamesWith(context.Background(), r.db, entityType, names)
+}
+
+func (r *Repository) getDefsByNamesWith(ctx context.Context, q Querier, entityType string, names []string) (map[string]*FieldDef, error) {
 	placeholders := make([]string, len(names))
 	args := []any{entityType}
 	for i, n := range names {
@@ -639,7 +693,7 @@ func (r *Repository) getDefsByNames(entityType string, names []string) (map[stri
 		WHERE entity_type = ? AND name IN (%s) AND valid_id = 1
 	`, strings.Join(placeholders, ","))) //nolint:gk-sql-sprintf // internal schema identifier; values bound via ?
 
-	rows, err := r.db.Query(query, args...)
+	rows, err := r.querierOrDB(q).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get defs by names: %w", err)
 	}
@@ -658,9 +712,12 @@ func (r *Repository) getDefsByNames(entityType string, names []string) (map[stri
 }
 
 func (r *Repository) upsertValue(def *FieldDef, objectID int64, val any) error {
-	// Delete existing value.
+	return r.upsertValueWith(context.Background(), r.db, def, objectID, val)
+}
+
+func (r *Repository) upsertValueWith(ctx context.Context, q Querier, def *FieldDef, objectID int64, val any) error {
 	delQuery := database.ConvertPlaceholders("DELETE FROM gk_custom_field_value WHERE field_id = ? AND object_id = ?")
-	if _, err := r.db.Exec(delQuery, def.ID, objectID); err != nil {
+	if _, err := r.querierOrDB(q).ExecContext(ctx, delQuery, def.ID, objectID); err != nil {
 		return fmt.Errorf("delete old value: %w", err)
 	}
 
@@ -679,7 +736,7 @@ func (r *Repository) upsertValue(def *FieldDef, objectID int64, val any) error {
 			(field_id, object_id, val_text, val_int, val_decimal, val_decimal2, val_date, val_datetime, val_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
-	_, err := r.db.Exec(insQuery,
+	_, err := r.querierOrDB(q).ExecContext(ctx, insQuery,
 		fv.FieldID, fv.ObjectID,
 		fv.ValText, fv.ValInt, fv.ValDecimal, fv.ValDecimal2,
 		fv.ValDate, fv.ValDatetime, fv.ValJSON,

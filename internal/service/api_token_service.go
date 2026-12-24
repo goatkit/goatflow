@@ -139,6 +139,16 @@ func (s *APITokenService) VerifyToken(ctx context.Context, rawToken string) (*mo
 					return nil, fmt.Errorf("token expired")
 				}
 			}
+			// Re-check the owner on every use (mirrors AuthService.Refresh):
+			// a token minted while the account was valid must not keep
+			// working after the account is disabled or deleted.
+			ok, err := s.repo.OwnerIsValid(ctx, token.UserID, token.UserType)
+			if err != nil {
+				return nil, fmt.Errorf("check token owner: %w", err)
+			}
+			if !ok {
+				return nil, fmt.Errorf("token owner disabled")
+			}
 			return token, nil
 		}
 	}

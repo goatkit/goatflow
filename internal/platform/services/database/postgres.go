@@ -78,7 +78,9 @@ func (s *PostgresService) Connect(ctx context.Context) error {
 		db.SetConnMaxIdleTime(5 * time.Minute)
 	}
 
-	if err := db.PingContext(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
 		s.mu.Lock()
 		s.health.Status = registry.StatusUnhealthy

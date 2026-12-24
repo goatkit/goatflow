@@ -1,8 +1,12 @@
 package adapter
 
 import (
+	"database/sql"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
 )
 
 func clearPoolEnv(t *testing.T) {
@@ -19,6 +23,62 @@ func clearPoolEnv(t *testing.T) {
 		"DB_CONN_MAX_IDLE_TIME",
 	} {
 		t.Setenv(k, "")
+	}
+}
+
+func TestGetDirectDBReturnsCachedHandle(t *testing.T) {
+	t.Setenv("APP_ENV", "")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("TEST_DB_DRIVER", "")
+	t.Setenv("DB_DRIVER", "")
+	t.Setenv("DB_MYSQL_HOST", "direct-cache-test-host")
+	t.Setenv("DB_MYSQL_USER", "cacheuser")
+	t.Setenv("DB_MYSQL_PASSWORD", "cachepass")
+	t.Setenv("DB_MYSQL_NAME", "cachedb")
+
+	// Start from a clean cache so the test is independent of other tests.
+	directDBMu.Lock()
+	if directDB != nil {
+		_ = directDB.Close()
+	}
+	directDB, directDBKey = nil, ""
+	directDBMu.Unlock()
+	t.Cleanup(func() {
+		directDBMu.Lock()
+		defer directDBMu.Unlock()
+		if directDB != nil {
+			_ = directDB.Close()
+			directDB, directDBKey = nil, ""
+		}
+	})
+
+	mockDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectPing()
+
+	var opens atomic.Int32
+	old := directOpenSQL
+	directOpenSQL = func(driverName, dsn string) (*sql.DB, error) {
+		opens.Add(1)
+		return mockDB, nil
+	}
+	defer func() { directOpenSQL = old }()
+
+	first := GetDirectDB()
+	second := GetDirectDB()
+	if first == nil || second == nil {
+		t.Fatalf("expected non-nil handles, got %v and %v", first, second)
+	}
+	if first != second {
+		t.Fatal("expected GetDirectDB to return the same cached pool on repeated calls")
+	}
+	if got := opens.Load(); got != 1 {
+		t.Fatalf("expected exactly one pool open, got %d", got)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
 

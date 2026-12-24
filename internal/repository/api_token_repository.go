@@ -87,6 +87,27 @@ func (r *APITokenRepository) GetByPrefix(ctx context.Context, prefix string) ([]
 	return tokens, rows.Err()
 }
 
+// OwnerIsValid reports whether the token owner's account still exists and is
+// valid (valid_id = 1). Agent tokens look up users, customer tokens look up
+// customer_user. A missing row counts as not valid.
+func (r *APITokenRepository) OwnerIsValid(ctx context.Context, userID int, userType models.APITokenUserType) (bool, error) {
+	var table string
+	switch userType {
+	case models.APITokenUserAgent:
+		table = "users"
+	case models.APITokenUserCustomer:
+		table = "customer_user"
+	default:
+		return false, fmt.Errorf("unknown token user type %q", userType)
+	}
+	var n int
+	if err := r.db.QueryRowContext(ctx, database.ConvertPlaceholders(
+		`SELECT COUNT(*) FROM `+table+` WHERE id = ? AND valid_id = 1`), userID).Scan(&n); err != nil {
+		return false, fmt.Errorf("check owner validity: %w", err)
+	}
+	return n > 0, nil
+}
+
 // GetByID retrieves a token by ID
 func (r *APITokenRepository) GetByID(ctx context.Context, id int64) (*models.APIToken, error) {
 	query := database.ConvertPlaceholders(`

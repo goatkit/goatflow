@@ -161,14 +161,15 @@ func (s *Service) loadTicketSnapshot(ctx context.Context, q processQuerier, tick
 		}
 	}
 
-	// Load GoatKit custom field values.
+	// Load GoatKit custom field values through q so writes made earlier
+	// in the same transaction are visible to the next action.
 	cfRepo := customfields.NewRepositoryWithDB(s.repo.db)
-	if defs, err := cfRepo.ListDefs(customfields.EntityTicket, "", "", true); err == nil && len(defs) > 0 {
+	if defs, err := cfRepo.ListDefsWith(ctx, q, customfields.EntityTicket, "", "", true); err == nil && len(defs) > 0 {
 		names := make([]string, 0, len(defs))
 		for _, d := range defs {
 			names = append(names, d.Name)
 		}
-		if vals, err := cfRepo.GetValues(customfields.EntityTicket, int64(ticket.ID), names); err == nil {
+		if vals, err := cfRepo.GetValuesWith(ctx, q, customfields.EntityTicket, int64(ticket.ID), names); err == nil {
 			for k, v := range vals {
 				if v != nil {
 					str := scalarString(v)

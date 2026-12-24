@@ -350,11 +350,13 @@ func handleUpdateWebservice(c *gin.Context) {
 	}
 
 	var input struct {
-		Name         string                       `json:"name" binding:"required"`
-		Description  string                       `json:"description"`
-		RemoteSystem string                       `json:"remote_system"`
-		ValidID      int                          `json:"valid_id"`
-		Config       *models.WebserviceConfigData `json:"config"`
+		Name         string `json:"name" binding:"required"`
+		Description  string `json:"description"`
+		RemoteSystem string `json:"remote_system"`
+		// Pointer: an omitted valid_id must leave the stored value alone
+		// instead of zeroing it (int would decode as 0).
+		ValidID *int                         `json:"valid_id"`
+		Config  *models.WebserviceConfigData `json:"config"`
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -410,7 +412,9 @@ func handleUpdateWebservice(c *gin.Context) {
 
 	// Update fields
 	ws.Name = input.Name
-	ws.ValidID = input.ValidID
+	if input.ValidID != nil {
+		ws.ValidID = *input.ValidID
+	}
 	if input.Config != nil {
 		if err := validateWebserviceTransportHost(input.Config); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -539,16 +543,22 @@ func handleTestWebservice(c *gin.Context) {
 		return
 	}
 
-	// Type assert to RESTTransport to access TestConnection
-	if restTransport, ok := transport.(*genericinterface.RESTTransport); ok {
-		err = restTransport.TestConnection(c.Request.Context(), ws.Config.Requester.Transport.Config)
-		if err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"error":   "Connection test failed: " + err.Error(),
-			})
-			return
-		}
+	// Only REST transports can be connection-tested; report other
+	// transports as unsupported instead of claiming success.
+	restTransport, ok := transport.(*genericinterface.RESTTransport)
+	if !ok {
+		c.JSON(http.StatusNotImplemented, gin.H{
+			"success": false,
+			"error":   "Connection test is not supported for transport type: " + ws.Config.Requester.Transport.Type,
+		})
+		return
+	}
+	if err := restTransport.TestConnection(c.Request.Context(), ws.Config.Requester.Transport.Config); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"error":   "Connection test failed: " + err.Error(),
+		})
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{

@@ -129,8 +129,11 @@ func authenticateAPIToken(c *gin.Context, token string) {
 		return
 	}
 
+	// Capture values before spawning: gin recycles the context after the
+	// handler returns, so reading c inside the goroutine races the pool.
+	reqCtx, tokenID, clientIP, verifier := c.Request.Context(), apiToken.ID, c.ClientIP(), tokenVerifier
 	go func() {
-		_ = tokenVerifier.UpdateLastUsed(c.Request.Context(), apiToken.ID, c.ClientIP())
+		_ = verifier.UpdateLastUsed(reqCtx, tokenID, clientIP)
 	}()
 
 	c.Set("user_id", apiToken.UserID)
@@ -196,6 +199,9 @@ func authenticateJWT(c *gin.Context, token string, jwtManager interface {
 	c.Set("isInAdminGroup", claims.IsAdmin)
 	c.Set("username", claims.Login)
 	c.Set("is_customer", claims.Role == "Customer")
+	// Admin privilege is re-derived from the DB: a JWT minted while the
+	// user was an admin must not keep admin access after demotion.
+	refreshAdminClaims(c, claims.UserID, claims.Role)
 	if claims.Role == "Customer" {
 		c.Set("customer_login", claims.Login)
 	}
@@ -210,15 +216,49 @@ func authenticateJWT(c *gin.Context, token string, jwtManager interface {
 // tokenOwnerIsAdmin reports whether the agent owning an API token is
 // currently an admin. Any lookup failure counts as not admin.
 func tokenOwnerIsAdmin(c *gin.Context, userID int) bool {
+	isAdmin, ok := lookupAdminGroup(c, userID)
+	return ok && isAdmin
+}
+
+// lookupAdminGroup reports current admin-group membership from the DB.
+// The second return is false when the lookup could not be made (no factory
+// or DB, or a query error); callers then keep their claim-derived values
+// rather than guessing. When the lookup succeeds, isAdmin is authoritative
+// and overrides whatever a JWT claim said.
+func lookupAdminGroup(c *gin.Context, userID int) (bool, bool) {
 	if userID <= 0 || queueAccessCheckerFactory == nil {
-		return false
+		return false, false
 	}
 	db, err := database.GetDB()
 	if err != nil || db == nil {
-		return false
+		return false, false
 	}
 	isAdmin, err := queueAccessCheckerFactory(db).IsAdmin(c.Request.Context(), uint(userID))
-	return err == nil && isAdmin
+	if err != nil {
+		return false, false
+	}
+	return isAdmin, true
+}
+
+// refreshAdminClaims re-derives the admin flag (and the Admin/Agent role)
+// from the DB for a non-customer principal, so a user removed from the
+// admin group loses admin access on their next request instead of keeping
+// the JWT claim's privilege until the token expires. No-op for customers
+// and when the lookup is unavailable.
+func refreshAdminClaims(c *gin.Context, userID uint, role string) {
+	if role == "Customer" || userID == 0 {
+		return
+	}
+	isAdmin, ok := lookupAdminGroup(c, int(userID))
+	if !ok {
+		return
+	}
+	c.Set("isInAdminGroup", isAdmin)
+	if isAdmin {
+		c.Set("user_role", "Admin")
+	} else if role == "Admin" {
+		c.Set("user_role", "Agent")
+	}
 }
 
 // RequireScope middleware checks that the API token has the required scope.

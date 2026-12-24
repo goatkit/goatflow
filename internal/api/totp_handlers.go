@@ -897,12 +897,18 @@ func handleCustomer2FAVerify(c *gin.Context) {
 		return
 	}
 
-	// Look up user to get full details
+	// Look up user to get full details, re-checking validity: an account
+	// disabled after the first factor must not complete login here.
 	var userID uint
 	var email, firstName, lastName string
-	query := database.ConvertPlaceholders("SELECT id, email, first_name, last_name FROM customer_user WHERE login = ?")
-	if err := db.QueryRow(query, session.UserLogin).Scan(&userID, &email, &firstName, &lastName); err != nil {
+	var validID int
+	query := database.ConvertPlaceholders("SELECT id, email, first_name, last_name, valid_id FROM customer_user WHERE login = ?")
+	if err := db.QueryRow(query, session.UserLogin).Scan(&userID, &email, &firstName, &lastName, &validID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "failed to load user"})
+		return
+	}
+	if validID != 1 {
+		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "invalid verification code"})
 		return
 	}
 

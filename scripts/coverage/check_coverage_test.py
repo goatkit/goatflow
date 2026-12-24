@@ -148,6 +148,16 @@ class CheckCoverageTests(unittest.TestCase):
             self.assertFalse(fail_payload["passed"])
             self.assertIn("**FAIL**", md_out.read_text(encoding="utf-8"))
 
+    def test_real_targets_resolve_active_release_floor(self) -> None:
+        # Regression: active_release in the shipped targets file must track the
+        # current release (0.20.0, floor 80.0), not a stale earlier release.
+        # Makefile test-coverage-check passes no --release override, so
+        # resolve_floor() falls back to active_release.
+        real_targets = SCRIPT_DIR.parent.parent / "docs" / "testing" / "coverage-targets.json"
+        release, floor, _milestones = check_coverage.resolve_floor(real_targets, None, None)
+        self.assertEqual(release, "0.20.0")
+        self.assertEqual(floor, 80.0)
+
     def test_release_override_and_missing_input(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

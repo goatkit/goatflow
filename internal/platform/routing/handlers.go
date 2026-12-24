@@ -210,24 +210,34 @@ func RegisterExistingHandlers(registry *HandlerRegistry) {
 			// customer JWTs — group_user is the agent-side join table and
 			// would trigger the same cross-class escalation this branching
 			// defends against.
+			// Admin privilege is re-derived from the DB on every request:
+			// a JWT minted while the user was an admin must not keep
+			// admin access after demotion. Only a successful lookup is
+			// authoritative; on lookup failure the claim is kept.
+			adminLookupOK := false
 			if userObj != nil && !isCustomerClaims {
 				if db, dbErr := database.GetDB(); dbErr == nil && db != nil {
 					var cnt int
-					_ = db.QueryRowContext(c.Request.Context(), database.ConvertPlaceholders(`SELECT COUNT(*) FROM group_user ug JOIN groups g ON ug.group_id = g.id WHERE ug.user_id = ? AND LOWER(g.name) = 'admin'`), userObj.ID).Scan(&cnt)
-					if cnt > 0 {
-						c.Set("user_role", "Admin")
-					} else if c.GetString("user_role") == "" {
-						c.Set("user_role", "Agent")
+					if err := db.QueryRowContext(c.Request.Context(), database.ConvertPlaceholders(`SELECT COUNT(*) FROM group_user ug JOIN groups g ON ug.group_id = g.id WHERE ug.user_id = ? AND LOWER(g.name) = 'admin'`), userObj.ID).Scan(&cnt); err == nil {
+						adminLookupOK = true
+						isAdmin := cnt > 0
+						c.Set("isInAdminGroup", isAdmin)
+						userObj.IsInAdminGroup = isAdmin
+						if isAdmin {
+							c.Set("user_role", "Admin")
+						} else if c.GetString("user_role") == "Admin" {
+							c.Set("user_role", "Agent")
+						}
 					}
 				}
 			}
-
-			// Set isInAdminGroup from JWT claim (no DB query needed)
-			if claims.IsAdmin {
+			if !adminLookupOK && claims.IsAdmin && !isCustomerClaims {
 				c.Set("isInAdminGroup", true)
 				if userObj != nil {
 					userObj.IsInAdminGroup = true
 				}
+			} else if !adminLookupOK {
+				c.Set("isInAdminGroup", false)
 			}
 
 			if resolvedID > 0 {

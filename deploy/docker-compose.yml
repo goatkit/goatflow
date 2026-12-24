@@ -42,6 +42,7 @@ x-goatflow-env: &goatflow-env
   GOATFLOW_EMAIL_SMTP_USER: ${SMTP_USER:-}
   GOATFLOW_EMAIL_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   GOATFLOW_EMAIL_SMTP_TLS: ${SMTP_TLS:-true}
+  GOATFLOW_EMAIL_SMTP_SKIP_VERIFY: ${SMTP_SKIP_VERIFY:-false}
   GOATFLOW_EMAIL_SMTP_AUTH_TYPE: ${SMTP_AUTH_TYPE:-plain}
   # Optional external search (docs/ZINC_SEARCH.md); empty = built-in database search
   SEARCH_BACKEND: ${SEARCH_BACKEND:-}

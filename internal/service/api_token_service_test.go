@@ -1,9 +1,16 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/goatkit/goatflow/internal/models"
+	"github.com/goatkit/goatflow/internal/platform/database"
 )
 
 func TestParseExpiration(t *testing.T) {
@@ -137,4 +144,42 @@ func TestValidateScopes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestVerifyTokenRejectsDisabledOwner: a token minted while the account was
+// valid must stop working once the owner is disabled (valid_id != 1), even
+// though the token itself is unrevoked and unexpired.
+func TestVerifyTokenRejectsDisabledOwner(t *testing.T) {
+	if err := database.InitTestDB(); err != nil {
+		t.Skip("Database not available, skipping integration test")
+	}
+	db, err := database.GetDB()
+	if err != nil || db == nil {
+		t.Skip("Database not available, skipping integration test")
+	}
+	login := fmt.Sprintf("tokowner%d", time.Now().UnixNano())
+	var userID int64
+	_, err = db.Exec(database.ConvertPlaceholders(
+		`INSERT INTO users (login, pw, first_name, last_name, valid_id, create_time, create_by, change_time, change_by)
+		 VALUES (?, 'x', 'Tok', 'Owner', 1, NOW(), 1, NOW(), 1)`), login)
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRow(database.ConvertPlaceholders(
+		`SELECT id FROM users WHERE login = ?`), login).Scan(&userID))
+	t.Cleanup(func() {
+		_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM user_api_tokens WHERE user_id = ?`), userID)
+		_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM users WHERE id = ?`), userID)
+	})
+
+	svc := NewAPITokenService(db)
+	resp, err := svc.GenerateToken(context.Background(), &models.APITokenCreateRequest{Name: "owner-check", Scopes: []string{"tickets:read"}}, int(userID), models.APITokenUserAgent, int(userID))
+	require.NoError(t, err)
+
+	_, err = svc.VerifyToken(context.Background(), resp.Token)
+	require.NoError(t, err, "valid owner's token verifies")
+
+	_, err = db.Exec(database.ConvertPlaceholders(`UPDATE users SET valid_id = 2 WHERE id = ?`), userID)
+	require.NoError(t, err)
+	_, err = svc.VerifyToken(context.Background(), resp.Token)
+	require.Error(t, err, "disabled owner's token must be rejected")
+	assert.Contains(t, err.Error(), "disabled")
 }

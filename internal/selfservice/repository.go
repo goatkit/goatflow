@@ -275,9 +275,25 @@ func (s store) resetPassword(ctx context.Context, tok *tokenRow, acct *Account, 
 	return tx.Commit()
 }
 
+// placeholders returns n comma-separated ? placeholders for an IN list.
+func placeholders(n int) string {
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = "?"
+	}
+	return strings.Join(parts, ", ")
+}
+
 // killSessions deletes every session of the account so a stolen session does
 // not outlive the password it was opened with.
 func (s store) killSessions(ctx context.Context, acct *Account) (int, error) {
+	// Pending 2FA sessions recorded before the canonical-login fix may
+	// carry the identifier as typed (often the email), so match both the
+	// login and the account's email.
+	identities := []string{acct.Login}
+	if acct.Email != "" && !strings.EqualFold(acct.Email, acct.Login) {
+		identities = append(identities, acct.Email)
+	}
 	var query string
 	var args []any
 	if acct.Type == UserAgent {
@@ -285,17 +301,24 @@ func (s store) killSessions(ctx context.Context, acct *Account) (int, error) {
 			SELECT DISTINCT l.session_id
 			FROM sessions l
 			JOIN sessions t ON t.session_id = l.session_id
-			WHERE l.data_key = 'UserLogin' AND l.data_value = ?
+			WHERE l.data_key = 'UserLogin' AND l.data_value IN (` + placeholders(len(identities)) + `)
 			  AND t.data_key = 'UserType' AND t.data_value IN ('User', 'Agent', 'Admin')`
-		args = []any{acct.Login}
+		args = make([]any, 0, len(identities))
+		for _, id := range identities {
+			args = append(args, id)
+		}
 	} else {
 		query = `
 			SELECT DISTINCT l.session_id
 			FROM sessions l
 			JOIN sessions t ON t.session_id = l.session_id
-			WHERE l.data_key = 'UserLogin' AND l.data_value = ?
+			WHERE l.data_key = 'UserLogin' AND l.data_value IN (` + placeholders(len(identities)) + `)
 			  AND t.data_key = 'UserType' AND t.data_value = ?`
-		args = []any{acct.Login, acct.sessionUserType()}
+		args = make([]any, 0, len(identities)+1)
+		for _, id := range identities {
+			args = append(args, id)
+		}
+		args = append(args, acct.sessionUserType())
 	}
 	rows, err := s.db.QueryContext(ctx, database.ConvertPlaceholders(query), args...)
 	if err != nil {

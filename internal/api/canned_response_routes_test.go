@@ -101,18 +101,21 @@ func TestCannedResponsesAPI_ReadsPersistedRows(t *testing.T) {
 	db := getTestDB(t)
 	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
 	other := insertCannedTestAgent(t, db, "cr-other-"+sfx)
+	// The requester must be a genuinely non-admin agent: user 1 is the
+	// seeded admin, and admin access is derived from group membership.
+	me := insertCannedTestAgent(t, db, "cr-me-"+sfx)
 
 	mine := "CR mine " + sfx
 	global := "CR global " + sfx
 	foreign := "CR foreign " + sfx
 	popular := "CR popular " + sfx
-	mineID := insertCannedResponse(t, db, mine, "Billing", "personal", 1, 1)
+	mineID := insertCannedResponse(t, db, mine, "Billing", "personal", me, 1)
 	insertCannedResponse(t, db, global, "Technical", "global", 1, 0)
 	foreignID := insertCannedResponse(t, db, foreign, "Billing", "personal", other, 0)
 	insertCannedResponse(t, db, popular, "Technical", "global", 1, 1000000)
 
 	r := cannedRoutesEngine(t)
-	tok := cannedToken(t, 1, "Agent", false)
+	tok := cannedToken(t, uint(me), "Agent", false)
 
 	status, body := cannedRequest(t, r, http.MethodGet, "/api/canned-responses?search="+sfx, tok, nil)
 	require.Equal(t, http.StatusOK, status, "%v", body)
@@ -149,6 +152,7 @@ func TestCannedResponsesAPI_WritesPersist(t *testing.T) {
 	agentID := insertCannedTestAgent(t, db, "cr-agent-"+sfx)
 	r := cannedRoutesEngine(t)
 	agentTok := cannedToken(t, uint(agentID), "Agent", false)
+	grantAdminGroupMembership(t, 1)
 	adminTok := cannedToken(t, 1, "Admin", true)
 
 	name := "CR created " + sfx

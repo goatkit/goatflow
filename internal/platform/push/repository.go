@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,20 +11,60 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 )
 
-// SaveSubscription stores or updates a push subscription.
+// ErrSubscriptionOwnedByOther is returned when an endpoint is already
+// subscribed by a different user. The endpoint is globally unique, so a
+// blind upsert would silently transfer the subscription (and its push
+// notifications) to whoever subscribes second.
+var ErrSubscriptionOwnedByOther = errors.New("push subscription endpoint already registered by another user")
+
+// SaveSubscription stores or updates a push subscription. An endpoint
+// already owned by another user is rejected instead of reassigned.
 func SaveSubscription(ctx context.Context, db *sql.DB, userID int, userType, endpoint, p256dh, auth string) error {
 	if err := ValidateEndpoint(endpoint); err != nil {
 		return err
 	}
-	query := database.ConvertUpsert(`INSERT INTO gk_push_subscription (user_id, user_type, endpoint, p256dh, auth, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), user_type = VALUES(user_type),
-			p256dh = VALUES(p256dh), auth = VALUES(auth), created_at = VALUES(created_at)`, "endpoint")
-	_, err := db.ExecContext(ctx, query, userID, userType, endpoint, p256dh, auth, time.Now().UTC())
-	if err != nil {
+	var ownerID int
+	var ownerType string
+	err := db.QueryRowContext(ctx, database.ConvertPlaceholders(
+		`SELECT user_id, user_type FROM gk_push_subscription WHERE endpoint = ?`), endpoint).Scan(&ownerID, &ownerType)
+	switch {
+	case err == nil:
+		if ownerID != userID || ownerType != userType {
+			return ErrSubscriptionOwnedByOther
+		}
+		// Same owner refreshing keys: only touch the caller's own row.
+		if _, err := db.ExecContext(ctx, database.ConvertPlaceholders(
+			`UPDATE gk_push_subscription SET p256dh = ?, auth = ?, created_at = ? WHERE endpoint = ? AND user_id = ? AND user_type = ?`),
+			p256dh, auth, time.Now().UTC(), endpoint, userID, userType); err != nil {
+			return fmt.Errorf("save push subscription: %w", err)
+		}
+		return nil
+	case errors.Is(err, sql.ErrNoRows):
+		// No existing row: insert. A concurrent first subscription can
+		// still race past the SELECT; re-check ownership on a unique
+		// violation instead of transferring the row.
+		_, err := db.ExecContext(ctx, database.ConvertPlaceholders(
+			`INSERT INTO gk_push_subscription (user_id, user_type, endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)`),
+			userID, userType, endpoint, p256dh, auth, time.Now().UTC())
+		if err != nil {
+			if reErr := db.QueryRowContext(ctx, database.ConvertPlaceholders(
+				`SELECT user_id, user_type FROM gk_push_subscription WHERE endpoint = ?`), endpoint).Scan(&ownerID, &ownerType); reErr == nil {
+				if ownerID != userID || ownerType != userType {
+					return ErrSubscriptionOwnedByOther
+				}
+				if _, uErr := db.ExecContext(ctx, database.ConvertPlaceholders(
+					`UPDATE gk_push_subscription SET p256dh = ?, auth = ?, created_at = ? WHERE endpoint = ? AND user_id = ? AND user_type = ?`),
+					p256dh, auth, time.Now().UTC(), endpoint, userID, userType); uErr != nil {
+					return fmt.Errorf("save push subscription: %w", uErr)
+				}
+				return nil
+			}
+			return fmt.Errorf("save push subscription: %w", err)
+		}
+		return nil
+	default:
 		return fmt.Errorf("save push subscription: %w", err)
 	}
-	return nil
 }
 
 // DeleteSubscriptionByEndpoint removes a push subscription by endpoint URL.

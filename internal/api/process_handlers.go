@@ -630,7 +630,7 @@ func handleAgentTicketProcessDialogGet(c *gin.Context) {
 		return
 	}
 
-	spec, err := svc.GetActivityDialog(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceAgent)
+	spec, err := svc.GetActivityDialogForUser(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceAgent, GetUserIDFromCtx(c, 0))
 	if err != nil {
 		respondProcessError(c, err)
 		return
@@ -673,7 +673,7 @@ func HandleAPIGetTicketProcessDialog(c *gin.Context) {
 		return
 	}
 
-	spec, err := svc.GetActivityDialog(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceAgent)
+	spec, err := svc.GetActivityDialogForUser(c.Request.Context(), ticketID, c.Param("dialog_id"), process.InterfaceAgent, GetUserIDFromCtx(c, 0))
 	if err != nil {
 		respondProcessError(c, err)
 		return

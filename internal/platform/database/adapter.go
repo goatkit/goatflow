@@ -74,29 +74,54 @@ func (p *PostgreSQLAdapter) InsertWithReturningTx(tx *sql.Tx, query string, args
 }
 
 func (p *PostgreSQLAdapter) Exec(db *sql.DB, query string, args ...interface{}) (sql.Result, error) {
-	// PostgreSQL handles $N placeholders and repeated references natively
-	return db.Exec(query, args...) // sql-converted: adapter contract; caller passes ConvertPlaceholders output
+	// sql-converted: adapter contract; convertQuestionMarksToDollar applies ? -> $N here
+	return db.Exec(convertQuestionMarksToDollar(query), args...)
 }
 
 func (p *PostgreSQLAdapter) ExecTx(tx *sql.Tx, query string, args ...interface{}) (sql.Result, error) {
-	// PostgreSQL handles $N placeholders and repeated references natively
-	return tx.Exec(query, args...) // sql-converted: adapter contract; caller passes ConvertPlaceholders output
+	// sql-converted: adapter contract; convertQuestionMarksToDollar applies ? -> $N here
+	return tx.Exec(convertQuestionMarksToDollar(query), args...)
 }
 
 func (p *PostgreSQLAdapter) Query(db *sql.DB, query string, args ...interface{}) (*sql.Rows, error) {
-	return db.Query(query, args...) // sql-converted: adapter contract; caller passes ConvertPlaceholders output
+	// sql-converted: adapter contract; convertQuestionMarksToDollar applies ? -> $N here
+	return db.Query(convertQuestionMarksToDollar(query), args...)
 }
 
 func (p *PostgreSQLAdapter) QueryTx(tx *sql.Tx, query string, args ...interface{}) (*sql.Rows, error) {
-	return tx.Query(query, args...) // sql-converted: adapter contract; caller passes ConvertPlaceholders output
+	// sql-converted: adapter contract; convertQuestionMarksToDollar applies ? -> $N here
+	return tx.Query(convertQuestionMarksToDollar(query), args...)
 }
 
 func (p *PostgreSQLAdapter) QueryRow(db *sql.DB, query string, args ...interface{}) *sql.Row {
-	return db.QueryRow(query, args...) // sql-converted: adapter contract; caller passes ConvertPlaceholders output
+	// sql-converted: adapter contract; convertQuestionMarksToDollar applies ? -> $N here
+	return db.QueryRow(convertQuestionMarksToDollar(query), args...)
 }
 
 func (p *PostgreSQLAdapter) QueryRowTx(tx *sql.Tx, query string, args ...interface{}) *sql.Row {
-	return tx.QueryRow(query, args...) // sql-converted: adapter contract; caller passes ConvertPlaceholders output
+	// sql-converted: adapter contract; convertQuestionMarksToDollar applies ? -> $N here
+	return tx.QueryRow(convertQuestionMarksToDollar(query), args...)
+}
+
+// convertQuestionMarksToDollar converts ? placeholders to PostgreSQL $N
+// placeholders. Queries that are already $N-converted (or contain a $
+// anywhere) are returned unchanged so conversion never doubles up.
+func convertQuestionMarksToDollar(query string) string {
+	if !strings.Contains(query, "?") || strings.Contains(query, "$") {
+		return query
+	}
+	var b strings.Builder
+	b.Grow(len(query) + 8)
+	n := 1
+	for _, c := range query {
+		if c == '?' {
+			fmt.Fprintf(&b, "$%d", n)
+			n++
+			continue
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
 }
 
 func (p *PostgreSQLAdapter) CaseInsensitiveLike(column, pattern string) string {
@@ -138,41 +163,39 @@ func (m *MySQLAdapter) InsertWithReturningTx(tx *sql.Tx, query string, args ...i
 }
 
 func (m *MySQLAdapter) Exec(db *sql.DB, query string, args ...interface{}) (sql.Result, error) {
-	// Expand args for repeated placeholders and convert $N to ?
-	expandedArgs := remapArgsForRepeatedPlaceholders(query, args)
-	convertedQuery := ConvertPlaceholders(query)
-	return db.Exec(convertedQuery, expandedArgs...)
+	query, args = prepareQueryForMySQL(query, args)
+	// sql-converted: adapter contract; prepareQueryForMySQL normalizes $N -> ?
+	return db.Exec(query, args...)
 }
 
 func (m *MySQLAdapter) ExecTx(tx *sql.Tx, query string, args ...interface{}) (sql.Result, error) {
-	// Expand args for repeated placeholders and convert $N to ?
-	expandedArgs := remapArgsForRepeatedPlaceholders(query, args)
-	query = ConvertPlaceholders(query)
-	return tx.Exec(query, expandedArgs...)
+	query, args = prepareQueryForMySQL(query, args)
+	// sql-converted: adapter contract; prepareQueryForMySQL normalizes $N -> ?
+	return tx.Exec(query, args...)
 }
 
 func (m *MySQLAdapter) Query(db *sql.DB, query string, args ...interface{}) (*sql.Rows, error) {
-	expandedArgs := remapArgsForRepeatedPlaceholders(query, args)
-	query = ConvertPlaceholders(query)
-	return db.Query(query, expandedArgs...)
+	query, args = prepareQueryForMySQL(query, args)
+	// sql-converted: adapter contract; prepareQueryForMySQL normalizes $N -> ?
+	return db.Query(query, args...)
 }
 
 func (m *MySQLAdapter) QueryTx(tx *sql.Tx, query string, args ...interface{}) (*sql.Rows, error) {
-	expandedArgs := remapArgsForRepeatedPlaceholders(query, args)
-	query = ConvertPlaceholders(query)
-	return tx.Query(query, expandedArgs...)
+	query, args = prepareQueryForMySQL(query, args)
+	// sql-converted: adapter contract; prepareQueryForMySQL normalizes $N -> ?
+	return tx.Query(query, args...)
 }
 
 func (m *MySQLAdapter) QueryRow(db *sql.DB, query string, args ...interface{}) *sql.Row {
-	expandedArgs := remapArgsForRepeatedPlaceholders(query, args)
-	query = ConvertPlaceholders(query)
-	return db.QueryRow(query, expandedArgs...)
+	query, args = prepareQueryForMySQL(query, args)
+	// sql-converted: adapter contract; prepareQueryForMySQL normalizes $N -> ?
+	return db.QueryRow(query, args...)
 }
 
 func (m *MySQLAdapter) QueryRowTx(tx *sql.Tx, query string, args ...interface{}) *sql.Row {
-	expandedArgs := remapArgsForRepeatedPlaceholders(query, args)
-	query = ConvertPlaceholders(query)
-	return tx.QueryRow(query, expandedArgs...)
+	query, args = prepareQueryForMySQL(query, args)
+	// sql-converted: adapter contract; prepareQueryForMySQL normalizes $N -> ?
+	return tx.QueryRow(query, args...)
 }
 
 func (m *MySQLAdapter) CaseInsensitiveLike(column, pattern string) string {
@@ -201,9 +224,11 @@ func (m *MySQLAdapter) IntervalAdd(timestamp string, amount int, unit string) st
 
 // Helper function to remove RETURNING clause from query.
 func removeReturningClause(query string) string {
-	// Remove RETURNING clause and everything after it
-	if idx := strings.Index(strings.ToUpper(query), "RETURNING"); idx != -1 {
-		query = strings.TrimSpace(query[:idx])
+	// Remove a standalone RETURNING clause and everything after it.
+	// Match only whitespace-delimited RETURNING (reReturning), so
+	// identifiers such as returning_value are preserved.
+	if loc := reReturning.FindStringIndex(query); loc != nil {
+		return strings.TrimSpace(query[:loc[0]])
 	}
 	return query
 }

@@ -149,6 +149,11 @@ tracing:
   enabled: false
   endpoint: ""
   protocol: "http/protobuf"
+  # Plaintext collectors only. With protocol "grpc", a bare host:port endpoint
+  # (no http:// scheme) dials TLS when insecure is false and spans are dropped
+  # silently (internal/platform/tracing/tracing.go: newExporter). Set
+  # insecure: true for plaintext collectors, or use an http:// endpoint (gRPC
+  # also goes plaintext then); leave false for https:// collectors.
   insecure: false
   serviceName: ""
   sampler: "parentbased_traceidratio"

@@ -28,6 +28,7 @@ services:
       GOATFLOW_WEBHOOK_ALLOW_PRIVATE_TARGETS: "true"
       # Keep rate limiting enabled by default; load tests sharing one test account set TEST_RATE_LIMIT_ENABLED=false
       RATE_LIMIT_ENABLED: "${TEST_RATE_LIMIT_ENABLED:-true}"
+      GOATFLOW_TRUSTED_PROXIES: ${GOATFLOW_TRUSTED_PROXIES:-}
     expose:
       - "8080"
     ports:
@@ -107,6 +108,7 @@ services:
       REDIS_PASSWORD: ${TEST_REDIS_PASSWORD}
       JWT_SECRET: ${JWT_SECRET}
       SESSION_SECRET: ${SESSION_SECRET}
+      GOATFLOW_TRUSTED_PROXIES: ${GOATFLOW_TRUSTED_PROXIES:-}
     expose:
       - "8080"
     ports:

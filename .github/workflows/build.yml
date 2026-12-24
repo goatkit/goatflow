@@ -326,6 +326,16 @@ jobs:
       - name: Lint chart
         run: helm lint charts/goatflow
 
+      # The default values leave tracing disabled, so lint alone never renders
+      # the OTEL env block; render it explicitly and assert the endpoint lands.
+      - name: Render chart with tracing enabled
+        run: |
+          helm template goatflow charts/goatflow \
+            --set tracing.enabled=true \
+            --set tracing.endpoint=http://otel:4318 > rendered-tracing.yaml
+          grep -q 'OTEL_EXPORTER_OTLP_ENDPOINT' rendered-tracing.yaml
+          grep -q 'http://otel:4318' rendered-tracing.yaml
+
       - name: Package chart
         run: |
           mkdir -p dist

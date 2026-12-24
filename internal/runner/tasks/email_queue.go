@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/smtp"
 	"net/textproto"
 	"strconv"
@@ -26,6 +27,14 @@ const (
 	MaxRetries = 5
 	// RetryDelayBase is the base delay for exponential backoff (in minutes).
 	RetryDelayBase = 5
+	// terminalRetryDelay parks an email that has exhausted MaxRetries far
+	// in the future: GetPending only picks due_time IS NULL or past rows,
+	// so a nil due_time (the old terminal value) retried every 30 s
+	// forever. Cleanup removes such rows once they are a week old.
+	terminalRetryDelay = 365 * 24 * time.Hour
+	// smtpDialTimeout bounds establishing the SMTP connection when the
+	// caller's context carries no deadline.
+	smtpDialTimeout = 30 * time.Second
 )
 
 // EmailQueueTask processes emails from the mail queue.
@@ -200,7 +209,7 @@ func (t *EmailQueueTask) sendEmail(ctx context.Context, email *mailqueue.MailQue
 		done(retErr)
 	}()
 
-	client, err := dialSMTPClient(t.cfg)
+	client, err := dialSMTPClient(ctx, t.cfg)
 	if err != nil {
 		code, msg := smtpStatus(err, t.cfg)
 		return code, stringPtr(msg), err
@@ -272,10 +281,13 @@ func (t *EmailQueueTask) sendEmail(ctx context.Context, email *mailqueue.MailQue
 }
 
 // calculateNextRetryTime calculates the next retry time using exponential backoff.
+// Once MaxRetries is reached the email is parked terminalRetryDelay into the
+// future instead of returning nil: a nil due_time means "freshly queued" to
+// GetPending, so terminal failures would otherwise be retried forever.
 func (t *EmailQueueTask) calculateNextRetryTime(attempts int) *time.Time {
 	if attempts >= MaxRetries {
-		// Don't schedule further retries
-		return nil
+		nextTime := time.Now().Add(terminalRetryDelay)
+		return &nextTime
 	}
 
 	// Exponential backoff: 5min, 25min, 125min, 625min, 3125min (about 2 days)
@@ -333,7 +345,10 @@ func smtpStatus(err error, cfg *config.EmailConfig) (*int, string) {
 	return nil, err.Error()
 }
 
-func dialSMTPClient(cfg *config.EmailConfig) (*smtp.Client, error) {
+func dialSMTPClient(ctx context.Context, cfg *config.EmailConfig) (*smtp.Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	mode := cfg.EffectiveTLSMode()
 	addr := cfg.SMTP.Host + ":" + strconv.Itoa(cfg.SMTP.Port)
 	tlsConfig := &tls.Config{
@@ -341,30 +356,45 @@ func dialSMTPClient(cfg *config.EmailConfig) (*smtp.Client, error) {
 		InsecureSkipVerify: cfg.SMTP.SkipVerify, // #nosec G402 -- opt-in operator setting (email SMTP skip_verify) for self-signed relays; defaults to false
 	}
 
-	switch mode {
-	case "smtps":
-		conn, err := tls.Dial("tcp", addr, tlsConfig)
-		if err != nil {
+	// Bound the dial (and, for implicit TLS, the handshake) by the
+	// caller's deadline when it has one, else by smtpDialTimeout, and
+	// abort promptly when ctx is cancelled.
+	dialTimeout := smtpDialTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining > 0 && remaining < dialTimeout {
+			dialTimeout = remaining
+		}
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if mode == "smtps" {
+		tlsConn := tls.Client(conn, tlsConfig)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = tlsConn.Close()
 			return nil, err
 		}
-		client, err := smtp.NewClient(conn, cfg.SMTP.Host)
+		client, err := smtp.NewClient(tlsConn, cfg.SMTP.Host)
 		if err != nil {
+			_ = tlsConn.Close()
 			return nil, err
-		}
-		return client, nil
-	default:
-		client, err := smtp.Dial(addr)
-		if err != nil {
-			return nil, err
-		}
-		if mode == "starttls" {
-			if err := client.StartTLS(tlsConfig); err != nil {
-				_ = client.Close()
-				return nil, err
-			}
 		}
 		return client, nil
 	}
+	client, err := smtp.NewClient(conn, cfg.SMTP.Host)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if mode == "starttls" {
+		if err := client.StartTLS(tlsConfig); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
+	return client, nil
 }
 
 // loginAuth implements SMTP LOGIN authentication.

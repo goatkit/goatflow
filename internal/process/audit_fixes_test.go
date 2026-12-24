@@ -50,7 +50,7 @@ func auditNewSQLiteDB(t *testing.T) *sql.DB {
 		`CREATE TABLE gk_custom_field_def (id INTEGER PRIMARY KEY, name TEXT, label TEXT, entity_type TEXT,
 			field_type TEXT, owner_type TEXT, owner_name TEXT, migrated_from INTEGER, section TEXT,
 			field_order INTEGER, description TEXT, placeholder TEXT, required INTEGER, config TEXT,
-			valid_id INTEGER, create_time TEXT, create_by INTEGER, change_time TEXT, change_by INTEGER)`,
+			valid_id INTEGER, create_time TIMESTAMP, create_by INTEGER, change_time TIMESTAMP, change_by INTEGER)`,
 		`CREATE TABLE pm_process (id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT, name TEXT,
 			state_entity_id TEXT, layout TEXT, config TEXT, create_time TIMESTAMP, create_by INTEGER,
 			change_time TIMESTAMP, change_by INTEGER)`,
@@ -161,7 +161,7 @@ func TestExecuteTransitionAction_UnknownModuleErrors(t *testing.T) {
 		Config:   TransitionActionConfig{Module: "Kernel::System::ProcessManagement::TransitionAction::NoSuchModule"},
 	}
 	// Unknown modules error before any DB access, so q may be nil.
-	_, err := svc.executeSingleTransitionAction(context.Background(), nil, &models.Ticket{ID: 1}, nil, nil, ta, 1, time.Now().UTC())
+	_, err := svc.executeSingleTransitionAction(context.Background(), nil, &models.Ticket{ID: 1}, nil, ta, 1, time.Now().UTC())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "NoSuchModule")
 }
@@ -258,13 +258,13 @@ func TestWriteOTRSDynamicFieldValue_RollsBackOnInsertFailure(t *testing.T) {
 	svc := &Service{repo: NewRepository(db)}
 	df := otrsDynamicFieldDef{ID: 1, Name: "AuditField", FieldType: "Text"}
 
-	require.NoError(t, svc.writeOTRSDynamicFieldValue(context.Background(), 1, preparedDynamicFieldWrite{Field: df, RawText: "old"}))
+	require.NoError(t, svc.writeOTRSDynamicFieldValue(context.Background(), db, 1, preparedDynamicFieldWrite{Field: df, RawText: "old"}))
 
 	// sql-converted: sqlite trigger DDL; body contains ';' the stacked-query guard rejects
 	_, err := db.Exec(`CREATE TRIGGER fail_df_insert BEFORE INSERT ON dynamic_field_value BEGIN SELECT RAISE(ABORT, 'boom'); END`)
 	require.NoError(t, err)
 
-	err = svc.writeOTRSDynamicFieldValue(context.Background(), 1, preparedDynamicFieldWrite{Field: df, RawText: "new"})
+	err = svc.writeOTRSDynamicFieldValue(context.Background(), db, 1, preparedDynamicFieldWrite{Field: df, RawText: "new"})
 	require.Error(t, err)
 
 	var count int

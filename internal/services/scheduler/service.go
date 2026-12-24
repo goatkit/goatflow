@@ -65,6 +65,12 @@ type Service struct {
 	valkey           *cache.RedisCache
 	// lock makes each run happen on one replica only; nil without a DB.
 	lock *jobLock
+	// running guards against overlapping runs of the same slug on this
+	// process: the DB claim only holds until halfway to the next tick,
+	// so a slow handler (e.g. escalation-check, 120s timeout on a 60s
+	// interval) would otherwise run concurrently with itself.
+	running   map[string]struct{}
+	runningMu sync.Mutex
 	// escalation is the escalation engine, kept between runs (see handlers.go).
 	escalation escalationEngine
 }
@@ -131,6 +137,7 @@ func NewService(db *sql.DB, opts ...Option) *Service {
 	}
 
 	s := &Service{
+		running:          make(map[string]struct{}),
 		db:               db,
 		ticketRepo:       ticketRepo,
 		emailRepo:        emailRepo,
@@ -249,6 +256,27 @@ func (s *Service) addJobLocked(job *models.ScheduledJob) error {
 }
 
 func (s *Service) executeJob(slug string, entryID cron.EntryID) {
+	// Per-slug in-flight guard: a second firing while a run is still in
+	// progress is dropped, not queued. Without it, jobs whose handler
+	// outlives half their interval overlap and re-raise the same events
+	// (escalation-check's check-then-insert history rows). The DB claim
+	// in claimRun only separates replicas for half the interval.
+	s.runningMu.Lock()
+	if s.running == nil {
+		s.running = make(map[string]struct{})
+	}
+	if _, inFlight := s.running[slug]; inFlight {
+		s.runningMu.Unlock()
+		return
+	}
+	s.running[slug] = struct{}{}
+	s.runningMu.Unlock()
+	defer func() {
+		s.runningMu.Lock()
+		delete(s.running, slug)
+		s.runningMu.Unlock()
+	}()
+
 	job := s.jobSnapshot(slug)
 	if job == nil {
 		return

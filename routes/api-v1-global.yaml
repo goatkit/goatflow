@@ -40,24 +40,28 @@ spec:
           method: GET
           handler: HandleListTicketsAPI
           middleware:
+              - scope_tickets_read
               - customer_or_queue_ro # agents: ro on some queue; customers: own tickets only (handler filter)
           description: "List tickets"
         - path: /tickets/:id
           method: GET
           handler: HandleGetTicketAPI
           middleware:
+              - scope_tickets_read
               - ticket_access_customer_ro # agents: ro on the ticket's queue; customers: own ticket
           description: "Get ticket by ID"
         - path: /tickets/:id/articles
           method: GET
           handler: HandleListArticlesAPI
           middleware:
+              - scope_articles_read
               - ticket_access_customer_ro # handler hides internal articles from customers
           description: "Get ticket articles"
         - path: /tickets/:id/articles/:article_id
           method: GET
           handler: HandleGetArticleAPI
           middleware:
+              - scope_articles_read
               - ticket_access_customer_ro # handler hides internal articles from customers
           description: "Get specific article"
 ---
@@ -79,24 +83,28 @@ spec:
           method: POST
           handler: HandleCreateTicketAPI
           middleware:
+              - scope_tickets_write
               - queue_access_create # Require create access to target queue
           description: "Create ticket"
         - path: /tickets/:id
           method: PUT
           handler: HandleUpdateTicketAPI
           middleware:
+              - scope_tickets_write
               - ticket_access_rw # Require read-write access to ticket's queue
           description: "Update ticket"
         - path: /tickets/:id
           method: DELETE
           handler: HandleDeleteTicketAPI
           middleware:
+              - scope_tickets_delete
               - ticket_access_rw # Require read-write access to ticket's queue
           description: "Delete ticket"
         - path: /tickets/:id/reopen
           method: POST
           handler: HandleReopenTicketAPI
           middleware:
+              - scope_tickets_write
               - ticket_access_rw # Require read-write access
           description: "Reopen ticket"
         # Time accounting endpoint
@@ -104,6 +112,7 @@ spec:
           method: POST
           handler: handleAddTicketTime
           middleware:
+              - scope_articles_write
               - ticket_access_note # Require note permission
           description: "Add time accounting entry to ticket"
         # Article endpoints (GET routes are in api-v1-customer-readable)
@@ -111,6 +120,7 @@ spec:
           method: POST
           handler: HandleCreateArticleAPI
           middleware:
+              - scope_articles_write
               - ticket_access_note # Require note permission
           description: "Add article to ticket"
         # Internal notes endpoints
@@ -118,61 +128,76 @@ spec:
           method: GET
           handler: HandleGetInternalNotes
           middleware:
+              - scope_articles_read
               - ticket_access_ro # Require read access
           description: "Get internal notes for a ticket"
         - path: /tickets/:id/internal-notes
           method: POST
           handler: HandleCreateInternalNote
           middleware:
+              - scope_articles_write
               - ticket_access_note # Require note permission
           description: "Create internal note for a ticket"
         - path: /tickets/:id/internal-notes/:note_id
           method: PUT
           handler: HandleUpdateInternalNote
           middleware:
+              - scope_articles_write
               - ticket_access_note # Require note permission
           description: "Update internal note"
         - path: /tickets/:id/internal-notes/:note_id
           method: DELETE
           handler: HandleDeleteInternalNote
           middleware:
+              - scope_articles_write
               - ticket_access_note # Require note permission
           description: "Delete internal note"
         # User endpoints
         - path: /users
           method: GET
           handler: HandleListUsersAPI
+          middleware:
+              - scope_users_read
           description: "List users"
         - path: /users/:id
           method: GET
           handler: HandleGetUserAPI
+          middleware:
+              - scope_users_read
           description: "Get user by ID"
         - path: /users/me
           method: GET
           handler: HandleUserMeAPI
+          middleware:
+              - scope_users_read
           description: "Get current user"
         # Group endpoints
         - path: /groups
           method: GET
           handler: HandleListGroupsAPI
+          middleware:
+              - scope_users_read
           description: "List groups"
         # Queue endpoints
         - path: /queues
           method: GET
           handler: HandleListQueuesAPI
           middleware:
+              - scope_queues_read
               - queue_ro # Require read access to at least one queue
           description: "List queues"
         - path: /queues/:id
           method: GET
           handler: HandleGetQueueAPI
           middleware:
+              - scope_queues_read
               - queue_access_ro # Require read access to the specific queue
           description: "Get queue by ID"
         - path: /queues/:id/agents
           method: GET
           handler: HandleGetQueueAgentsAPI
           middleware:
+              - scope_queues_read
               - queue_access_ro # Require read access to the specific queue
           description: "Get agents with permissions for queue"
         # Priority endpoints
@@ -180,28 +205,33 @@ spec:
           method: GET
           handler: HandleListPrioritiesAPI
           middleware:
+              - scope_tickets_read
           description: "List priorities"
         - path: /priorities/:id
           method: GET
           handler: HandleGetPriorityAPI
           middleware:
+              - scope_tickets_read
           description: "Get priority by ID"
         - path: /priorities
           method: POST
           handler: HandleCreatePriorityAPI
           middleware:
+              - scope_admin
               - admin
           description: "Create priority (admin only)"
         - path: /priorities/:id
           method: PUT
           handler: HandleUpdatePriorityAPI
           middleware:
+              - scope_admin
               - admin
           description: "Update priority (admin only)"
         - path: /priorities/:id
           method: DELETE
           handler: HandleDeletePriorityAPI
           middleware:
+              - scope_admin
               - admin
           description: "Invalidate priority (admin only)"
         # Types, states, and services
@@ -209,64 +239,75 @@ spec:
           method: GET
           handler: HandleListTypesAPI
           middleware:
+              - scope_tickets_read
           description: "List ticket types"
         - path: /states
           method: GET
           handler: HandleListStatesAPI
           middleware:
+              - scope_tickets_read
           description: "List ticket states"
         - path: /services
           method: GET
           handler: HandleListServicesAPI
           middleware:
+              - scope_tickets_read
           description: "List services"
         # Statistics (agent-only; counts cover only the queues the caller can read)
         - path: /statistics/dashboard
           method: GET
           handler: HandleDashboardStatisticsAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Dashboard statistics (ticket counts by state, queue, priority; recent tickets)"
         - path: /statistics/trends
           method: GET
           handler: HandleTicketTrendsAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Ticket created/closed trends (daily or monthly)"
         - path: /statistics/agents
           method: GET
           handler: HandleAgentPerformanceAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Agent performance (tickets assigned/closed, articles written)"
         - path: /statistics/queues
           method: GET
           handler: HandleQueueMetricsAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Queue metrics (total, open, backlog)"
         - path: /statistics/analytics
           method: GET
           handler: HandleTimeBasedAnalyticsAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Ticket distribution by hour of day or day of week"
         - path: /statistics/customers
           method: GET
           handler: HandleCustomerStatisticsAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Customer statistics (top customers, activity)"
         - path: /statistics/export
           method: GET
           handler: HandleExportStatisticsAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Export statistics summary or ticket list as JSON or CSV"
         - path: /ticket-states/statistics
           method: GET
           handler: HandleTicketStateStatisticsAPI
           middleware:
+              - scope_tickets_read
               - queue_ro # Require read access to at least one queue
           description: "Ticket counts per ticket state"
         # Ticket attribute relations evaluation (for form filtering)
@@ -274,41 +315,48 @@ spec:
           method: GET
           handler: handleAPITicketAttributeRelationsEvaluate
           middleware:
+              - scope_tickets_read
           description: "Evaluate ticket attribute relations for filtering dropdowns"
         # Search endpoints
         - path: /search
           method: POST
           handler: HandleSearchAPI
           middleware:
+              - scope_tickets_read
           description: "Search tickets"
         - path: /search/reindex
           method: POST
           handler: HandleReindexAPI
           middleware:
+              - scope_admin
               - admin
           description: "Trigger search reindex (admin only)"
         - path: /search/health
           method: GET
           handler: HandleSearchHealthAPI
           middleware:
+              - scope_tickets_read
           description: "Search health"
         # User mutations (agent account management: admins only)
         - path: /users
           method: POST
           handler: HandleCreateUserAPI
           middleware:
+              - scope_admin
               - admin
           description: "Create user"
         - path: /users/:id
           method: PUT
           handler: HandleUpdateUserAPI
           middleware:
+              - scope_admin
               - admin
           description: "Update user"
         - path: /users/:id
           method: DELETE
           handler: HandleDeleteUserAPI
           middleware:
+              - scope_admin
               - admin
           description: "Delete user"
         # Article mutations
@@ -316,12 +364,14 @@ spec:
           method: PUT
           handler: HandleUpdateArticleAPI
           middleware:
+              - scope_articles_write
               - ticket_access_rw # Require rw on the ticket's queue
           description: "Update article"
         - path: /tickets/:id/articles/:article_id
           method: DELETE
           handler: HandleDeleteArticleAPI
           middleware:
+              - scope_articles_write
               - ticket_access_rw # Require rw on the ticket's queue
           description: "Delete article"
         # Queue mutations and extras (admin only: queue.group_id decides who can see a queue)
@@ -329,36 +379,42 @@ spec:
           method: POST
           handler: HandleCreateQueueAPI
           middleware:
+              - scope_admin
               - admin
           description: "Create queue (admin only)"
         - path: /queues/:id
           method: PUT
           handler: HandleUpdateQueueAPI
           middleware:
+              - scope_admin
               - admin
           description: "Update queue, including its group (admin only)"
         - path: /queues/:id
           method: DELETE
           handler: HandleDeleteQueueAPI
           middleware:
+              - scope_admin
               - admin
           description: "Delete queue (admin only)"
         - path: /queues/:id/stats
           method: GET
           handler: HandleGetQueueStatsAPI
           middleware:
+              - scope_queues_read
               - queue_access_ro # Require read access to the specific queue
           description: "Queue ticket statistics"
         - path: /queues/:id/groups
           method: POST
           handler: HandleAssignQueueGroupAPI
           middleware:
+              - scope_admin
               - admin
           description: "Set the queue's group (admin only)"
         - path: /queues/:id/groups/:group_id
           method: DELETE
           handler: HandleRemoveQueueGroupAPI
           middleware:
+              - scope_admin
               - admin
           description: "Remove the queue's group: always rejected, a queue must have a group (admin only)"
         # Email identity endpoints
@@ -366,51 +422,60 @@ spec:
           method: GET
           handler: HandleListSystemAddressesAPI
           middleware:
+              - scope_tickets_read
           description: "List system addresses"
         - path: /system-addresses
           method: POST
           handler: HandleCreateSystemAddressAPI
           middleware:
+              - scope_admin
               - admin
           description: "Create system address (admin only)"
         - path: /system-addresses/:id
           method: PUT
           handler: HandleUpdateSystemAddressAPI
           middleware:
+              - scope_admin
               - admin
           description: "Update system address (admin only)"
         - path: /salutations
           method: GET
           handler: HandleListSalutationsAPI
           middleware:
+              - scope_tickets_read
           description: "List salutations"
         - path: /salutations
           method: POST
           handler: HandleCreateSalutationAPI
           middleware:
+              - scope_admin
               - admin
           description: "Create salutation (admin only)"
         - path: /salutations/:id
           method: PUT
           handler: HandleUpdateSalutationAPI
           middleware:
+              - scope_admin
               - admin
           description: "Update salutation (admin only)"
         - path: /signatures
           method: GET
           handler: HandleListSignaturesAPI
           middleware:
+              - scope_tickets_read
           description: "List signatures"
         - path: /signatures
           method: POST
           handler: HandleCreateSignatureAPI
           middleware:
+              - scope_admin
               - admin
           description: "Create signature (admin only)"
         - path: /signatures/:id
           method: PUT
           handler: HandleUpdateSignatureAPI
           middleware:
+              - scope_admin
               - admin
           description: "Update signature (admin only)"
         # Markdown rendering (plugins use this for live preview panes; bare
@@ -419,139 +484,171 @@ spec:
           method: POST
           handler: HandleMarkdownRenderAPI
           middleware:
+              - scope_tickets_read
           description: "Render markdown to sanitized HTML"
 
         # Custom Fields (GoatKit PaaS Core)
         - path: /custom-fields/definitions
           method: GET
           handler: handleAPIListCustomFieldDefs
+          middleware:
+              - scope_tickets_read
           description: "List custom field definitions"
         - path: /custom-fields/definitions/:id
           method: GET
           handler: handleAPIGetCustomFieldDef
+          middleware:
+              - scope_tickets_read
           description: "Get custom field definition"
         - path: /custom-fields/definitions
           method: POST
           handler: handleCreateCustomField
           middleware:
+              - scope_admin
               - admin
           description: "Create custom field definition (admin only)"
         - path: /custom-fields/definitions/:id
           method: PUT
           handler: handleUpdateCustomField
           middleware:
+              - scope_admin
               - admin
           description: "Update custom field definition (admin only)"
         - path: /custom-fields/definitions/:id
           method: DELETE
           handler: handleDeleteCustomField
           middleware:
+              - scope_admin
               - admin
           description: "Soft-delete custom field definition (admin only)"
         - path: /custom-fields/values/:entity_type/:id
           method: GET
           handler: handleAPIGetCustomFieldValues
+          middleware:
+              - scope_tickets_read
           description: "Get custom field values for entity"
         - path: /custom-fields/values/:entity_type/:id
           method: PUT
           handler: handleAPISetCustomFieldValues
+          middleware:
+              - scope_tickets_write
           description: "Set custom field values for entity"
         - path: /custom-fields/query
           method: POST
           handler: handleAPIQueryCustomFields
+          middleware:
+              - scope_tickets_read
           description: "Query entities by custom field values"
 
         # Organisations
         - path: /session/orgs
           method: GET
           handler: handleListUserOrgs
+          middleware:
+              - scope_tickets_read
           description: "List current user's organisations"
         - path: /session/org
           method: POST
           handler: handleSwitchOrg
+          middleware:
+              - scope_tickets_read
           description: "Switch active organisation"
         - path: /organisations
           method: GET
           handler: handleAPIListOrgs
           middleware:
+              - scope_admin
               - admin
           description: "List all organisations (admin only)"
         - path: /organisations
           method: POST
           handler: handleAPICreateOrg
           middleware:
+              - scope_admin
               - admin
           description: "Create organisation (admin only)"
         - path: /organisations/:id
           method: PUT
           handler: handleAPIUpdateOrg
           middleware:
+              - scope_admin
               - admin
           description: "Update organisation (admin only)"
         - path: /organisations/:id
           method: DELETE
           handler: handleAPIDeleteOrg
           middleware:
+              - scope_admin
               - admin
           description: "Delete organisation (admin only)"
         - path: /organisations/:id/members
           method: GET
           handler: handleAPIListMembers
           middleware:
+              - scope_admin
               - admin
           description: "List organisation members"
         - path: /organisations/:id/members
           method: POST
           handler: handleAPIAddMember
           middleware:
+              - scope_admin
               - admin
           description: "Add member to organisation"
         - path: /organisations/:id/members/:member_id
           method: DELETE
           handler: handleAPIRemoveMember
           middleware:
+              - scope_admin
               - admin
           description: "Remove member from organisation"
         - path: /organisations/:id/plugin-access
           method: GET
           handler: handleAPIListOrgPluginAccess
           middleware:
+              - scope_admin
               - admin
           description: "List plugin-access bindings for an organisation"
         - path: /organisations/:id/plugin-access
           method: POST
           handler: handleAPISetOrgPluginAccess
           middleware:
+              - scope_admin
               - admin
           description: "Set or replace plugin-access binding for an organisation"
         - path: /organisations/:id/plugin-access/:plugin
           method: DELETE
           handler: handleAPIDeleteOrgPluginAccess
           middleware:
+              - scope_admin
               - admin
           description: "Disable a plugin for an organisation"
         - path: /organisations/:id/captive-plugin
           method: POST
           handler: handleAPISetCaptivePlugin
           middleware:
+              - scope_admin
               - admin
           description: "Set or clear the captive plugin for an organisation"
         - path: /organisations/:id/config
           method: GET
           handler: handleAPIListOrgConfigs
           middleware:
+              - scope_admin
               - admin
           description: "List per-org config overrides"
         - path: /organisations/:id/config
           method: PUT
           handler: handleAPISetOrgConfig
           middleware:
+              - scope_admin
               - admin
           description: "Set per-org config override"
         - path: /organisations/:id/config/:name
           method: DELETE
           handler: handleAPIDeleteOrgConfig
           middleware:
+              - scope_admin
               - admin
           description: "Remove per-org config override"
 
@@ -560,6 +657,7 @@ spec:
           method: POST
           handler: HandleAdminExecuteSQL
           middleware:
+              - scope_admin
               - admin
           description: "Execute read-only SQL query (SELECT, DESCRIBE, EXPLAIN, SHOW TABLES/COLUMNS — admin only)"
 
@@ -567,114 +665,141 @@ spec:
         - path: /processes
           method: GET
           handler: HandleAPIListProcesses
+          middleware:
+              - scope_tickets_read
           description: "List process definitions"
         - path: /processes/import
           method: POST
           handler: HandleAPIImportProcess
           middleware:
+              - scope_admin
               - admin
           description: "Import or dry-run validate an OTRS process YAML export (admin only)"
         - path: /processes/pipelines
           method: POST
           handler: HandleAPICreatePipeline
           middleware:
+              - scope_admin
               - admin
           description: "Create a multi-stage workflow pipeline with conditional transitions and actions (admin only)"
         - path: /process-templates
           method: GET
           handler: HandleAPIListProcessTemplates
+          middleware:
+              - scope_tickets_read
           description: "List process ticket templates"
         - path: /process-templates
           method: POST
           handler: HandleAPICreateProcessTemplate
           middleware:
+              - scope_admin
               - admin
           description: "Create a process ticket template (admin only)"
         - path: /process-templates/:entity_id
           method: GET
           handler: HandleAPIGetProcessTemplate
+          middleware:
+              - scope_tickets_read
           description: "Get process ticket template by entity_id"
         - path: /process-templates/:entity_id
           method: PUT
           handler: HandleAPIUpdateProcessTemplate
           middleware:
+              - scope_admin
               - admin
           description: "Update a process ticket template (admin only)"
         - path: /process-templates/:entity_id
           method: DELETE
           handler: HandleAPIDeleteProcessTemplate
           middleware:
+              - scope_admin
               - admin
           description: "Delete a process ticket template (admin only)"
         - path: /process-templates/:entity_id/instantiate
           method: POST
           handler: HandleAPIInstantiateProcessTemplate
           middleware:
+              - scope_tickets_write
               - queue_create # Handler verifies create permission on resolved target queue
           description: "Create a ticket from a process template and optionally start the workflow"
         - path: /processes/:entity_id
           method: GET
           handler: HandleAPIGetProcess
+          middleware:
+              - scope_tickets_read
           description: "Get process definition graph by entity_id"
         - path: /processes/:entity_id/pipeline
           method: GET
           handler: HandleAPIGetProcessPipeline
+          middleware:
+              - scope_tickets_read
           description: "Get pipeline stages and enrolled ticket progress board"
         - path: /processes/:entity_id/sla
           method: GET
           handler: HandleAPIGetProcessSLAs
+          middleware:
+              - scope_tickets_read
           description: "Get per-step SLA deadlines for a process"
         - path: /processes/:entity_id/sla
           method: PUT
           handler: HandleAPIUpdateProcessSLAs
           middleware:
+              - scope_admin
               - admin
           description: "Update per-step SLA deadlines for a process (admin only)"
         - path: /processes/:entity_id
           method: DELETE
           handler: HandleAPIDeleteProcess
           middleware:
+              - scope_admin
               - admin
           description: "Delete a process definition (admin only)"
         - path: /tickets/:id/process
           method: GET
           handler: HandleAPIGetTicketProcess
           middleware:
+              - scope_tickets_read
               - ticket_access_ro
           description: "Get ticket's current process activity and available transitions"
         - path: /tickets/:id/process/start
           method: POST
           handler: HandleAPIStartTicketProcess
           middleware:
+              - scope_tickets_write
               - ticket_access_rw
           description: "Start a process on an existing ticket"
         - path: /tickets/:id/process/step
           method: POST
           handler: HandleAPIStepTicketProcess
           middleware:
+              - scope_tickets_write
               - ticket_access_rw
           description: "Step a ticket along a process transition"
         - path: /tickets/:id/process/evaluate
           method: POST
           handler: HandleAPIEvaluateTicketProcess
           middleware:
+              - scope_tickets_write
               - ticket_access_rw
           description: "Evaluate conditional transitions on a ticket and execute matching transition actions"
         - path: /tickets/:id/process/pipeline
           method: GET
           handler: HandleAPIGetTicketPipelineProgress
           middleware:
+              - scope_tickets_read
               - ticket_access_ro
           description: "Get ticket's ordered multi-stage pipeline progress"
         - path: /tickets/:id/process/dialogs/:dialog_id
           method: GET
           handler: HandleAPIGetTicketProcessDialog
           middleware:
+              - scope_tickets_read
               - ticket_access_ro
           description: "Get process activity dialog field spec for a ticket"
         - path: /tickets/:id/process/dialogs/:dialog_id
           method: POST
           handler: HandleAPISubmitTicketProcessDialog
           middleware:
+              - scope_tickets_write
               - ticket_access_rw
           description: "Submit a process activity dialog for a ticket"

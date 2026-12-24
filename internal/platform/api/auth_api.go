@@ -14,6 +14,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/audit"
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/httpcookie"
 	"github.com/goatkit/goatflow/internal/platform/middleware"
 	platformmodels "github.com/goatkit/goatflow/internal/platform/models"
 	"github.com/goatkit/goatflow/internal/platform/service"
@@ -167,7 +168,7 @@ func recordAPILogin(c *gin.Context, user *platformmodels.User, login, outcome st
 // row (ID 0, static providers) cannot enrol one.
 func secondFactorRequired(db *sql.DB, user *platformmodels.User) (bool, error) {
 	totp := service.NewTOTPService(db, "GoatFlow")
-	if user.Role == "Customer" {
+	if strings.EqualFold(user.Role, "Customer") {
 		enabled, _, err := totp.LoginStatusForCustomer(user.Login)
 		if err != nil || enabled {
 			return enabled, err
@@ -267,11 +268,31 @@ func HandleRefreshTokenAPI(c *gin.Context) {
 	c.JSON(http.StatusOK, tokenPairResponse(user, accessToken, refreshToken))
 }
 
-// HandleLogoutAPI logs out a user (client-side token removal). No YAML route
-// uses it.
+// HandleLogoutAPI logs out a user: it kills the session bound to the
+// presented token (and any session cookies), so the token stops working
+// instead of remaining valid until expiry. Without a valid token it is a
+// harmless no-op success for clients that only clear local state.
 func HandleLogoutAPI(c *gin.Context) {
-	// In a JWT-based system, logout is typically handled client-side
-	// We could implement token blacklisting here if needed
+	if token := middleware.ExtractToken(c); token != "" && !middleware.IsAPIToken(token) {
+		if jwtManager := getJWTManager(); jwtManager != nil {
+			if claims, err := jwtManager.ValidateToken(token); err == nil && claims != nil && claims.SessionID != "" {
+				if sessionSvc := shared.GetSessionService(); sessionSvc != nil {
+					_ = sessionSvc.KillSession(claims.SessionID)
+				}
+			}
+		}
+	}
+	if sessionSvc := shared.GetSessionService(); sessionSvc != nil {
+		for _, name := range []string{"session_id", "customer_session_id"} {
+			if sessionID, err := c.Cookie(name); err == nil && sessionID != "" {
+				_ = sessionSvc.KillSession(sessionID)
+			}
+		}
+	}
+	for _, name := range []string{"auth_token", "access_token", "token", "refresh_token", "session_id",
+		"customer_auth_token", "customer_access_token", "customer_session_id"} {
+		httpcookie.SetAuth(c, name, "", -1)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -282,43 +303,4 @@ func HandleLogoutAPI(c *gin.Context) {
 // ExtractToken delegates to the canonical middleware.ExtractToken.
 func ExtractToken(c *gin.Context) string {
 	return middleware.ExtractToken(c)
-}
-
-// JWTAuthMiddleware is a middleware that requires JWT authentication.
-func JWTAuthMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		token := ExtractToken(c)
-		if token == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"success": false,
-				"error":   "Missing authorization token",
-			})
-			c.Abort()
-			return
-		}
-
-		// Validate the token and the session it names
-		claims, err := getJWTManager().ValidateToken(token)
-		if err != nil || !middleware.VerifySession(c, claims) {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"success": false,
-				"error":   "Invalid or expired token",
-			})
-			c.Abort()
-			return
-		}
-
-		// Set user information in context
-		c.Set("user_id", int(claims.UserID))
-		c.Set("user_email", claims.Email)
-		c.Set("user_role", claims.Role)
-		c.Set("claims", claims)
-		c.Set("isInAdminGroup", claims.IsAdmin)
-
-		if !middleware.AllowSessionAPIRequest(c) {
-			return
-		}
-
-		c.Next()
-	}
 }

@@ -15,13 +15,18 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/tracing"
 )
 
+// mysqlOpenSQL opens a *sql.DB; a package-level seam so tests can substitute
+// a mock driver without a live MySQL server.
+var mysqlOpenSQL = tracing.OpenSQL
+
 // MySQLService implements DatabaseService for MySQL.
 type MySQLService struct {
-	mu      sync.RWMutex
-	config  *registry.ServiceConfig
-	db      *sql.DB
-	health  *registry.ServiceHealth
-	metrics *registry.ServiceMetrics
+	mu        sync.RWMutex
+	connectMu sync.Mutex
+	config    *registry.ServiceConfig
+	db        *sql.DB
+	health    *registry.ServiceHealth
+	metrics   *registry.ServiceMetrics
 }
 
 // NewMySQLService creates a new MySQL service instance.
@@ -40,6 +45,13 @@ func NewMySQLService(config *registry.ServiceConfig) (DatabaseService, error) {
 
 // Connect establishes connection to MySQL.
 func (s *MySQLService) Connect(ctx context.Context) error {
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
+	return s.doConnect(ctx)
+}
+
+// doConnect performs the connection work; callers must hold connectMu.
+func (s *MySQLService) doConnect(ctx context.Context) error {
 	s.mu.RLock()
 	cfg := s.config
 	s.mu.RUnlock()
@@ -50,7 +62,7 @@ func (s *MySQLService) Connect(ctx context.Context) error {
 
 	connStr := buildMySQLConnectionString(cfg)
 
-	db, err := tracing.OpenSQL("mysql", connStr)
+	db, err := mysqlOpenSQL("mysql", connStr)
 	if err != nil {
 		s.mu.Lock()
 		s.health.Status = registry.StatusUnhealthy
@@ -84,6 +96,7 @@ func (s *MySQLService) Connect(ctx context.Context) error {
 	defer cancel()
 
 	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
 		s.mu.Lock()
 		s.health.Status = registry.StatusUnhealthy
 		s.health.Error = err.Error()
@@ -119,23 +132,33 @@ func (s *MySQLService) Disconnect(ctx context.Context) error {
 	return nil
 }
 
-// GetDB returns the underlying database connection.
+// GetDB returns the underlying database connection, lazily connecting on
+// first use. The lazy connect is single-flighted: concurrent first callers
+// share one connection attempt and all receive the same live pool instead
+// of a later caller closing an earlier caller's pool.
 func (s *MySQLService) GetDB() *sql.DB {
 	s.mu.RLock()
 	db := s.db
 	s.mu.RUnlock()
-
-	if db == nil {
-		if err := s.Connect(context.Background()); err != nil {
-			log.Printf("database: mysql connect failed: %v", err)
-			return nil
-		}
-		s.mu.RLock()
-		db = s.db
-		s.mu.RUnlock()
+	if db != nil {
+		return db
 	}
 
-	return db
+	s.connectMu.Lock()
+	defer s.connectMu.Unlock()
+	s.mu.RLock()
+	db = s.db
+	s.mu.RUnlock()
+	if db != nil {
+		return db
+	}
+	if err := s.doConnect(context.Background()); err != nil {
+		log.Printf("database: mysql connect failed: %v", err)
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db
 }
 
 // Health returns the service health status.

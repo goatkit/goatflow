@@ -36,6 +36,8 @@ func selfAuthzAgent(t *testing.T, db *sql.DB, login string, isAdmin bool) (int, 
 	role := "Agent"
 	if isAdmin {
 		role = "Admin"
+		// Admin access is derived from DB group membership, not the claim.
+		grantAdminGroupMembership(t, int(id))
 	}
 	return int(id), testSessionToken(t, uint(id), login, login, role, isAdmin, 0)
 }

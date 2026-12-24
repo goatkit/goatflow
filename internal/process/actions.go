@@ -33,7 +33,6 @@ func (s *Service) executeTransitionActions(
 		return nil, nil
 	}
 
-	cfRepo := customfields.NewRepositoryWithDB(s.repo.db)
 	executed := make([]string, 0, len(actionIDs))
 	now := time.Now().UTC()
 
@@ -56,7 +55,7 @@ func (s *Service) executeTransitionActions(
 		if err != nil {
 			return executed, err
 		}
-		summary, execErr := s.executeSingleTransitionAction(ctx, q, ticket, snap, cfRepo, ta, userID, now)
+		summary, execErr := s.executeSingleTransitionAction(ctx, q, ticket, snap, ta, userID, now)
 		if execErr != nil {
 			return executed, fmt.Errorf("transition action %s (%s): %w", ta.EntityID, ta.Config.Module, execErr)
 		}
@@ -77,7 +76,6 @@ func (s *Service) executeSingleTransitionAction(
 	q processQuerier,
 	ticket *models.Ticket,
 	snap *ticketSnapshot,
-	cfRepo *customfields.Repository,
 	ta *TransitionAction,
 	userID int,
 	now time.Time,
@@ -273,7 +271,7 @@ func (s *Service) executeSingleTransitionAction(
 		updated := make([]string, 0, len(keys))
 		for _, k := range keys {
 			dfName := strings.TrimPrefix(k, "DynamicField_")
-			df, curRaw, err := s.loadOTRSDynamicFieldAndValue(ctx, dfName, ticket.ID)
+			df, curRaw, err := s.loadOTRSDynamicFieldAndValueWith(ctx, q, dfName, ticket.ID)
 			if err != nil {
 				return "", err
 			}
@@ -288,7 +286,7 @@ func (s *Service) executeSingleTransitionAction(
 			if valErr != nil {
 				return "", valErr
 			}
-			if err := s.writeOTRSDynamicFieldValue(ctx, ticket.ID, prep); err != nil {
+			if err := s.writeOTRSDynamicFieldValue(ctx, q, ticket.ID, prep); err != nil {
 				return "", err
 			}
 			if prep.RawText != prep.OldText {
@@ -321,7 +319,7 @@ func (s *Service) executeSingleTransitionAction(
 		updated := make([]string, 0, len(keys))
 		for _, k := range keys {
 			cfName := strings.TrimPrefix(k, "CustomField_")
-			def, err := cfRepo.GetDefByEntityAndName(customfields.EntityTicket, cfName)
+			def, err := customfields.NewRepositoryWithDB(s.repo.db).GetDefByEntityAndNameWith(ctx, q, customfields.EntityTicket, cfName)
 			if err != nil {
 				return "", err
 			}
@@ -343,7 +341,7 @@ func (s *Service) executeSingleTransitionAction(
 			updated = append(updated, def.Name)
 		}
 		if len(toWrite) > 0 {
-			if err := cfRepo.SetValues(customfields.EntityTicket, int64(ticket.ID), toWrite); err != nil {
+			if err := customfields.NewRepositoryWithDB(s.repo.db).SetValuesWith(ctx, q, customfields.EntityTicket, int64(ticket.ID), toWrite); err != nil {
 				return "", err
 			}
 			return "CustomFields=" + strings.Join(updated, ","), nil

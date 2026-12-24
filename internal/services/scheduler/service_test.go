@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -94,6 +95,49 @@ func TestExecuteJobMissingHandlerMarksFailure(t *testing.T) {
 	}
 	if state.ErrorMessage == nil {
 		t.Fatalf("expected error message for missing handler")
+	}
+}
+
+// Regression: concurrent executeJob calls for the same slug must run the
+// handler once. A slow handler (timeout > half the interval) previously
+// overlapped with the next tick.
+func TestExecuteJobDoesNotOverlapSameSlug(t *testing.T) {
+	job := &models.ScheduledJob{Slug: "slow", Handler: "slow", Schedule: "@every 1s"}
+	cronEngine := cron.New(cron.WithLocation(time.UTC))
+	svc := NewService(nil, WithJobs([]*models.ScheduledJob{job}), WithCron(cronEngine))
+	t.Cleanup(func() { cronEngine.Stop() })
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enteredOnce sync.Once
+	var ran int32
+	svc.RegisterHandler("slow", func(ctx context.Context, j *models.ScheduledJob) error {
+		enteredOnce.Do(func() { close(entered) })
+		<-release
+		atomic.AddInt32(&ran, 1)
+		return nil
+	})
+	svc.scheduleAllJobs()
+
+	done := make(chan struct{})
+	go func() { svc.executeJob("slow", 0); close(done) }()
+	<-entered
+
+	// Second firing while the first is still blocked must be dropped.
+	svc.executeJob("slow", 0)
+	if n := atomic.LoadInt32(&ran); n != 0 {
+		t.Fatalf("second run completed while first was in flight: ran=%d", n)
+	}
+	close(release)
+	<-done
+	if n := atomic.LoadInt32(&ran); n != 1 {
+		t.Fatalf("expected handler to run exactly once, ran=%d", n)
+	}
+
+	// After the first run finishes, the slug is runnable again.
+	svc.executeJob("slow", 0)
+	if n := atomic.LoadInt32(&ran); n != 2 {
+		t.Fatalf("expected slug runnable after completion, ran=%d", n)
 	}
 }
 

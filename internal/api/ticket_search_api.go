@@ -561,14 +561,25 @@ func loadSavedSearch(db *sql.DB, login, name string) (savedSearch, bool, error) 
 	return ss, found, nil
 }
 
+// upsertSavedSearchEntry inserts one search_profile row, or refreshes it
+// when the unique (login, profile_name, profile_key, profile_value) key
+// already exists, so a concurrent save of the same entry is idempotent
+// instead of erroring on a duplicate key.
+func upsertSavedSearchEntry(tx *sql.Tx, login, name, profileType, key, value string) error {
+	_, err := tx.Exec(database.ConvertUpsert(
+		"INSERT INTO search_profile (login, profile_name, profile_type, profile_key, profile_value) VALUES (?, ?, ?, ?, ?) "+
+			"ON DUPLICATE KEY UPDATE profile_value = VALUES(profile_value)",
+		"login", "profile_name", "profile_key", "profile_value"),
+		login, name, profileType, key, value)
+	return err
+}
+
 // storeSavedSearch replaces the rows of a profile inside tx.
 func storeSavedSearch(tx *sql.Tx, login, name string, cr ticketSearchCriteria) error {
 	if _, err := tx.Exec(database.ConvertPlaceholders(
 		"DELETE FROM search_profile WHERE login = ? AND profile_name = ?"), login, name); err != nil {
 		return err
 	}
-	insert := database.ConvertPlaceholders(
-		"INSERT INTO search_profile (login, profile_name, profile_type, profile_key, profile_value) VALUES (?, ?, ?, ?, ?)")
 	for _, p := range ticketSearchParams {
 		values, ok := cr[p.name]
 		if !ok {
@@ -579,7 +590,7 @@ func storeSavedSearch(tx *sql.Tx, login, name string, cr ticketSearchCriteria) e
 			profileType = "ARRAY"
 		}
 		for _, v := range values {
-			if _, err := tx.Exec(insert, login, name, profileType, p.key, v); err != nil {
+			if err := upsertSavedSearchEntry(tx, login, name, profileType, p.key, v); err != nil {
 				return err
 			}
 		}

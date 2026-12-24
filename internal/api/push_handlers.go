@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -50,6 +51,10 @@ func handlePushSubscribe(c *gin.Context) {
 	}
 
 	if err := push.SaveSubscription(c.Request.Context(), db, uid, string(userType), req.Endpoint, req.Keys.P256dh, req.Keys.Auth); err != nil {
+		if errors.Is(err, push.ErrSubscriptionOwnedByOther) {
+			c.JSON(http.StatusConflict, gin.H{"error": "this endpoint is already subscribed by another user"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save subscription"})
 		return
 	}

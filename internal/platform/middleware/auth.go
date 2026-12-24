@@ -125,6 +125,10 @@ func (m *AuthMiddleware) RequireAuth() gin.HandlerFunc {
 		c.Set("is_customer", claims.Role == "Customer")
 		c.Set("tenant_host", c.Request.Host)
 		c.Set("claims", claims)
+		// Admin privilege is re-derived from the DB, not trusted from the
+		// JWT claim, so demotion takes effect on the next request.
+		c.Set("isInAdminGroup", claims.IsAdmin)
+		refreshAdminClaims(c, claims.UserID, claims.Role)
 
 		if IsAPIPath(c.Request.URL.Path) && !AllowSessionAPIRequest(c) {
 			return

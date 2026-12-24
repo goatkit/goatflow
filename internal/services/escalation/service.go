@@ -64,6 +64,14 @@ type Service struct {
 
 	mu        sync.RWMutex
 	calendars *Calendars
+
+	// lastStep is the last step deadline observed per ticket by build.
+	// The step deadline lives in a dynamic field, not in a ticket column,
+	// so the previous value is not recoverable from the stored index;
+	// without this baseline a started step escalation could never be
+	// reported as stopped.
+	stepMu   sync.Mutex
+	lastStep map[int]int64
 }
 
 // Option configures a Service.
@@ -106,6 +114,7 @@ func NewService(db *sql.DB, opts ...Option) *Service {
 		now:      time.Now,
 		logger:   log.Default(),
 		history:  repository.NewTicketRepository(db),
+		lastStep: make(map[int]int64),
 	}
 	for _, o := range opts {
 		o(s)
@@ -169,12 +178,15 @@ func (p Preferences) any() bool {
 }
 
 // Index is a ticket's escalation index: OTRS destination times in unix
-// seconds, 0 where the kind does not escalate.
+// seconds, 0 where the kind does not escalate. Step is the process step
+// deadline from the ticket's dynamic field (not a ticket column); it
+// feeds Escalation only and is tracked separately by build.
 type Index struct {
-	Escalation int64 // earliest of the three
+	Escalation int64 // earliest of the four
 	Response   int64
 	Update     int64
 	Solution   int64
+	Step       int64
 }
 
 // Of returns the destination time of one kind.
@@ -184,6 +196,8 @@ func (ix Index) Of(kind string) int64 {
 		return ix.Response
 	case Update:
 		return ix.Update
+	case ProcessStep:
+		return ix.Step
 	default:
 		return ix.Solution
 	}
@@ -335,6 +349,7 @@ func (s *Service) computeIndex(ctx context.Context, t *ticket) (Index, error) {
 	if !prefs.any() && stepInfo.deadline <= 0 {
 		return ix, nil
 	}
+	ix.Step = stepInfo.deadline
 
 	if prefs.any() {
 		cal, err := s.calendar(ctx, prefs.Calendar)
@@ -481,7 +496,14 @@ func (s *Service) build(ctx context.Context, ticketID int, change Change) error 
 	if err != nil {
 		return err
 	}
-	if ix == t.index {
+	// The four persisted columns are compared for the CAS below; Step is
+	// not persisted, so its stop transition is decided from the last
+	// observed deadline instead (see stepTransition).
+	persistedChanged := ix.Escalation != t.index.Escalation ||
+		ix.Response != t.index.Response || ix.Update != t.index.Update ||
+		ix.Solution != t.index.Solution
+	stepStop := s.stepTransition(ticketID, ix.Step, change.At)
+	if !persistedChanged && !stepStop {
 		return nil
 	}
 
@@ -490,19 +512,21 @@ func (s *Service) build(ctx context.Context, ticketID int, change Change) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
-		UPDATE ticket SET escalation_time = ?, escalation_response_time = ?,
-		       escalation_update_time = ?, escalation_solution_time = ?
-		WHERE id = ? AND escalation_time = ? AND escalation_response_time = ?
-		  AND escalation_update_time = ? AND escalation_solution_time = ?`),
-		ix.Escalation, ix.Response, ix.Update, ix.Solution,
-		t.id, t.index.Escalation, t.index.Response, t.index.Update, t.index.Solution)
-	if err != nil {
-		return fmt.Errorf("store escalation index of ticket %d: %w", t.id, err)
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		// Another rebuild stored its result first; it also owns the events.
-		return err
+	if persistedChanged {
+		res, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
+			UPDATE ticket SET escalation_time = ?, escalation_response_time = ?,
+			       escalation_update_time = ?, escalation_solution_time = ?
+			WHERE id = ? AND escalation_time = ? AND escalation_response_time = ?
+			  AND escalation_update_time = ? AND escalation_solution_time = ?`),
+			ix.Escalation, ix.Response, ix.Update, ix.Solution,
+			t.id, t.index.Escalation, t.index.Response, t.index.Update, t.index.Solution)
+		if err != nil {
+			return fmt.Errorf("store escalation index of ticket %d: %w", t.id, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			// Another rebuild stored its result first; it also owns the events.
+			return err
+		}
 	}
 
 	at := change.At.Unix()
@@ -514,7 +538,30 @@ func (s *Service) build(ctx context.Context, ticketID int, change Change) error 
 			}
 		}
 	}
+	if stepStop {
+		if err := s.addHistory(ctx, tx, t, stopEvent[ProcessStep], change.UserID); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// stepTransition advances the remembered step deadline for ticketID to
+// next and reports whether a started step escalation stopped by at: the
+// previous deadline had passed and the new one has not started (or is
+// gone). The first observation only establishes the baseline.
+func (s *Service) stepTransition(ticketID int, next int64, at time.Time) bool {
+	s.stepMu.Lock()
+	defer s.stepMu.Unlock()
+	if s.lastStep == nil {
+		s.lastStep = make(map[int]int64)
+	}
+	prev, seen := s.lastStep[ticketID]
+	s.lastStep[ticketID] = next
+	if !seen {
+		return false
+	}
+	return prev > 0 && prev <= at.Unix() && !(next > 0 && next <= at.Unix())
 }
 
 func (s *Service) addHistory(ctx context.Context, exec interface{}, t *ticket, event string, userID int) error {

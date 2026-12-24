@@ -80,10 +80,12 @@ func RebuildDynamicEngine() {
 		resolver := NewRoutingHandlerResolver()
 		routing.SetGlobalRegistry(resolver.Registry())
 		if err := routing.LoadYAMLRoutes(eng, dynRouteDir, resolver); err != nil {
-			log.Printf("⚠️  Dynamic engine: failed to load YAML routes: %v", err)
-		} else {
-			log.Println("✅ YAML routes loaded")
+			// Do not swap in a partially built engine: keep serving the
+			// previous one rather than unguarded or missing routes.
+			log.Printf("⚠️  Dynamic engine: failed to load YAML routes, keeping previous engine: %v", err)
+			return
 		}
+		log.Println("✅ YAML routes loaded")
 	}
 
 	// 2. Plugin UI routes
@@ -254,6 +256,14 @@ func pluginUIAuth() pluginui.UIAuth {
 // step is omitted and webhook routes are refused: they authenticate by
 // request signature, which a tool call does not carry.
 func pluginRouteMiddleware(pluginName string, specs []string, authenticate bool) ([]gin.HandlerFunc, error) {
+	// An empty middleware list defaults to `auth`: only an explicit
+	// single `public` entry makes a route unauthenticated.
+	if len(specs) == 0 {
+		specs = []string{"auth"}
+	}
+	if len(specs) == 1 && specs[0] == "public" {
+		return nil, nil
+	}
 	var pre, authz []gin.HandlerFunc
 	needsAuth := false
 	for _, mw := range specs {
@@ -292,6 +302,9 @@ func pluginRouteMiddleware(pluginName string, specs []string, authenticate bool)
 			}
 			pre = append(pre, WebhookRateLimit(pluginName), WebhookAuth(pluginName))
 		default:
+			if mw == "public" {
+				return nil, fmt.Errorf("public must be the only middleware entry")
+			}
 			return nil, fmt.Errorf("unknown middleware %q", mw)
 		}
 	}

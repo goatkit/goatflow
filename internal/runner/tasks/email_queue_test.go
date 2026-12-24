@@ -194,22 +194,28 @@ func TestCalculateNextRetryTime(t *testing.T) {
 	tests := []struct {
 		attempts      int
 		expectedDelay time.Duration
-		expectNil     bool
+		terminal      bool
 	}{
 		{1, 5 * time.Minute, false},
 		{2, 25 * time.Minute, false},
 		{3, 125 * time.Minute, false},
 		{4, 625 * time.Minute, false},
-		{5, 0, true}, // MaxRetries reached
-		{6, 0, true},
+		{5, terminalRetryDelay, true}, // MaxRetries reached: parked, not nil
+		{6, terminalRetryDelay, true},
 	}
 
 	for _, tt := range tests {
 		result := task.calculateNextRetryTime(tt.attempts)
 
-		if tt.expectNil {
-			if result != nil {
-				t.Errorf("attempts=%d: expected nil, got %v", tt.attempts, result)
+		if tt.terminal {
+			// Terminal failures must not be re-picked by GetPending
+			// (due_time IS NULL or past): the due time is far future.
+			if result == nil {
+				t.Errorf("attempts=%d: expected far-future due time, got nil", tt.attempts)
+				continue
+			}
+			if !result.After(time.Now().Add(30 * 24 * time.Hour)) {
+				t.Errorf("attempts=%d: terminal due time %v is not far future", tt.attempts, result)
 			}
 		} else {
 			if result == nil {
@@ -363,5 +369,43 @@ func TestLoginAuth_Next(t *testing.T) {
 				t.Errorf("fromServer=%q: expected %q, got %q", tt.fromServer, tt.expected, string(resp))
 			}
 		}
+	}
+}
+
+// Regression: dialSMTPClient must respect ctx instead of dialing without
+// a timeout (tls.Dial/smtp.Dial). A cancelled context fails at once.
+func TestDialSMTPClient_CancelledContext(t *testing.T) {
+	cfg := &config.EmailConfig{}
+	cfg.SMTP.Host = "192.0.2.1" // TEST-NET-1, unroutable
+	cfg.SMTP.Port = 25
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	client, err := dialSMTPClient(ctx, cfg)
+	if err == nil {
+		_ = client.Close()
+		t.Fatal("expected error with cancelled context")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("dial did not respect cancellation: took %v", time.Since(start))
+	}
+}
+
+// Regression: a short context deadline bounds the dial, so a black-holed
+// SMTP host cannot hang the task until the process is killed.
+func TestDialSMTPClient_DeadlineBoundsDial(t *testing.T) {
+	cfg := &config.EmailConfig{}
+	cfg.SMTP.Host = "192.0.2.1"
+	cfg.SMTP.Port = 25
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	client, err := dialSMTPClient(ctx, cfg)
+	if err == nil {
+		_ = client.Close()
+		t.Fatal("expected error dialing unroutable host")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("dial ignored deadline: took %v", elapsed)
 	}
 }

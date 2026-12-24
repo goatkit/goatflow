@@ -459,7 +459,10 @@ func (s *Service) enforceDialogAccess(ctx context.Context, ticket *models.Ticket
 		if ticket.TicketLockID == models.TicketUnlocked {
 			return fmt.Errorf("%w: dialog %s requires a locked ticket", ErrDialogForbidden, dlg.EntityID)
 		}
-		if userID > 0 && (ticket.UserID == nil || *ticket.UserID != userID) {
+		// Customer submissions are attributed to the system user, not the
+		// lock holder, so for the customer interface RequiredLock means
+		// only that the ticket is locked by anyone.
+		if iface != InterfaceCustomer && userID > 0 && (ticket.UserID == nil || *ticket.UserID != userID) {
 			return fmt.Errorf("%w: dialog %s requires the ticket to be locked by user %d", ErrDialogForbidden, dlg.EntityID, userID)
 		}
 	}
@@ -1097,7 +1100,7 @@ func (s *Service) applyPreparedDialogUpdates(
 	}
 
 	for _, df := range u.DynamicFields {
-		if err := s.writeOTRSDynamicFieldValue(ctx, ticket.ID, df); err != nil {
+		if err := s.writeOTRSDynamicFieldValue(ctx, s.repo.db, ticket.ID, df); err != nil {
 			return articleID, err
 		}
 	}
@@ -1157,11 +1160,18 @@ func (s *Service) insertDialogArticle(
 }
 
 func (s *Service) loadOTRSDynamicFieldAndValue(ctx context.Context, name string, ticketID int) (*otrsDynamicFieldDef, any, error) {
+	return s.loadOTRSDynamicFieldAndValueWith(ctx, s.repo.db, name, ticketID)
+}
+
+func (s *Service) loadOTRSDynamicFieldAndValueWith(ctx context.Context, q processQuerier, name string, ticketID int) (*otrsDynamicFieldDef, any, error) {
+	if q == nil {
+		q = s.repo.db
+	}
 	var (
 		df     otrsDynamicFieldDef
 		cfgRaw []byte
 	)
-	err := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+	err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 		SELECT id, name, label, field_type, object_type, valid_id, config
 		FROM dynamic_field
 		WHERE name = ? AND valid_id = 1
@@ -1181,7 +1191,7 @@ func (s *Service) loadOTRSDynamicFieldAndValue(ctx context.Context, name string,
 		valDate sql.NullTime
 		valInt  sql.NullInt64
 	)
-	vErr := s.repo.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+	vErr := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 		SELECT value_text, value_date, value_int
 		FROM dynamic_field_value
 		WHERE field_id = ? AND object_id = ?
@@ -1217,21 +1227,41 @@ func (s *Service) loadOTRSDynamicFieldAndValue(ctx context.Context, name string,
 	return &df, nil, nil
 }
 
-func (s *Service) writeOTRSDynamicFieldValue(ctx context.Context, ticketID int, df preparedDynamicFieldWrite) error {
-	// DELETE+INSERT must be atomic: a failed insert must not leave the
-	// field with no value at all.
-	tx, err := s.repo.db.BeginTx(ctx, nil)
+func (s *Service) writeOTRSDynamicFieldValue(ctx context.Context, q processQuerier, ticketID int, df preparedDynamicFieldWrite) error {
+	// Join the caller's transaction when q is a *sql.Tx so the write rolls
+	// back with it; only open a new tx when q is not a tx.
+	if tx, ok := q.(*sql.Tx); ok {
+		return writeDynamicFieldValueOn(ctx, tx, ticketID, df)
+	}
+	db := s.repo.db
+	if d, ok := q.(*sql.DB); ok {
+		db = d
+	}
+	if db == nil {
+		return fmt.Errorf("begin dynamic field %s write: no database", df.Field.Name)
+	}
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin dynamic field %s write: %w", df.Field.Name, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := writeDynamicFieldValueOn(ctx, tx, ticketID, df); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit dynamic field %s value: %w", df.Field.Name, err)
+	}
+	return nil
+}
 
+func writeDynamicFieldValueOn(ctx context.Context, tx *sql.Tx, ticketID int, df preparedDynamicFieldWrite) error {
+	// DELETE+INSERT must be atomic: a failed insert must not leave the
+	// field with no value at all.
 	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 		DELETE FROM dynamic_field_value WHERE field_id = ? AND object_id = ?
 	`), df.Field.ID, ticketID); err != nil {
 		return fmt.Errorf("clear dynamic field %s value: %w", df.Field.Name, err)
 	}
-
 	var insertErr error
 	switch {
 	case df.DateVal != nil:
@@ -1249,9 +1279,6 @@ func (s *Service) writeOTRSDynamicFieldValue(ctx context.Context, ticketID int, 
 	}
 	if insertErr != nil {
 		return fmt.Errorf("insert dynamic field %s value: %w", df.Field.Name, insertErr)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit dynamic field %s value: %w", df.Field.Name, err)
 	}
 	return nil
 }

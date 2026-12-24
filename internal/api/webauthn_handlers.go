@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -698,6 +699,10 @@ func completeAgentSecondFactorLogin(c *gin.Context, db *sql.DB, session *auth.Pe
 		return
 	}
 	role, isAdmin, err := resolveUserRole(uint(session.UserID))
+	if errors.Is(err, errUserNotActive) {
+		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "invalid or expired session - please login again"})
+		return
+	}
 	if err != nil {
 		log.Printf("passkey login: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "failed to generate token"})
@@ -748,9 +753,14 @@ func completeCustomerSecondFactorLogin(c *gin.Context, db *sql.DB, session *auth
 	}
 	var userID uint
 	var email, firstName, lastName string
-	query := database.ConvertPlaceholders("SELECT id, email, first_name, last_name FROM customer_user WHERE login = ?")
-	if err := db.QueryRow(query, session.UserLogin).Scan(&userID, &email, &firstName, &lastName); err != nil {
+	var validID int
+	query := database.ConvertPlaceholders("SELECT id, email, first_name, last_name, valid_id FROM customer_user WHERE login = ?")
+	if err := db.QueryRow(query, session.UserLogin).Scan(&userID, &email, &firstName, &lastName, &validID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "failed to load user"})
+		return
+	}
+	if validID != 1 {
+		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "invalid or expired session - please login again"})
 		return
 	}
 	_ = firstName

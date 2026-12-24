@@ -2,6 +2,8 @@ package database
 
 import (
 	"testing"
+
+	sqlmock "github.com/DATA-DOG/go-sqlmock"
 )
 
 func TestRemapArgsForRepeatedPlaceholders(t *testing.T) {
@@ -128,6 +130,96 @@ func TestPrepareQueryForMySQL(t *testing.T) {
 	}
 }
 
+func TestRemoveReturningClausePreservesReturningValueColumn(t *testing.T) {
+	tests := []struct {
+		name     string
+		query    string
+		expected string
+	}{
+		{
+			name:     "select returning_value column",
+			query:    "SELECT returning_value FROM t WHERE id = ?",
+			expected: "SELECT returning_value FROM t WHERE id = ?",
+		},
+		{
+			name:     "insert returning_value with real RETURNING clause",
+			query:    "INSERT INTO t (returning_value) VALUES (?) RETURNING id",
+			expected: "INSERT INTO t (returning_value) VALUES (?)",
+		},
+		{
+			name:     "uppercase RETURNING_VALUE column",
+			query:    "SELECT RETURNING_VALUE FROM t",
+			expected: "SELECT RETURNING_VALUE FROM t",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := removeReturningClause(tt.query); got != tt.expected {
+				t.Errorf("got %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestConvertQuestionMarksToDollar(t *testing.T) {
+	tests := []struct {
+		name     string
+		query    string
+		expected string
+	}{
+		{"single", "SELECT * FROM t WHERE id = ?", "SELECT * FROM t WHERE id = $1"},
+		{"multiple", "SELECT * FROM t WHERE a = ? AND b = ?", "SELECT * FROM t WHERE a = $1 AND b = $2"},
+		{"already converted", "SELECT * FROM t WHERE id = $1", "SELECT * FROM t WHERE id = $1"},
+		{"mixed ? and $N left unchanged", "SELECT * FROM t WHERE a = ? AND b = $1", "SELECT * FROM t WHERE a = ? AND b = $1"},
+		{"no placeholders", "SELECT * FROM t", "SELECT * FROM t"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := convertQuestionMarksToDollar(tt.query); got != tt.expected {
+				t.Errorf("got %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestPostgreSQLAdapterExecConvertsQuestionMarks(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectExec(`SELECT \* FROM system_maintenance WHERE id = \$1`).WithArgs(42).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if _, err := (&PostgreSQLAdapter{}).Exec(db, "SELECT * FROM system_maintenance WHERE id = ?", 42); err != nil {
+		t.Fatalf("Exec with ? placeholder: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMySQLAdapterAcceptsDollarPlaceholders(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectExec(`SELECT \* FROM t WHERE id = \?`).WithArgs(42).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if _, err := (&MySQLAdapter{}).Exec(db, "SELECT * FROM t WHERE id = $1", 42); err != nil {
+		t.Fatalf("Exec with $1 placeholder: %v", err)
+	}
+	mock.ExpectQuery(`SELECT \* FROM t WHERE a = \? AND b = \? AND c = \?`).WithArgs(1, 2, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	rows, err := (&MySQLAdapter{}).Query(db, "SELECT * FROM t WHERE a = $1 AND b = $2 AND c = $1", 1, 2)
+	if err != nil {
+		t.Fatalf("Query with repeated $N placeholders: %v", err)
+	}
+	rows.Close()
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestRemoveReturningClause(t *testing.T) {
 	tests := []struct {
 		name     string

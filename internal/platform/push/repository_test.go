@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -15,6 +16,9 @@ func TestSaveSubscription(t *testing.T) {
 	}
 	defer db.Close()
 
+	mock.ExpectQuery("SELECT user_id, user_type FROM gk_push_subscription").
+		WithArgs("https://push.example.com/sub1").
+		WillReturnError(sql.ErrNoRows)
 	mock.ExpectExec("INSERT INTO gk_push_subscription").
 		WithArgs(1, "agent", "https://push.example.com/sub1", "p256dh-key", "auth-key", sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(1, 1))
@@ -24,6 +28,51 @@ func TestSaveSubscription(t *testing.T) {
 		t.Fatalf("SaveSubscription() error: %v", err)
 	}
 
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unfulfilled expectations: %v", err)
+	}
+}
+
+// A second user subscribing an endpoint already owned by another user
+// must be rejected and must not rewrite the owner's row.
+func TestSaveSubscriptionRejectsOtherOwnersEndpoint(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery("SELECT user_id, user_type FROM gk_push_subscription").
+		WithArgs("https://push.example.com/sub1").
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "user_type"}).AddRow(1, "agent"))
+
+	err = SaveSubscription(context.Background(), db, 2, "agent", "https://push.example.com/sub1", "other-p256dh", "other-auth")
+	if !errors.Is(err, ErrSubscriptionOwnedByOther) {
+		t.Fatalf("SaveSubscription() = %v, want ErrSubscriptionOwnedByOther", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unfulfilled expectations: %v", err)
+	}
+}
+
+// The same owner refreshing keys updates only their own row.
+func TestSaveSubscriptionSameOwnerUpdatesKeys(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	mock.ExpectQuery("SELECT user_id, user_type FROM gk_push_subscription").
+		WithArgs("https://push.example.com/sub1").
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "user_type"}).AddRow(1, "agent"))
+	mock.ExpectExec("UPDATE gk_push_subscription").
+		WithArgs("new-p256dh", "new-auth", sqlmock.AnyArg(), "https://push.example.com/sub1", 1, "agent").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	if err := SaveSubscription(context.Background(), db, 1, "agent", "https://push.example.com/sub1", "new-p256dh", "new-auth"); err != nil {
+		t.Fatalf("SaveSubscription() error: %v", err)
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unfulfilled expectations: %v", err)
 	}
