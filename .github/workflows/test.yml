@@ -95,6 +95,37 @@ jobs:
           retention-days: 7
 
   # ─────────────────────────────────────────────
+  # Routes Manifest
+  # ─────────────────────────────────────────────
+  routes:
+    name: Routes Manifest
+    runs-on: ubuntu-latest
+    environment: Development
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.12'
+
+      - name: Install libvips (required for govips)
+        run: sudo apt-get update && sudo apt-get install -y libvips-dev
+
+      # registerYAMLRoutes fails generation on any unmapped handler;
+      # the unit test pins that, and the generation step must produce
+      # a manifest file (the cmd/routes-manifest stdout fallback does
+      # not, so a generation failure surfaces here).
+      - name: Unmapped YAML handler fails manifest generation
+        run: go test ./internal/api/ -run 'TestRegisterYAMLRoutes' -count=1
+
+      - name: Generate routes manifest
+        run: |
+          go run ./cmd/routes-manifest
+          test -f generated/routes-manifest.json
+
+  # ─────────────────────────────────────────────
   # Tests
   # ─────────────────────────────────────────────
   test:

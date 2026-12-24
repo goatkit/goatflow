@@ -95,7 +95,7 @@ func TestQueryRowScansAllColumns(t *testing.T) {
 			AddRow(7, "Ada", true, 9.5))
 	mock.ExpectRollback()
 
-	row, err := db.QueryRowContext(context.Background(), "SELECT id, name, active, score FROM users WHERE id = ?", 7)
+	row, err := db.QueryRowContext(context.Background(), database.ConvertPlaceholders("SELECT id, name, active, score FROM users WHERE id = ?"), 7)
 	if err != nil {
 		t.Fatalf("QueryRowContext: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestQueryRowContextHonoursCancelledContext(t *testing.T) {
 	db, _ := newMockLambdaDB(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := db.QueryRowContext(ctx, "SELECT 1"); err == nil {
+	if _, err := db.QueryRowContext(ctx, database.ConvertPlaceholders("SELECT 1")); err == nil {
 		t.Fatal("cancelled context must abort QueryRowContext")
 	}
 }
@@ -123,11 +123,11 @@ func TestQueryCapsRowCount(t *testing.T) {
 		rows.AddRow(i)
 	}
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT n FROM nums")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM ticket")).
 		WillReturnRows(rows)
 	mock.ExpectRollback()
 
-	if _, err := db.QueryContext(context.Background(), "SELECT n FROM nums"); err == nil {
+	if _, err := db.QueryContext(context.Background(), database.ConvertPlaceholders("SELECT id FROM ticket")); err == nil {
 		t.Fatal("query over row cap must error")
 	} else if !containsStr(err.Error(), "row limit") {
 		t.Fatalf("error = %v, want row limit", err)
@@ -213,7 +213,7 @@ func TestQueryContextAbortsOnDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := db.QueryContext(ctx, "SELECT 1")
+	_, err := db.QueryContext(ctx, database.ConvertPlaceholders("SELECT 1"))
 	if err == nil {
 		t.Fatal("blocked query must abort when ctx deadline passes")
 	}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -918,11 +919,30 @@ func (s *SandboxedHostAPI) GenerateThumbnail(ctx context.Context, data []byte, c
 }
 
 // fieldPrefix returns the plugin name sanitised for use as a custom field
-// prefix. Hyphens are replaced with underscores so the result passes the
-// field-name regex (^[a-z][a-z0-9_]*$). Called at both registration time
-// (manager.go) and runtime (sandbox.go) so the two always agree.
+// prefix. Called at both registration time (manager.go) and runtime
+// (sandbox.go) so the two always agree.
+//
+// The encoding is injective and no plugin's prefix is a prefix of another
+// plugin's: "_" encodes as "__", "-" as "_d", and a "_<length>_" suffix
+// terminates the encoded name. The suffix's "_" followed by a digit cannot
+// occur inside an encoding (a literal "_" is always escaped, and escapes
+// are "__"/"_d"), so e.g. plugin "foo" gets "foo_3_" and plugin "foo-bar"
+// gets "foo_dbar_7_" — neither is a prefix of the other, unlike the old
+// hyphen→underscore flattening where "foo_" was a prefix of "foo_bar_".
+// The result stays within the field-name regex (^[a-z][a-z0-9_]*$).
 func fieldPrefix(pluginName string) string {
-	return strings.ReplaceAll(pluginName, "-", "_") + "_"
+	var b strings.Builder
+	for _, r := range pluginName {
+		switch r {
+		case '_':
+			b.WriteString("__")
+		case '-':
+			b.WriteString("_d")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String() + "_" + strconv.Itoa(len(pluginName)) + "_"
 }
 
 // prefixFieldName adds the plugin name prefix to a field name.

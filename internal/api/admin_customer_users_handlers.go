@@ -544,7 +544,10 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 		City       string `json:"city" form:"city"`
 		Country    string `json:"country" form:"country"`
 		Comments   string `json:"comments" form:"comments"`
-		ValidID    int    `json:"valid_id" form:"valid_id"`
+		// Pointer so an omitted valid_id can be told apart from an
+		// explicit one: defaulting an omission to 1 would re-enable a
+		// disabled customer on a partial update.
+		ValidID *int `json:"valid_id" form:"valid_id"`
 	}
 
 	if err := c.ShouldBind(&req); err != nil {
@@ -568,11 +571,17 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 		return
 	}
 
-	// Set default valid_id if not provided (like create), then whitelist it.
-	if req.ValidID == 0 {
-		req.ValidID = 1
+	// Load the current row first: an omitted valid_id preserves the
+	// stored value instead of forcing 1.
+	before, _ := loadCustomerUserAuditFields(db, id)
+	validID := 1
+	if v, ok := before["valid_id"].(int); ok {
+		validID = v
 	}
-	if !validCustomerID(req.ValidID) {
+	if req.ValidID != nil {
+		validID = *req.ValidID
+	}
+	if !validCustomerID(validID) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
 			"error":   "valid_id must be 1, 2 or 3",
@@ -598,8 +607,6 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 		return
 	}
 
-	before, _ := loadCustomerUserAuditFields(db, id)
-
 	// Build update query
 	updateQuery := `
 		UPDATE customer_user SET
@@ -613,7 +620,7 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 		req.Login, req.Email, req.CustomerID, req.Title,
 		req.FirstName, req.LastName, req.Phone, req.Fax,
 		req.Mobile, req.Street, req.Zip, req.City,
-		req.Country, req.Comments, req.ValidID, actorID,
+		req.Country, req.Comments, validID, actorID,
 	}
 
 	// Add password if provided (hash it first)
@@ -687,7 +694,7 @@ func HandleAdminCustomerUsersUpdate(c *gin.Context) {
 		"login": req.Login, "email": req.Email, "customer_id": req.CustomerID,
 		"title": req.Title, "first_name": req.FirstName, "last_name": req.LastName, "phone": req.Phone,
 		"fax": req.Fax, "mobile": req.Mobile, "street": req.Street, "zip": req.Zip, "city": req.City,
-		"country": req.Country, "comments": req.Comments, "valid_id": req.ValidID,
+		"country": req.Country, "comments": req.Comments, "valid_id": validID,
 	}
 	if req.Password != "" {
 		before["password"] = ""

@@ -41,12 +41,20 @@ func RegisterHandler(name string, h gin.HandlerFunc) {
 	routing.GlobalHandlerMap[name] = h
 }
 
-// GetHandler retrieves a registered handler.
+// GetHandler retrieves a registered handler, checking both this
+// package's registry and routing.GlobalHandlerMap (handlers registered
+// via routing.RegisterHandler land only in the latter).
 func GetHandler(name string) (gin.HandlerFunc, bool) {
 	handlerRegistryMu.RLock()
 	h, ok := handlerRegistry[name]
 	handlerRegistryMu.RUnlock()
-	return h, ok
+	if ok {
+		return h, true
+	}
+	if h, ok := routing.GlobalHandlerMap[name]; ok {
+		return h, true
+	}
+	return nil, false
 }
 
 // ListHandlers returns sorted handler names (for diagnostics / tests).

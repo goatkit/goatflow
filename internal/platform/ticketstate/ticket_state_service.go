@@ -51,6 +51,18 @@ func ChangeTicketStatus(ctx context.Context, db *sql.DB, ticketID, stateID, user
 		untilTime = 0
 	}
 
+	// Existence check first: MySQL reports RowsAffected==0 for an UPDATE
+	// that writes identical values, so a no-op re-apply must not be
+	// reported as "ticket not found".
+	var exists int
+	if err := db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		SELECT 1 FROM ticket WHERE id = ?
+	`), ticketID).Scan(&exists); err == sql.ErrNoRows {
+		return fmt.Errorf("ticket %d not found", ticketID)
+	} else if err != nil {
+		return fmt.Errorf("check ticket %d: %w", ticketID, err)
+	}
+
 	res, err := db.ExecContext(ctx, database.ConvertPlaceholders(`
 		UPDATE ticket
 		SET ticket_state_id = ?, until_time = ?, change_time = CURRENT_TIMESTAMP, change_by = ?
@@ -59,12 +71,8 @@ func ChangeTicketStatus(ctx context.Context, db *sql.DB, ticketID, stateID, user
 	if err != nil {
 		return fmt.Errorf("update ticket status: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	if _, err := res.RowsAffected(); err != nil {
 		return fmt.Errorf("update ticket status: %w", err)
-	}
-	if n == 0 {
-		return fmt.Errorf("ticket %d not found", ticketID)
 	}
 	return nil
 }

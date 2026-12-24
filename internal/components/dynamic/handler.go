@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/i18n"
 	"github.com/goatkit/goatflow/internal/platform/middleware"
+	"github.com/goatkit/goatflow/internal/platform/utils"
 )
 
 // hashPassword hashes an agent password with the configured
@@ -122,6 +124,19 @@ type ComputedField struct {
 	ShowInForm   bool   `yaml:"show_in_form"`
 	Lambda       string `yaml:"lambda"`        // JavaScript lambda function
 	ListPosition int    `yaml:"list_position"` // Optional position in list view
+	// HTML declares the lambda returns markup. Such values are
+	// sanitized before rendering; without it the value is escaped.
+	HTML bool `yaml:"html"`
+}
+
+// prepareComputedValue makes a lambda result safe to render with
+// |safe: HTML-declared fields are sanitized, everything else is
+// HTML-escaped so a <script> in lambda output displays as text.
+func prepareComputedValue(value string, isHTML bool) string {
+	if isHTML {
+		return utils.NewHTMLSanitizer().Sanitize(value)
+	}
+	return html.EscapeString(value)
 }
 
 // Option for select fields.
@@ -1911,10 +1926,10 @@ func (h *DynamicModuleHandler) processComputedFields(items []map[string]interfac
 			}
 			if err != nil {
 				fmt.Printf("Lambda execution error for field %s: %v\n", field.Name, err)
-				items[i][field.Name] = fmt.Sprintf("Error: %v", err)
+				items[i][field.Name] = prepareComputedValue(fmt.Sprintf("Error: %v", err), false)
 				continue
 			}
-			items[i][field.Name] = value
+			items[i][field.Name] = prepareComputedValue(value, field.HTML)
 		}
 	}
 	return nil

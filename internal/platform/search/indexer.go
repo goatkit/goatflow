@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -469,8 +470,11 @@ func (b *ExternalBackend) reconcile(ctx context.Context, db *sql.DB, docType str
 
 // countQuery counts the rows that back documents of docType.
 var countQuery = map[string]string{
-	docTicket:   `SELECT COUNT(*) FROM ticket`,
-	docArticle:  `SELECT COUNT(*) FROM article_data_mime`,
+	docTicket: `SELECT COUNT(*) FROM ticket`,
+	// Documents are keyed by article.id, so count distinct articles
+	// that have a mime row: COUNT(*) over mime rows is inflated by
+	// duplicate rows and masks zombie article documents.
+	docArticle:  `SELECT COUNT(DISTINCT article_id) FROM article_data_mime`,
 	docCustomer: `SELECT COUNT(*) FROM customer_user`,
 }
 
@@ -811,9 +815,17 @@ func (b *ExternalBackend) initHistoryCursor(ctx context.Context, db *sql.DB, thr
 	return err
 }
 
+// ErrRebuildPending is returned by Rebuild when a Sync (or another
+// rebuild) already holds syncMu: the caller should retry later instead
+// of blocking behind a hung Sync.
+var ErrRebuildPending = errors.New("search rebuild pending: a sync is already running")
+
 // RebuildStatus describes the most recent full rebuild started by this process.
 type RebuildStatus struct {
-	Running    bool       `json:"running"`
+	Running bool `json:"running"`
+	// Pending reports the last rebuild request was deferred because a
+	// sync held syncMu; retry StartRebuild later.
+	Pending    bool       `json:"pending,omitempty"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	Tickets    int        `json:"tickets"`
@@ -829,13 +841,22 @@ func (b *ExternalBackend) RebuildStatus() RebuildStatus {
 }
 
 // StartRebuild starts a full rebuild in the background. It returns false when
-// one is already running in this process.
+// one is already running in this process, or when a Sync holds syncMu:
+// in the latter case the status is marked Pending instead of spawning
+// a goroutine that would block forever behind a hung Sync.
 func (b *ExternalBackend) StartRebuild(db *sql.DB) bool {
 	b.rebuildMu.Lock()
 	if b.rebuild.Running {
 		b.rebuildMu.Unlock()
 		return false
 	}
+	if !b.syncMu.TryLock() {
+		now := time.Now()
+		b.rebuild = RebuildStatus{Pending: true, StartedAt: &now, Error: ErrRebuildPending.Error()}
+		b.rebuildMu.Unlock()
+		return false
+	}
+	b.syncMu.Unlock()
 	now := time.Now()
 	b.rebuild = RebuildStatus{Running: true, StartedAt: &now}
 	b.rebuildMu.Unlock()
@@ -850,6 +871,9 @@ func (b *ExternalBackend) StartRebuild(db *sql.DB) bool {
 		done := time.Now()
 		b.rebuild.Running = false
 		b.rebuild.FinishedAt = &done
+		if errors.Is(err, ErrRebuildPending) {
+			b.rebuild.Pending = true
+		}
 		if err != nil {
 			b.rebuild.Error = err.Error()
 		}
@@ -861,7 +885,11 @@ func (b *ExternalBackend) StartRebuild(db *sql.DB) bool {
 // documents whose row no longer exists. The index stays searchable while it
 // runs once it has been built before.
 func (b *ExternalBackend) Rebuild(ctx context.Context, db *sql.DB) error {
-	b.syncMu.Lock()
+	// TryLock: a stuck Sync must surface as ErrRebuildPending, not
+	// block the caller (and the HTTP handler behind it) forever.
+	if !b.syncMu.TryLock() {
+		return ErrRebuildPending
+	}
 	defer b.syncMu.Unlock()
 	return b.rebuildLocked(ctx, db)
 }

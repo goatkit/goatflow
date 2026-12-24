@@ -113,16 +113,26 @@ func (r *Repository) ListRecycleBin(entityType string, orgID int64) ([]RecycleBi
 
 // GetRecycleBinEntry retrieves a specific recycle bin entry. When orgID
 // is positive, entries belonging to another organisation are treated as
-// absent: callers must not see or restore another org's bin entries.
+// absent: callers must not see or restore another org's bin entries. With
+// no org context (orgID <= 0) only unscoped entries are visible, so a
+// missing org context can never leak a multi-org entry.
 func (r *Repository) GetRecycleBinEntry(entityType string, entityID int64, orgID int64) (*RecycleBinEntry, error) {
+	return r.GetRecycleBinEntryCtx(context.Background(), r.db, entityType, entityID, orgID)
+}
+
+// GetRecycleBinEntryCtx is GetRecycleBinEntry through q (a *sql.DB or
+// *sql.Tx), so Restore can re-check the entry inside its transaction.
+func (r *Repository) GetRecycleBinEntryCtx(ctx context.Context, q querier, entityType string, entityID int64, orgID int64) (*RecycleBinEntry, error) {
 	query := "SELECT id, entity_type, entity_id, entity_name, deleted_by, deleted_at, expires_at, org_id FROM gk_recycle_bin WHERE entity_type = ? AND entity_id = ?"
 	args := []any{entityType, entityID}
 	if orgID > 0 {
 		query += " AND (org_id IS NULL OR org_id = ?)"
 		args = append(args, orgID)
+	} else {
+		query += " AND org_id IS NULL"
 	}
 	var e RecycleBinEntry
-	err := r.db.QueryRowContext(context.Background(), database.ConvertPlaceholders(query), args...).Scan(
+	err := q.QueryRowContext(ctx, database.ConvertPlaceholders(query), args...).Scan(
 		&e.ID, &e.EntityType, &e.EntityID, &e.EntityName,
 		&e.DeletedBy, &e.DeletedAt, &e.ExpiresAt, &e.OrgID,
 	)
@@ -148,9 +158,15 @@ func (r *Repository) RemoveFromRecycleBinCtx(ctx context.Context, q querier, ent
 	if orgID > 0 {
 		query += " AND (org_id IS NULL OR org_id = ?)"
 		args = append(args, orgID)
+	} else {
+		query += " AND org_id IS NULL"
 	}
-	if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(query), args...); err != nil {
+	res, err := q.ExecContext(ctx, database.ConvertPlaceholders(query), args...)
+	if err != nil {
 		return fmt.Errorf("remove from recycle bin: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("remove from recycle bin: entry %s/%d not found or already removed", entityType, entityID)
 	}
 	return nil
 }

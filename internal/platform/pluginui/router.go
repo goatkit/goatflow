@@ -3,10 +3,12 @@ package pluginui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -55,7 +57,7 @@ func RegisterUIRoutes(eng *gin.Engine, repo *Repository, caller PluginCaller, re
 	}
 	registered := 0
 	for _, ui := range uis {
-		if err := registerOneUI(eng, ui, repo, caller, renderer, auth, logger); err != nil {
+		if err := registerOneUISafe(eng, ui, repo, caller, renderer, auth, logger); err != nil {
 			logger.Error("plugin UI not registered", "ui", ui.FullID, "error", err)
 			continue
 		}
@@ -69,7 +71,39 @@ func RegisterUIRoutes(eng *gin.Engine, repo *Repository, caller PluginCaller, re
 	return nil
 }
 
+// registerOneUISafe recovers from a gin panic (e.g. a duplicate or malformed
+// route slipping through validation) so one bad UI cannot abort the whole
+// engine rebuild.
+func registerOneUISafe(eng *gin.Engine, ui PluginUI, repo *Repository, caller PluginCaller, renderer TemplateRenderer, auth UIAuth, logger *slog.Logger) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic registering plugin UI %q: %v", ui.FullID, r)
+		}
+	}()
+	return registerOneUI(eng, ui, repo, caller, renderer, auth, logger)
+}
+
+var fullIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// validFullID reports whether a plugin UI full ID is safe to embed in a
+// route: a single path segment with no traversal.
+func validFullID(id string) bool {
+	return id != "" && fullIDPattern.MatchString(id) && !strings.Contains(id, "..")
+}
+
+// validUIRoutePath reports whether a route path is a safe single-group
+// route: absolute, no traversal, no backslashes or empty segments.
+func validUIRoutePath(path string) bool {
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "..") || strings.Contains(path, "\\") || strings.Contains(path, "//") {
+		return false
+	}
+	return true
+}
+
 func registerOneUI(eng *gin.Engine, ui PluginUI, repo *Repository, caller PluginCaller, renderer TemplateRenderer, auth UIAuth, logger *slog.Logger) error {
+	if !validFullID(ui.FullID) {
+		return fmt.Errorf("invalid plugin UI full_id %q", ui.FullID)
+	}
 	cfg, err := ui.ParsedConfig()
 	if err != nil {
 		return fmt.Errorf("parse config: %w", err)
@@ -102,6 +136,9 @@ func registerOneUI(eng *gin.Engine, ui PluginUI, repo *Repository, caller Plugin
 		path := route.Path
 		if path == "" {
 			path = "/"
+		}
+		if !validUIRoutePath(path) {
+			return fmt.Errorf("invalid route path %q for plugin UI %q", path, ui.FullID)
 		}
 
 		switch strings.ToUpper(method) {
@@ -146,8 +183,18 @@ func buildUIHandler(ui PluginUI, cfg *UIConfig, route UIRouteConfig, repo UIInfo
 			"ui_id":      ui.FullID,
 			"data_scope": cfg.DataScope,
 		}
-		if c.Request.Method == "POST" || c.Request.Method == "PUT" || c.Request.Method == "PATCH" {
-			body, _ := c.GetRawData()
+		if (c.Request.Method == "POST" || c.Request.Method == "PUT" || c.Request.Method == "PATCH") && c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 10<<20)
+			body, err := c.GetRawData()
+			if err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+				} else {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read request body"})
+				}
+				return
+			}
 			if len(body) > 0 {
 				args["body"] = string(body)
 			}
@@ -426,7 +473,16 @@ func applyAuthMiddleware(group *gin.RouterGroup, ui PluginUI, cfg *UIConfig, aut
 	}
 	handlers := []gin.HandlerFunc{auth.Authenticate}
 	switch ui.UIType {
-	case TypeAdminPage, TypeAgentApp:
+	case TypeAdminPage:
+		// Admin pages admit admins only, not any authenticated agent.
+		// RequireGroup("admin") is the RequireAdminGroup equivalent:
+		// it admits admins and members of the admin group, refuses
+		// customers, and returns 403 for other agents.
+		if auth.RequireGroup == nil {
+			return fmt.Errorf("admin_page UI requires admin-group middleware but none is configured")
+		}
+		handlers = append(handlers, middleware.RequireAgent(), auth.RequireGroup("admin"))
+	case TypeAgentApp:
 		handlers = append(handlers, middleware.RequireAgent())
 	case TypeCustomerApp:
 		if len(groups) > 0 {

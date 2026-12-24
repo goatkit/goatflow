@@ -126,6 +126,19 @@ func (r *Pongo2Renderer) resolveTemplatePath(name string) (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("template name escapes template dir: %q", name)
 	}
+	// Lexical checks miss symlinks inside the root pointing outside it.
+	// Resolve both ends when they exist and re-check containment against
+	// the real paths; a missing target keeps the lexical result so the
+	// load fails normally with a file-not-found error.
+	if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+		if real, err := filepath.EvalSymlinks(full); err == nil {
+			rel, err := filepath.Rel(realRoot, real)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("template name escapes template dir via symlink: %q", name)
+			}
+			return real, nil
+		}
+	}
 	return full, nil
 }
 

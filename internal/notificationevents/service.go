@@ -43,6 +43,11 @@ type Service struct {
 	db     *sql.DB
 	logger *log.Logger
 
+	// rulesLoader returns the notification rules; nil uses loadRules.
+	// Reloaded per source so a rule activated mid-run still receives
+	// later sources' events in the same run.
+	rulesLoader func(ctx context.Context) ([]*rule, error)
+
 	mu sync.Mutex
 	// horizon holds, per source, the highest id seen on the previous run.
 	// Ids are allocated before commit, so a row with a lower id can become
@@ -60,18 +65,25 @@ func NewService(db *sql.DB, logger *log.Logger) *Service {
 	return &Service{db: db, logger: logger, horizon: map[string]int64{}}
 }
 
+func (s *Service) loadRules(ctx context.Context) ([]*rule, error) {
+	if s.rulesLoader != nil {
+		return s.rulesLoader(ctx)
+	}
+	return loadRules(ctx, s.db)
+}
+
 // RunOnce evaluates the rows that settled since the previous run and returns
 // how many emails it queued.
 func (s *Service) RunOnce(ctx context.Context) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rules, err := loadRules(ctx, s.db)
-	if err != nil {
-		return 0, err
-	}
 	total := 0
 	for _, src := range []string{sourceTicket, sourceArticle, sourceHistory} {
+		rules, err := s.loadRules(ctx)
+		if err != nil {
+			return total, err
+		}
 		n, err := s.runSource(ctx, src, rules)
 		total += n
 		if err != nil {

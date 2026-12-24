@@ -75,3 +75,28 @@ func TestStateIsPending(t *testing.T) {
 		}
 	}
 }
+
+func TestChangeTicketStatusNoOpSucceeds(t *testing.T) {
+	db := newTestDB(t)
+	// sqlite rows-affected semantics differ from MySQL, but the
+	// existence check must be the gate: re-applying the same state
+	// succeeds, and a missing ticket still errors.
+	if _, err := db.Exec(database.ConvertPlaceholders(`
+		CREATE TABLE ticket (id INTEGER PRIMARY KEY, ticket_state_id INTEGER NOT NULL,
+			until_time INTEGER NOT NULL DEFAULT 0, change_time TEXT, change_by INTEGER NOT NULL)
+	`)); err != nil {
+		t.Fatalf("create ticket: %v", err)
+	}
+	if _, err := db.Exec(database.ConvertPlaceholders(`
+		INSERT INTO ticket (id, ticket_state_id, until_time, change_by) VALUES (1, 2, 0, 1)
+	`)); err != nil {
+		t.Fatalf("seed ticket: %v", err)
+	}
+	ctx := context.Background()
+	if err := ChangeTicketStatus(ctx, db, 1, 2, 1, 0); err != nil {
+		t.Errorf("re-applying same state: %v", err)
+	}
+	if err := ChangeTicketStatus(ctx, db, 999, 2, 1, 0); err == nil {
+		t.Error("missing ticket: expected error")
+	}
+}

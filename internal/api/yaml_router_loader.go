@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/goatkit/goatflow/internal/platform/middleware"
+	"github.com/goatkit/goatflow/internal/platform/routing"
 )
 
 // routeYAML structures reflect our route group schema.
@@ -217,14 +218,23 @@ func loadYAMLRouteGroups(dir string) ([]topRouteDoc, error) {
 // engine is never served, so no auth middleware is attached (the server wires
 // auth through routing.LoadYAMLRoutes*). The manifest records each route's
 // middleware tokens as declared in YAML.
-func registerYAMLRoutes(r *gin.Engine) {
+func registerYAMLRoutes(r *gin.Engine) error {
 	docs, err := loadYAMLRouteGroups("./routes")
 	if err != nil {
-		log.Printf("yaml route load error: %v", err)
-		return
+		return fmt.Errorf("yaml route load: %w", err)
 	}
 	// Ensure core legacy handlers are present (idempotent)
 	ensureCoreHandlers()
+	// Seed handlers that only RegisterExistingHandlers registers into a
+	// registry instance (e.g. HandleCustomerInfoPanel), mirroring
+	// routing.LoadYAMLRoutesFromGlobalMap, so manifest generation sees
+	// the same handler set the server does.
+	if reg := routing.NewHandlerRegistry(); reg != nil {
+		routing.RegisterExistingHandlers(reg)
+		for name, h := range reg.GetAllHandlers() {
+			routing.GlobalHandlerMap[name] = h
+		}
+	}
 
 	type manifestRoute struct {
 		Group      string   `json:"group"`
@@ -237,6 +247,7 @@ func registerYAMLRoutes(r *gin.Engine) {
 		Middleware []string `json:"middleware,omitempty"`
 	}
 	var manifest []manifestRoute
+	var unmapped []string
 
 	for _, doc := range docs {
 		prefix := doc.Spec.Prefix
@@ -289,8 +300,8 @@ func registerYAMLRoutes(r *gin.Engine) {
 						Websocket:  true,
 						Middleware: append(doc.Spec.Middleware, rt.Middleware...),
 					})
-				} else {
-					log.Printf("missing websocket handler %s", rt.HandlerName)
+				} else if rt.HandlerName != "" {
+					unmapped = append(unmapped, fmt.Sprintf("%s (%s %s)", rt.HandlerName, method, fullPath))
 				}
 				continue
 			}
@@ -308,9 +319,16 @@ func registerYAMLRoutes(r *gin.Engine) {
 					Middleware: append(doc.Spec.Middleware, rt.Middleware...),
 				})
 			} else if rt.HandlerName != "" {
-				log.Printf("No handler mapped for %s (%s %s)", rt.HandlerName, method, fullPath)
+				unmapped = append(unmapped, fmt.Sprintf("%s (%s %s)", rt.HandlerName, method, fullPath))
 			}
 		}
+	}
+
+	if len(unmapped) > 0 {
+		// Fail generation rather than silently dropping routes whose
+		// handler is unmapped: the manifest would otherwise claim
+		// coverage it does not have.
+		return fmt.Errorf("unmapped route handlers: %s", strings.Join(unmapped, ", "))
 	}
 
 	// Write manifest
@@ -333,6 +351,7 @@ func registerYAMLRoutes(r *gin.Engine) {
 	} else {
 		log.Printf("no routes captured for manifest (len=0) - not writing file")
 	}
+	return nil
 }
 
 func resolveRoutesDir(initial string) (string, error) {
@@ -394,7 +413,9 @@ func GenerateRoutesManifest() error {
 			log.Printf("generated dir ready for manifest output")
 		}
 	}
-	registerYAMLRoutes(r)
+	if err := registerYAMLRoutes(r); err != nil {
+		return err
+	}
 	if _, err := os.Stat("generated/routes-manifest.json"); err != nil {
 		return err
 	}

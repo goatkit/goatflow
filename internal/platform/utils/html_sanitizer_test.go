@@ -300,3 +300,28 @@ func BenchmarkStripHTML(b *testing.B) {
 		StripHTML(input)
 	}
 }
+
+func TestHTMLSanitizerRejectsDangerousDataAndStyle(t *testing.T) {
+	s := NewHTMLSanitizer()
+
+	svg := s.Sanitize(`<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="x">`)
+	if strings.Contains(svg, "data:image/svg") {
+		t.Errorf("data:image/svg+xml must be rejected, got %s", svg)
+	}
+	png := s.Sanitize(`<img src="data:image/png;base64,iVBORw0KGgo=" alt="x">`)
+	if !strings.Contains(png, "data:image/png") {
+		t.Errorf("data:image/png should be allowed, got %s", png)
+	}
+	styled := s.Sanitize(`<span style="color:red; background:url(javascript:alert(1))">hi</span>`)
+	if strings.Contains(styled, "style=") {
+		t.Errorf("style attribute must be dropped, got %s", styled)
+	}
+
+	md := MarkdownToHTML("<script>alert(1)</script>\n\n**bold**")
+	if strings.Contains(md, "<script>") {
+		t.Errorf("MarkdownToHTML must sanitize raw HTML, got %s", md)
+	}
+	if !strings.Contains(md, "<strong>bold</strong>") {
+		t.Errorf("MarkdownToHTML should keep markdown formatting, got %s", md)
+	}
+}

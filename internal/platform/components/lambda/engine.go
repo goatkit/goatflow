@@ -242,6 +242,7 @@ func (e *Engine) handleQueryRow(runtime *goja.Runtime, call goja.FunctionCall, d
 	if queryCtx == nil {
 		queryCtx = context.Background()
 	}
+	// sql-converted: SafeDBInterface.QueryRowContext converts ? -> $N
 	result, err := db.QueryRowContext(queryCtx, query, jsArgs(call)...)
 	if err != nil {
 		if db.SQLError() != nil {
@@ -277,6 +278,7 @@ func (e *Engine) handleQuery(runtime *goja.Runtime, call goja.FunctionCall, db *
 	if queryCtx == nil {
 		queryCtx = context.Background()
 	}
+	// sql-converted: SafeDBInterface.QueryContext converts ? -> $N
 	result, err := db.QueryContext(queryCtx, query, jsArgs(call)...)
 	if err != nil {
 		if db.SQLError() != nil {
@@ -290,6 +292,7 @@ func (e *Engine) handleQuery(runtime *goja.Runtime, call goja.FunctionCall, db *
 
 // QueryRow executes a query that returns a single row inside a read-only transaction.
 func (db *SafeDBInterface) QueryRow(query string, args ...interface{}) (*SafeRow, error) {
+	// sql-converted: QueryRowContext converts ? -> $N
 	return db.QueryRowContext(context.Background(), query, args...)
 }
 
@@ -306,6 +309,7 @@ func (db *SafeDBInterface) QueryRowContext(ctx context.Context, query string, ar
 	if err := db.checkPortableSQL(query); err != nil {
 		return nil, err
 	}
+	query = database.ConvertPlaceholders(query)
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -354,6 +358,7 @@ func (db *SafeDBInterface) QueryRowContext(ctx context.Context, query string, ar
 
 // Query executes a query that returns multiple rows inside a read-only transaction.
 func (db *SafeDBInterface) Query(query string, args ...interface{}) (*SafeRows, error) {
+	// sql-converted: QueryContext converts ? -> $N
 	return db.QueryContext(context.Background(), query, args...)
 }
 
@@ -371,6 +376,7 @@ func (db *SafeDBInterface) QueryContext(ctx context.Context, query string, args 
 	if err := db.checkPortableSQL(query); err != nil {
 		return nil, err
 	}
+	query = database.ConvertPlaceholders(query)
 	if ctx == nil {
 		ctx = context.Background()
 	}

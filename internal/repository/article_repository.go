@@ -300,6 +300,7 @@ func (r *ArticleRepository) GetByTicketID(ticketID uint, includeInternal bool) (
 
 	query += " ORDER BY a.create_time ASC, a.id ASC"
 
+	// sql-converted: query built with ConvertPlaceholders above; ORDER BY appended
 	rows, err := r.db.Query(query, ticketID)
 	if err != nil {
 		return nil, err

@@ -2,6 +2,7 @@
 package utils
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/microcosm-cc/bluemonday"
@@ -38,10 +39,19 @@ func NewHTMLSanitizer() *HTMLSanitizer {
 	p.AllowElements("table", "thead", "tbody", "tfoot", "tr", "th", "td")
 	p.AllowAttrs("colspan", "rowspan").OnElements("td", "th")
 
-	// Images (with safe attributes)
+	// Images (with safe attributes). data: URLs are limited to raster
+	// images: data:image/svg+xml (and text/html) can carry script.
 	p.AllowElements("img")
 	p.AllowAttrs("src", "alt", "title", "width", "height").OnElements("img")
-	p.AllowURLSchemes("http", "https", "data") // Allow data URLs for base64 images
+	p.AllowURLSchemes("http", "https")
+	p.AllowURLSchemeWithCustomPolicy("data", func(u *url.URL) bool {
+		media := strings.ToLower(strings.SplitN(u.Opaque, ";", 2)[0])
+		switch media {
+		case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
+			return true
+		}
+		return false
+	})
 
 	// Links (with safe attributes only)
 	p.AllowElements("a")
@@ -58,8 +68,8 @@ func NewHTMLSanitizer() *HTMLSanitizer {
 		"h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "code", "pre", "img",
 	)
 
-	// Allow style attributes for color and background-color (TipTap rich text editor)
-	p.AllowAttrs("style").OnElements("span", "mark")
+	// style attributes are not allowed: unsanitized CSS can exfiltrate
+	// data via url() and is a common XSS adjunct. Use class-based styling.
 
 	return &HTMLSanitizer{
 		policy: p,
@@ -103,21 +113,23 @@ func IsMarkdown(content string) bool {
 	return markdownCount >= 2
 }
 
-// MarkdownToHTML converts markdown content to HTML.
+// MarkdownToHTML converts markdown content to HTML and sanitizes the
+// result with the same policy as HTMLSanitizer.Sanitize: raw HTML embedded
+// in markdown is not trusted, so callers must not insert the output
+// unsanitized elsewhere.
 func MarkdownToHTML(markdown string) string {
 	md := goldmark.New(
 		goldmark.WithRendererOptions(
-			html.WithUnsafe(), // Allow raw HTML in markdown
+			html.WithUnsafe(), // Allow raw HTML in markdown; sanitized below.
 		),
 	)
 
 	var buf strings.Builder
 	if err := md.Convert([]byte(markdown), &buf); err != nil {
-		// If conversion fails, return original content
-		return markdown
+		return NewHTMLSanitizer().Sanitize(markdown)
 	}
 
-	return buf.String()
+	return NewHTMLSanitizer().Sanitize(buf.String())
 }
 
 // StripHTML removes all HTML tags and returns plain text.

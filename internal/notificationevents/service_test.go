@@ -556,3 +556,46 @@ func TestValidateRecipientEmail(t *testing.T) {
 	assert.Error(t, ValidateRecipientEmail("Jane <jane@example.com>"))
 	assert.Error(t, ValidateRecipientEmail(strings.Repeat("a", 190)+"@example.com"))
 }
+
+// TestRuleActivatedMidRunReceivesLaterSources: rules are reloaded per
+// source, so a rule appearing after the ticket source has been
+// evaluated still fires for the article source in the same RunOnce.
+// A single snapshot at RunOnce start would notify for neither.
+func TestRuleActivatedMidRunReceivesLaterSources(t *testing.T) {
+	f := newFixture(t)
+	svc := caughtUp(t, f.db)
+	owner := f.agent(t, "Owner", "", "rw")
+	f.rule(t, ruleSpec{
+		items: map[string][]string{
+			"Events":     {"TicketCreate", "ArticleCreate"},
+			"QueueID":    {fmt.Sprint(f.queueID)},
+			"Recipients": {"AgentOwner"},
+		},
+		messages: map[string][2]string{"en": {"Rule fired", "body"}},
+	})
+
+	ticketID := f.ticket(t, "Mid-run rule", owner.id, "", 1)
+	f.article(t, ticketID, 3, 1, "Hello", "article body")
+
+	// First cycle only moves the horizon past the new rows.
+	_, err := svc.RunOnce(context.Background())
+	require.NoError(t, err)
+
+	// Publishing cycle: no rules for the first (ticket) source, the
+	// real rules for later sources.
+	calls := 0
+	svc.rulesLoader = func(ctx context.Context) ([]*rule, error) {
+		calls++
+		if calls == 1 {
+			return nil, nil
+		}
+		return loadRules(ctx, f.db)
+	}
+	n, err := svc.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, n, "only the article event fires after activation")
+
+	got := f.mails(t, owner.email)
+	require.Len(t, got, 1)
+	assert.Equal(t, "Rule fired", got[0].subject)
+}

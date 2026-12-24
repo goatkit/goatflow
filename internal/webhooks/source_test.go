@@ -530,3 +530,40 @@ func TestService_PrunesOldDeliveries(t *testing.T) {
 	runOnce(t, NewService(db))
 	assert.ElementsMatch(t, []int64{oldPending[0]}, ids(), "pending deliveries are never pruned")
 }
+
+// TestService_WebhookActivatedMidRunReceivesLaterSources: hooks are
+// reloaded per source, so a webhook that appears after the ticket
+// source has been evaluated still receives the article source's
+// events in the same RunOnce. With a single snapshot taken at the
+// start of RunOnce, neither would be delivered.
+func TestService_WebhookActivatedMidRunReceivesLaterSources(t *testing.T) {
+	db := testDB(t)
+	svc := caughtUpService(t, db)
+	recv := newReceiver(t)
+	wh := createWebhook(t, db, recv.url, "", 3, EventTicketCreated, EventArticleCreated)
+
+	ticketID := insertTicket(t, db)
+	insertArticle(t, db, ticketID)
+
+	// First cycle only moves the horizon past the new rows.
+	runOnce(t, svc)
+	assert.Empty(t, recv.received())
+
+	// Publishing cycle: the loader reports no hooks for the first
+	// (ticket) source, then the activated webhook for later sources.
+	calls := 0
+	svc.hooksLoader = func(ctx context.Context) ([]*webhook.Webhook, error) {
+		calls++
+		if calls == 1 {
+			return nil, nil
+		}
+		return []*webhook.Webhook{wh}, nil
+	}
+	runOnce(t, svc)
+
+	got := recv.received()
+	require.Len(t, got, 1, "article event only: ticket was evaluated before activation")
+	var p payload
+	require.NoError(t, json.Unmarshal(got[0].body, &p))
+	assert.Equal(t, EventArticleCreated, p.Event)
+}

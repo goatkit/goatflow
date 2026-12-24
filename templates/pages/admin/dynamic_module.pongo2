@@ -524,7 +524,7 @@
                                 {% elif field.Type == "datetime" %}
                                     <span class="datetime-field" data-utc="{{ item[field.Name] }}">{{ item[field.Name]|default:"-" }}</span>
                                 {% elif field.Lambda %}
-                                    {{ item[field.Name]|default:"-"|safe }}
+                                    {{ item[field.Name]|default:"-" }}
                                 {% else %}
                                     {% if field.Type == "string" and field.Name != "id" and field.Name != "login" %}
                                     <div class="inline-edit-container">
@@ -592,7 +592,7 @@
                                 {% elif field.Type == "datetime" %}
                                     <span class="datetime-field" data-utc="{{ item[field.Name] }}">{{ item[field.Name]|default:"-" }}</span>
                                 {% elif field.Lambda %}
-                                    {{ item[field.Name]|default:"-"|safe }}
+                                    {{ item[field.Name]|default:"-" }}
                                 {% else %}
                                     {% if field.Type == "string" and field.Name != "id" and field.Name != "login" %}
                                     <div class="inline-edit-container">
@@ -619,6 +619,7 @@
                             {% endfor %}
                             {% for field in computedFields %}
                             {% if field.ShowInList %}
+                            {# Computed values are escaped, or sanitized when html: true, by processComputedFields before rendering. #}
                             <td data-column="{{ field.Name }}" class="px-6 py-4 whitespace-nowrap text-sm " style="color: var(--gk-text-primary); column-cell">
                                 {{ item[field.Name]|default:"-"|safe }}
                             </td>

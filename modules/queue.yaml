@@ -180,6 +180,7 @@ computed_fields:
     label: "@common.settings"
     show_in_list: true
     list_position: 4
+    html: true
     lambda: |
       var html = '<div class="flex items-center space-x-2">';
 

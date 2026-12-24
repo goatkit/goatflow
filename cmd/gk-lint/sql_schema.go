@@ -275,7 +275,8 @@ func checkSQLSchema(schema sqlSchema, raw string) []sqlSchemaFinding {
 		switch keyword {
 		case "INTO":
 			if strings.HasSuffix(strings.ToUpper(strings.TrimSpace(before)), "INSERT") ||
-				strings.HasSuffix(strings.ToUpper(strings.TrimSpace(before)), "IGNORE") {
+				strings.HasSuffix(strings.ToUpper(strings.TrimSpace(before)), "IGNORE") ||
+				strings.HasSuffix(strings.ToUpper(strings.TrimSpace(before)), "REPLACE") {
 				rest := strings.TrimSpace(code[m[1]:])
 				if strings.HasPrefix(rest, "(") {
 					for _, item := range splitTopLevel(balancedParens(rest, 0), ',') {

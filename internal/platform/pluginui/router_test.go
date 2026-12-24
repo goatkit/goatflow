@@ -548,9 +548,10 @@ func TestUIAuthGates(t *testing.T) {
 			{"customer:2", "", http.StatusForbidden},
 			{"agent:2", "", http.StatusOK},
 		}},
-		{"admin_page refuses customers", TypeAdminPage, nil, []req{
+		{"admin_page admits admins only", TypeAdminPage, nil, []req{
 			{"customer:1", "", http.StatusForbidden},
-			{"agent:1", "", http.StatusOK},
+			{"agent:1", "", http.StatusForbidden},
+			{"agent:1", "admin", http.StatusOK},
 		}},
 		{"customer_app refuses agents", TypeCustomerApp, nil, []req{
 			{"", "", http.StatusUnauthorized},
@@ -630,5 +631,57 @@ func TestUIAuthUnenforceableConfigNotRegistered(t *testing.T) {
 				t.Errorf("plugin was called %d times", len(caller.calls))
 			}
 		})
+	}
+}
+
+func TestRegisterOneUIRejectsInvalidPaths(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	bad := []PluginUI{
+		{PluginName: "p", UIID: "u", FullID: "../escape", Name: "Bad", UIType: TypeAgentApp, Enabled: true, ValidID: 1, Config: mustConfig(t, UIConfig{Routes: []UIRouteConfig{{Path: "/", Handler: "home"}}})},
+		{PluginName: "p", UIID: "u", FullID: "p/u", Name: "Bad", UIType: TypeAgentApp, Enabled: true, ValidID: 1, Config: mustConfig(t, UIConfig{Routes: []UIRouteConfig{{Path: "/", Handler: "home"}}})},
+		{PluginName: "p", UIID: "u", FullID: "good_ui", Name: "Bad", UIType: TypeAgentApp, Enabled: true, ValidID: 1, Config: mustConfig(t, UIConfig{Routes: []UIRouteConfig{{Path: "../secret", Handler: "home"}}})},
+		{PluginName: "p", UIID: "u", FullID: "good_ui", Name: "Bad", UIType: TypeAgentApp, Enabled: true, ValidID: 1, Config: mustConfig(t, UIConfig{Routes: []UIRouteConfig{{Path: "relative", Handler: "home"}}})},
+	}
+	for _, ui := range bad {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("registerOneUI(%q) panicked: %v", ui.FullID, r)
+				}
+			}()
+			if err := registerOneUI(gin.New(), ui, nil, &mockCaller{}, &mockRenderer{}, stubAuth(1, "Agent"), slog.Default()); err == nil {
+				t.Errorf("registerOneUI(%q) succeeded, want error", ui.FullID)
+			}
+		}()
+	}
+	// The safe wrapper must also convert a panic into an error.
+	if err := registerOneUISafe(gin.New(), bad[0], nil, &mockCaller{}, &mockRenderer{}, stubAuth(1, "Agent"), slog.Default()); err == nil {
+		t.Error("registerOneUISafe succeeded, want error")
+	}
+}
+
+func mustConfig(t *testing.T, cfg UIConfig) *json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	r := json.RawMessage(raw)
+	return &r
+}
+
+func TestPluginUIRejectsOversizedBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := mustConfig(t, UIConfig{Routes: []UIRouteConfig{{Path: "/", Method: "POST", Handler: "submit"}}})
+	ui := PluginUI{PluginName: "p", UIID: "u", FullID: "body_ui", Name: "Body", UIType: TypeAgentApp, Shell: ShellNone, Config: cfg, Enabled: true, ValidID: 1}
+	eng := gin.New()
+	if err := registerOneUI(eng, ui, nil, &mockCaller{}, &mockRenderer{}, stubAuth(1, "Agent"), slog.Default()); err != nil {
+		t.Fatalf("registerOneUI: %v", err)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/ui/body_ui/", strings.NewReader(strings.Repeat("x", (10<<20)+1)))
+	eng.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("status %d, want 413 (body %s)", w.Code, w.Body.String())
 	}
 }

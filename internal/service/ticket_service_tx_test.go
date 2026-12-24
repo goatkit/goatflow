@@ -56,9 +56,13 @@ func TestTicketServiceCreateCommitsTicketHistoryAndArticle(t *testing.T) {
 
 	expectTicketCreateFlow(mock, 1, 1)
 	mock.ExpectBegin()
+	mock.ExpectExec("SAVEPOINT ticket_create_retry").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO ticket").
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(99, 1))
+	mock.ExpectExec("RELEASE SAVEPOINT ticket_create_retry").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	// History: resolve history type, then ticket type, then insert.
 	mock.ExpectQuery("SELECT id FROM ticket_history_type").
 		WithArgs("NewTicket").
@@ -100,9 +104,13 @@ func TestTicketServiceCreateRollsBackOnArticleFailure(t *testing.T) {
 
 	expectTicketCreateFlow(mock, 1, 1)
 	mock.ExpectBegin()
+	mock.ExpectExec("SAVEPOINT ticket_create_retry").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO ticket").
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(99, 1))
+	mock.ExpectExec("RELEASE SAVEPOINT ticket_create_retry").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT id FROM ticket_history_type").
 		WithArgs("NewTicket").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))

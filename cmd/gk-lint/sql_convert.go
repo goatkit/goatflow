@@ -49,10 +49,51 @@ const sqlSchemaDirective = "sql-schema:"
 
 const databasePkgPath = "github.com/goatkit/goatflow/internal/platform/database"
 
-// sqlArgIndex is the position of the SQL string for each database/sql method.
-var sqlArgIndex = map[string]int{
-	"Exec": 0, "Query": 0, "QueryRow": 0, "Prepare": 0,
-	"ExecContext": 1, "QueryContext": 1, "QueryRowContext": 1, "PrepareContext": 1,
+// sqlMethodNames are the method names of SQL executors (database/sql,
+// sqlx, QueryBuilder-style adapters and interfaces). The SQL argument is
+// not fixed by name: it is the first string-typed parameter of the
+// method's signature (Exec's query at 0, ExecContext's at 1, the
+// database adapter's at 1 after the *sql.DB), so detection is by
+// signature, not by the defining package.
+var sqlMethodNames = map[string]bool{
+	"Exec": true, "Query": true, "QueryRow": true, "Prepare": true,
+	"ExecContext": true, "QueryContext": true, "QueryRowContext": true, "PrepareContext": true,
+}
+
+// sqlExecutorArgIndex reports the index of the SQL string argument of a
+// call, matching by method name and signature regardless of the defining
+// package. Converting wrappers defined in the database package
+// (QueryBuilder, the MySQL/PostgreSQL adapters) are allowlisted: their
+// bodies already pass through ConvertPlaceholders/Rebind, so only their
+// bodies are checked. Gin's Context.Query (a non-variadic string
+// accessor) is not an executor.
+func sqlExecutorArgIndex(info *types.Info, sel *ast.SelectorExpr) (int, bool) {
+	if !sqlMethodNames[sel.Sel.Name] {
+		return -1, false
+	}
+	selection := info.Selections[sel]
+	if selection == nil || selection.Obj() == nil || selection.Obj().Pkg() == nil {
+		return -1, false
+	}
+	if selection.Obj().Pkg().Path() == databasePkgPath || selection.Obj().Pkg().Path() == "github.com/gin-gonic/gin" {
+		return -1, false
+	}
+	sig, ok := selection.Type().(*types.Signature)
+	if !ok {
+		return -1, false
+	}
+	// Executors take variadic args (Prepare* excepted); a non-variadic
+	// string-returning method named Query is a query-string accessor.
+	if !sig.Variadic() && sel.Sel.Name != "Prepare" && sel.Sel.Name != "PrepareContext" {
+		return -1, false
+	}
+	params := sig.Params()
+	for i := range params.Len() {
+		if b, ok := params.At(i).Type().(*types.Basic); ok && b.Kind() == types.String {
+			return i, true
+		}
+	}
+	return -1, false
 }
 
 var (
@@ -178,7 +219,23 @@ func checkSQLFunc(info *types.Info, body *ast.BlockStmt, dialectLayer bool, sche
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.AssignStmt:
-			if s.Tok == token.ADD_ASSIGN || len(s.Lhs) != len(s.Rhs) {
+			if len(s.Lhs) != len(s.Rhs) {
+				return true
+			}
+			if s.Tok == token.ADD_ASSIGN {
+				// `q += ...` mutates q: record the appended expression as
+				// an assignment, so a variable converted once and then
+				// appended to with raw SQL no longer counts as converted
+				// (an appended Convert* call still does).
+				if id, ok := s.Lhs[0].(*ast.Ident); ok && len(s.Rhs) == 1 {
+					obj := info.Defs[id]
+					if obj == nil {
+						obj = info.Uses[id]
+					}
+					if obj != nil {
+						assigns[obj] = append(assigns[obj], s.Rhs[0])
+					}
+				}
 				return true
 			}
 			for i, lhs := range s.Lhs {
@@ -272,10 +329,8 @@ func checkSQLFunc(info *types.Info, body *ast.BlockStmt, dialectLayer bool, sche
 			sqlSources(call, 0, dbLits)
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			if selection := info.Selections[sel]; selection != nil && selection.Obj().Pkg() != nil && selection.Obj().Pkg().Path() == "database/sql" {
-				if idx, ok := sqlArgIndex[sel.Sel.Name]; ok && len(call.Args) > idx {
-					sqlSources(call.Args[idx], 0, dbLits)
-				}
+			if idx, ok := sqlExecutorArgIndex(info, sel); ok && len(call.Args) > idx {
+				sqlSources(call.Args[idx], 0, dbLits)
 			}
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && len(call.Args) > 1 &&
@@ -321,15 +376,11 @@ func checkSQLFunc(info *types.Info, body *ast.BlockStmt, dialectLayer bool, sche
 			if !ok {
 				return true
 			}
-			selection := info.Selections[sel]
-			if selection == nil || selection.Obj().Pkg() == nil || selection.Obj().Pkg().Path() != "database/sql" {
-				return true
-			}
-			if sel.Sel.Name == "LastInsertId" {
+			if selection := info.Selections[sel]; selection != nil && selection.Obj().Pkg() != nil && selection.Obj().Pkg().Path() == "database/sql" && sel.Sel.Name == "LastInsertId" {
 				report(node.Pos(), "sql-last-insert-id", "")
 				return true
 			}
-			idx, ok := sqlArgIndex[sel.Sel.Name]
+			idx, ok := sqlExecutorArgIndex(info, sel)
 			if !ok || len(node.Args) <= idx {
 				return true
 			}

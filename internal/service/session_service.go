@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"time"
 
 	"github.com/goatkit/goatflow/internal/models"
@@ -28,7 +29,10 @@ func (s *SessionService) CreateSession(userID int, userLogin, userType, remoteAd
 // CreateSessionWithDetails creates a new session with additional user details.
 // Returns the generated session ID.
 func (s *SessionService) CreateSessionWithDetails(userID int, userLogin, userType, userTitle, userFullName, remoteAddr, userAgent string) (string, error) {
-	sessionID := s.generateSessionID()
+	sessionID, err := s.generateSessionID()
+	if err != nil {
+		return "", err
+	}
 	now := time.Now()
 
 	session := &models.Session{
@@ -96,13 +100,13 @@ func (s *SessionService) CleanupByMaxAge(maxAge time.Duration) (int, error) {
 	return s.repo.DeleteByMaxAge(maxAge)
 }
 
-// generateSessionID creates a secure random session ID.
-// Returns a 64-character hex string (256 bits of entropy).
-func (s *SessionService) generateSessionID() string {
+// generateSessionID creates a secure random session ID: a 64-character hex
+// string (256 bits of entropy). It returns an error rather than a
+// predictable timestamp-derived fallback if crypto/rand fails.
+func (s *SessionService) generateSessionID() (string, error) {
 	bytes := make([]byte, 32)
 	if _, err := rand.Read(bytes); err != nil {
-		// Fallback to timestamp-based ID if crypto/rand fails (extremely unlikely)
-		return hex.EncodeToString([]byte(time.Now().String()))
+		return "", fmt.Errorf("generate session ID: %w", err)
 	}
-	return hex.EncodeToString(bytes)
+	return hex.EncodeToString(bytes), nil
 }

@@ -113,3 +113,21 @@ func TestToString(t *testing.T) {
 		})
 	}
 }
+
+func TestFloatOverflowReturnsFallback(t *testing.T) {
+	if got := ToInt(float64(1e30), -1); got != -1 {
+		t.Errorf("ToInt(1e30) = %d, want fallback -1", got)
+	}
+	if got := ToInt(float32(1e30), -1); got != -1 {
+		t.Errorf("ToInt(float32 1e30) = %d, want fallback -1", got)
+	}
+	if got := ToUint(float64(1e30), 99); got != 99 {
+		t.Errorf("ToUint(1e30) = %d, want fallback 99", got)
+	}
+	if got := ToUint(float64(-1.5), 99); got != 99 {
+		t.Errorf("ToUint(-1.5) = %d, want fallback 99", got)
+	}
+	if got := ToInt(float64(42.9), -1); got != 42 {
+		t.Errorf("ToInt(42.9) = %d, want 42", got)
+	}
+}

@@ -165,6 +165,7 @@ func lockTicketRow(ctx context.Context, tx *sql.Tx, db *sql.DB, ticketID int) er
 		query += " FOR UPDATE"
 	}
 	var id int
+	// sql-converted: query built with ConvertPlaceholders above; FOR UPDATE is a clause, not a placeholder
 	if err := tx.QueryRowContext(ctx, query, ticketID).Scan(&id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrTicketNotFound

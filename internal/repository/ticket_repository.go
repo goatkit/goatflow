@@ -144,9 +144,19 @@ func (r *TicketRepository) CreateTx(ctx context.Context, tx *sql.Tx, ticket *mod
 		return fmt.Errorf("ticket number generator not initialized")
 	}
 	const randomRetries = 5
+	// Each attempt runs behind a savepoint: on PostgreSQL a failed INSERT
+	// aborts the whole transaction, so retrying on the same tx without
+	// rolling back to a savepoint can never succeed. Rolling back to the
+	// savepoint undoes only the failed attempt and leaves the caller's
+	// transaction usable for the next ticket number.
+	const savepoint = "ticket_create_retry"
 	try := 0
 	for {
 		try++
+		// sql-converted: savepoint name is an internal constant, not user input
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
+			return fmt.Errorf("create ticket savepoint: %w", err)
+		}
 		genCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		n, err := r.generator.Next(genCtx, r.store)
 		cancel()
@@ -157,9 +167,17 @@ func (r *TicketRepository) CreateTx(ctx context.Context, tx *sql.Tx, ticket *mod
 		ticket.CreateTime = time.Now()
 		ticket.ChangeTime = time.Now()
 		if err := r.insertTicketTx(tx, ticket); err == nil {
+			// sql-converted: savepoint name is an internal constant, not user input
+			if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint); relErr != nil {
+				return fmt.Errorf("release ticket savepoint: %w", relErr)
+			}
 			return nil
 		} else if r.generator.Name() == "Random" && isUniqueTNError(err) && try < randomRetries {
 			log.Printf("⚠️  Random TN collision on %s (attempt %d) retrying", n, try)
+			// sql-converted: savepoint name is an internal constant, not user input
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savepoint); rbErr != nil {
+				return fmt.Errorf("rollback to ticket savepoint after TN collision: %w", rbErr)
+			}
 			continue
 		} else {
 			return err

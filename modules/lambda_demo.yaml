@@ -48,6 +48,7 @@ computed_fields:
     label: Status
     show_in_list: true
     show_in_form: false
+    html: true
     lambda: |
       if (item.valid_id === 1) {
         return '<span class="text-green-600 font-semibold">✓ Active</span>';
@@ -60,6 +61,7 @@ computed_fields:
     label: Created
     show_in_list: true
     show_in_form: false
+    html: true
     lambda: |
       if (!item.create_time) {
         return '<span class="text-gray-400">Unknown</span>';
@@ -92,6 +94,7 @@ computed_fields:
     label: Display Name
     show_in_list: true
     show_in_form: false
+    html: true
     lambda: |
       var name = item.name || 'Unnamed';
       var length = name.length;
@@ -112,6 +115,7 @@ computed_fields:
     label: Usage
     show_in_list: true
     show_in_form: false
+    html: true
     lambda: |
       try {
         // db.queryRow returns a single-column result as a string
@@ -136,6 +140,7 @@ computed_fields:
     label: Visual Priority
     show_in_list: true
     show_in_form: false
+    html: true
     lambda: |
       var id = item.id || 1;
       var priority = Math.min(Math.max(id, 1), 5); // Clamp to 1-5

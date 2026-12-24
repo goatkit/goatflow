@@ -48,6 +48,9 @@ func TestCreateAgentCommitsInOneTransaction(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO users").
 		WillReturnResult(sqlmock.NewResult(12, 1))
+	mock.ExpectQuery("SELECT valid_id FROM groups").
+		WithArgs(3).
+		WillReturnRows(sqlmock.NewRows([]string{"valid_id"}).AddRow(1))
 	mock.ExpectExec("INSERT INTO group_user").
 		WithArgs(12, 3, 3, 3, 12).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -70,6 +73,9 @@ func TestCreateAgentRollsBackOnGroupFailure(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO users").
 		WillReturnResult(sqlmock.NewResult(12, 1))
+	mock.ExpectQuery("SELECT valid_id FROM groups").
+		WithArgs(3).
+		WillReturnRows(sqlmock.NewRows([]string{"valid_id"}).AddRow(1))
 	mock.ExpectExec("INSERT INTO group_user").
 		WillReturnError(errors.New("no such group"))
 	mock.ExpectRollback()
@@ -108,6 +114,9 @@ func TestAssignAgentToGroupsCommits(t *testing.T) {
 	mock.ExpectQuery("SELECT 1 FROM users").
 		WithArgs(7).
 		WillReturnRows(sqlmock.NewRows([]string{"one"}).AddRow(1))
+	mock.ExpectQuery("SELECT valid_id FROM groups").
+		WithArgs(2).
+		WillReturnRows(sqlmock.NewRows([]string{"valid_id"}).AddRow(1))
 	mock.ExpectExec("INSERT INTO group_user").
 		WithArgs(7, 1, 1, 2, 7).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -115,5 +124,48 @@ func TestAssignAgentToGroupsCommits(t *testing.T) {
 
 	svc := NewSetupAssistantService(db, nil)
 	require.NoError(t, svc.AssignAgentToGroups(context.Background(), 7, []int{2}, 1))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A disabled group must error and roll back, not silently insert nothing.
+func TestAssignAgentToGroupsDisabledGroupRollsBack(t *testing.T) {
+	t.Setenv("TEST_DB_DRIVER", "mysql")
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT 1 FROM users").
+		WithArgs(7).
+		WillReturnRows(sqlmock.NewRows([]string{"one"}).AddRow(1))
+	mock.ExpectQuery("SELECT valid_id FROM groups").
+		WithArgs(2).
+		WillReturnRows(sqlmock.NewRows([]string{"valid_id"}).AddRow(2))
+	mock.ExpectRollback()
+
+	svc := NewSetupAssistantService(db, nil)
+	err = svc.AssignAgentToGroups(context.Background(), 7, []int{2}, 1)
+	require.ErrorIs(t, err, ErrInvalidGroup)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A nonexistent group must error and roll the created agent back.
+func TestCreateAgentNonexistentGroupRollsBack(t *testing.T) {
+	t.Setenv("TEST_DB_DRIVER", "mysql")
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	mock.ExpectBegin()
+	mock.ExpectExec("INSERT INTO users").
+		WillReturnResult(sqlmock.NewResult(12, 1))
+	mock.ExpectQuery("SELECT valid_id FROM groups").
+		WithArgs(99).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectRollback()
+
+	svc := NewSetupAssistantService(db, nil)
+	_, err = svc.CreateAgent(context.Background(), "ada", "Ada", "L", "", []int{99}, 3)
+	require.ErrorIs(t, err, ErrInvalidGroup)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

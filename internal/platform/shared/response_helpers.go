@@ -2,6 +2,7 @@ package shared
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 
@@ -28,7 +29,7 @@ func SendToastResponse(c *gin.Context, success bool, message, redirectPath strin
 						if (toast) toast.remove();
 					}, 3000);
 				</script>
-			`, message)
+			`, html.EscapeString(message))
 			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(html))
 		} else {
 			SendToastError(c, http.StatusBadRequest, message)
@@ -75,7 +76,7 @@ func SendToastError(c *gin.Context, status int, message string) {
 				<div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded" role="alert">
 					%s
 				</div>
-			`, message)
+			`, html.EscapeString(message))
 		c.Data(status, "text/html; charset=utf-8", []byte(html))
 		return
 	}

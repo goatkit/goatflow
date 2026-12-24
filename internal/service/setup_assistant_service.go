@@ -420,16 +420,44 @@ func (s *SetupAssistantService) createAgentOn(ctx context.Context, exec setupExe
 		if gid <= 0 {
 			continue
 		}
-		if _, err := exec.ExecContext(ctx,
-			database.ConvertPlaceholders(`INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
-				SELECT ?, g.id, 'rw', NOW(), ?, NOW(), ?
-				FROM groups g WHERE g.id = ? AND g.valid_id = 1
-				  AND NOT EXISTS (SELECT 1 FROM group_user gu WHERE gu.user_id = ? AND gu.group_id = g.id AND gu.permission_key = 'rw')`),
-			userID, createBy, createBy, gid, userID); err != nil {
+		if err := assignGroupRw(ctx, exec, userID, gid, createBy); err != nil {
 			return 0, fmt.Errorf("assign agent to group %d: %w", gid, err)
 		}
 	}
 	return userID, nil
+}
+
+// assignGroupRw grants rw membership in one group. The group is validated
+// first: the INSERT ... SELECT's valid_id filter would otherwise silently
+// match zero rows for a disabled or nonexistent group, reporting success
+// for a grant that never happened. A zero-row insert is then only possible
+// when the membership already exists, which is verified explicitly.
+func assignGroupRw(ctx context.Context, exec setupExecutor, userID, gid, createBy int) error {
+	if err := requireValidGroupOn(ctx, exec, gid); err != nil {
+		return err
+	}
+	res, err := exec.ExecContext(ctx,
+		database.ConvertPlaceholders(`INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
+			SELECT ?, g.id, 'rw', NOW(), ?, NOW(), ?
+			FROM groups g WHERE g.id = ? AND g.valid_id = 1
+			  AND NOT EXISTS (SELECT 1 FROM group_user gu WHERE gu.user_id = ? AND gu.group_id = g.id AND gu.permission_key = 'rw')`),
+		userID, createBy, createBy, gid, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	var exists int
+	err = exec.QueryRowContext(ctx, database.ConvertPlaceholders(
+		"SELECT 1 FROM group_user WHERE user_id = ? AND group_id = ? AND permission_key = 'rw'"), userID, gid).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: team %d not found", ErrInvalidGroup, gid)
+	}
+	if err != nil {
+		return fmt.Errorf("verify group %d membership: %w", gid, err)
+	}
+	return nil
 }
 
 // AssignAgentToGroups grants an existing agent (user) rw membership in the
@@ -461,18 +489,14 @@ func (s *SetupAssistantService) AssignAgentToGroups(ctx context.Context, userID 
 		return fmt.Errorf("look up agent %d: %w", userID, err)
 	}
 
-	// One idempotent INSERT ... SELECT per group: no check-then-insert,
-	// and a failure in any group rolls back the whole assignment.
+	// One idempotent INSERT ... SELECT per group, validated first so a
+	// disabled/nonexistent group errors instead of silently inserting
+	// nothing; a failure in any group rolls back the whole assignment.
 	for _, gid := range groupIDs {
 		if gid <= 0 {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
-			INSERT INTO group_user (user_id, group_id, permission_key, create_time, create_by, change_time, change_by)
-			SELECT ?, g.id, 'rw', NOW(), ?, NOW(), ?
-			FROM groups g WHERE g.id = ? AND g.valid_id = 1
-			  AND NOT EXISTS (SELECT 1 FROM group_user gu WHERE gu.user_id = ? AND gu.group_id = g.id AND gu.permission_key = 'rw')`),
-			userID, createBy, createBy, gid, userID); err != nil {
+		if err := assignGroupRw(ctx, tx, userID, gid, createBy); err != nil {
 			return fmt.Errorf("assign agent to team %d: %w", gid, err)
 		}
 	}

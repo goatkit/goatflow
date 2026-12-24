@@ -79,9 +79,10 @@ func set(c *gin.Context, name, value string, maxAge int, httpOnly bool) {
 }
 
 func secureCookieRequired() bool {
-	// An explicit GOATFLOW_AUTH_SESSION_SECURE override wins, even with a
-	// loaded config (tests and deployments set it deliberately).
-	if v, present := os.LookupEnv("GOATFLOW_AUTH_SESSION_SECURE"); present {
+	// An explicit non-empty GOATFLOW_AUTH_SESSION_SECURE override wins, even
+	// with a loaded config. An empty value counts as absent: treating it as
+	// "false" would silently disable Secure in production.
+	if v, present := os.LookupEnv("GOATFLOW_AUTH_SESSION_SECURE"); present && strings.TrimSpace(v) != "" {
 		return truthy(v)
 	}
 	if isProductionEnv(os.Getenv("APP_ENV")) || isProductionEnv(os.Getenv("GOATFLOW_APP_ENV")) {
@@ -102,6 +103,11 @@ func sameSiteMode() http.SameSite {
 	case "strict":
 		return http.SameSiteStrictMode
 	case "none":
+		// Browsers drop SameSite=None cookies without Secure; clamp to Lax
+		// rather than silently losing the cookie.
+		if !secureCookieRequired() {
+			return http.SameSiteLaxMode
+		}
 		return http.SameSiteNoneMode
 	case "default":
 		return http.SameSiteDefaultMode

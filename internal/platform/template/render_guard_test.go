@@ -58,3 +58,33 @@ func TestRender_HandlerDataCannotOverrideIdentity(t *testing.T) {
 		t.Errorf("rendered %q: ordinary handler data should still render", body)
 	}
 }
+
+// A symlink inside the template dir pointing outside it must be rejected,
+// even though the lexical name stays under the root.
+func TestResolveTemplatePathRejectsSymlinkEscape(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.pongo2")
+	if err := os.WriteFile(secret, []byte("SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, "link.pongo2")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// A symlink to a file inside the root stays allowed.
+	inside := filepath.Join(dir, "real.pongo2")
+	if err := os.WriteFile(inside, []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(inside, filepath.Join(dir, "alias.pongo2")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	r := NewPongo2Renderer(dir, false)
+	if _, err := r.resolveTemplatePath("link.pongo2"); err == nil {
+		t.Error("symlink escaping the template dir should be rejected")
+	}
+	if _, err := r.resolveTemplatePath("alias.pongo2"); err != nil {
+		t.Errorf("symlink staying inside the template dir rejected: %v", err)
+	}
+}

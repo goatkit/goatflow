@@ -2,7 +2,6 @@ package shared
 
 import (
 	"database/sql"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -27,26 +26,10 @@ type UserContext struct {
 func GetUserMapForTemplate(c *gin.Context) map[string]interface{} {
 	userMap := make(map[string]interface{})
 
-	// Get user ID from session or token
-	userID := 0
-	if cookie, err := c.Cookie("user_id"); err == nil {
-		if id, err := strconv.Atoi(cookie); err == nil {
-			userID = id
-		}
-	}
-
-	if userID == 0 {
-		// Check Authorization header for API calls
-		authHeader := c.GetHeader("Authorization")
-		if authHeader != "" {
-			// For API calls, user ID might be in a different format
-			// This is a simplified version - actual implementation would parse JWT
-			userMap["ID"] = 0
-			userMap["Login"] = ""
-			userMap["IsInAdminGroup"] = false
-			return userMap
-		}
-	}
+	// Identity comes only from the auth middleware's context value. A
+	// client-supplied user_id cookie (or Authorization header) must never
+	// identify the user.
+	userID := GetUserIDFromCtx(c, 0)
 
 	if userID > 0 {
 		db, err := database.GetDB()
@@ -95,25 +78,13 @@ func GetUserMapForTemplate(c *gin.Context) map[string]interface{} {
 	return userMap
 }
 
-// GetUserID extracts user ID from request context.
+// GetUserID extracts the authenticated user ID from the gin context set by
+// auth middleware. It never reads client-supplied cookies or headers.
 func GetUserID(c *gin.Context) int {
-	// Check cookie first
-	if cookie, err := c.Cookie("user_id"); err == nil {
-		if id, err := strconv.Atoi(cookie); err == nil {
-			return id
-		}
+	if c == nil {
+		return 0
 	}
-
-	// Check Authorization header
-	authHeader := c.GetHeader("Authorization")
-	if authHeader != "" {
-		// Simplified - actual implementation would parse JWT
-		if userMap, ok := GetUserMapForTemplate(c)["ID"].(int); ok {
-			return userMap
-		}
-	}
-
-	return 0
+	return GetUserIDFromCtx(c, 0)
 }
 
 // IsAuthenticated checks if user is authenticated.

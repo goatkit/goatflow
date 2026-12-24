@@ -191,7 +191,7 @@
                                     </svg>
                                 </button>
                                 {% if sal.ContentType == 'text/html' %}
-                                <textarea id="salutation-text-{{ sal.ID }}" class="hidden" data-content-type="text/html">{{ sal.Text|safe }}</textarea>
+                                <textarea id="salutation-text-{{ sal.ID }}" class="hidden" data-content-type="text/html">{{ sal.Text|escape }}</textarea>
                                 {% else %}
                                 <textarea id="salutation-text-{{ sal.ID }}" class="hidden" data-content-type="text/plain">{{ sal.Text|escape }}</textarea>
                                 {% endif %}
@@ -274,7 +274,7 @@
                                     </svg>
                                 </button>
                                 {% if sig.ContentType == 'text/html' %}
-                                <textarea id="signature-text-{{ sig.ID }}" class="hidden" data-content-type="text/html">{{ sig.Text|safe }}</textarea>
+                                <textarea id="signature-text-{{ sig.ID }}" class="hidden" data-content-type="text/html">{{ sig.Text|escape }}</textarea>
                                 {% else %}
                                 <textarea id="signature-text-{{ sig.ID }}" class="hidden" data-content-type="text/plain">{{ sig.Text|escape }}</textarea>
                                 {% endif %}

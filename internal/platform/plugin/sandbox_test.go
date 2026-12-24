@@ -780,10 +780,10 @@ func TestSandbox_CustomFieldsGetRequiresDBReadAndFiltersNilEnumeration(t *testin
 	// nil field list: inner sees a non-nil list and other plugins'
 	// values are filtered out of the result.
 	inner.customFieldsResult = map[string]any{
-		"my_plugin_note":  "mine",
-		"other_plugin_x":  "leak",
-		"unprefixed":      "leak",
-		"my_plugin_other": 42,
+		"my_dplugin_9_note":  "mine",
+		"other_plugin_x":     "leak",
+		"unprefixed":         "leak",
+		"my_dplugin_9_other": 42,
 	}
 	s = NewSandboxedHostAPI(inner, "my-plugin", ResourcePolicy{
 		Status:      "approved",

@@ -25,7 +25,11 @@ type Manager struct {
 	// the cache without re-querying the modified-values table.
 	overrides map[string]string
 	mutex     sync.RWMutex
-	deployed  bool
+	// writeMu serializes the DB-write + cache-refresh pair in Set so two
+	// concurrent Sets cannot invert cache and DB (a slower Set refreshing
+	// the cache after a faster Set already wrote the DB).
+	writeMu  sync.Mutex
+	deployed bool
 }
 
 // Setting represents a configuration setting.
@@ -397,6 +401,12 @@ func (m *Manager) Set(name, value string, userID int) error {
 		return fmt.Errorf("invalid value for %s: %w", name, err)
 	}
 
+	// Serialize the DB write with the cache refresh below: without this,
+	// two concurrent Sets can write DB values in one order and refresh
+	// the cache in the opposite order, leaving cache != DB.
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+
 	// Insert or update in sysconfig_modified
 	// The only unique key is (sysconfig_default_id, user_id) and user_id is
 	// NULL for global values, so neither driver can upsert on it: update
@@ -596,16 +606,31 @@ func (m *Manager) GetSettings() map[string]*Setting {
 
 // Reset resets a setting to its default value.
 func (m *Manager) Reset(name string, userID int) error {
-	query := `
+	// Read the default first so a failed lookup leaves the modified value
+	// (and the cache) untouched instead of deleting the override while
+	// the cached EffectiveValue still holds the modified value.
+	var defaultValue sql.NullString
+	err := m.db.QueryRow(database.ConvertPlaceholders(`
+		SELECT effective_value FROM sysconfig_default WHERE name = ? LIMIT 1
+	`), name).Scan(&defaultValue)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("setting %s not found", name)
+		}
+		return fmt.Errorf("failed to read default for %s: %w", name, err)
+	}
+
+	if _, err := m.db.Exec(database.ConvertPlaceholders(`
 		DELETE FROM sysconfig_modified
 		WHERE name = ?
-	`
-
-	if _, err := m.db.Exec(database.ConvertPlaceholders(query), name); err != nil {
+	`), name); err != nil {
 		return err
 	}
 	m.mutex.Lock()
 	delete(m.overrides, name)
+	if s, ok := m.settings[name]; ok {
+		s.EffectiveValue = defaultValue.String
+	}
 	m.mutex.Unlock()
 	return nil
 }

@@ -473,7 +473,10 @@ func (m *Manager) savePluginSwitch(ctx context.Context, key string, on bool) err
 	// it (with the desired value) rather than failing the save.
 	rows, err := m.host.DBQuery(ctx, `SELECT id FROM sysconfig_default WHERE name = ? LIMIT 1`, key)
 	if err == nil && len(rows) == 0 {
-		m.seedPluginSwitch(ctx, strings.TrimPrefix(strings.TrimSuffix(key, "::Enabled"), "Plugin::"), key, "Plugin enabled state", val)
+		// Seed with the pre-existing default (enabled), never the desired
+		// value: if the sysconfig_modified write below then fails, the
+		// default must not already carry the state the caller asked for.
+		m.seedPluginSwitch(ctx, strings.TrimPrefix(strings.TrimSuffix(key, "::Enabled"), "Plugin::"), key, "Plugin enabled state", "1")
 		rows, err = m.host.DBQuery(ctx, `SELECT id FROM sysconfig_default WHERE name = ? LIMIT 1`, key)
 	}
 	if err != nil || len(rows) == 0 {

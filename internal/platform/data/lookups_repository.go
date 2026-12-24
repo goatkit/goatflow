@@ -36,6 +36,7 @@ func (r *LookupsRepository) GetTicketStates(ctx context.Context) ([]LookupItem, 
 		SELECT s.id, s.name, s.valid_id, s.type_id
 		FROM ticket_state s
 		JOIN ticket_state_type st ON st.id = s.type_id
+		WHERE s.valid_id = 1
 		ORDER BY
 			CASE st.name
 				WHEN 'new' THEN 1

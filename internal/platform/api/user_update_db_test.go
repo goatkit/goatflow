@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/middleware"
@@ -153,15 +155,59 @@ func TestUserUpdateAPIRejectsLoginChange(t *testing.T) {
 	assert.Equal(t, "First", first, "rejected request changes nothing")
 }
 
-// userRoutesEngine serves routes/api-v1-global.yaml with the production
-// middleware set, so route-level guards are exercised as deployed.
+// userRoutesEngine serves the user-mutation routes from
+// routes/api-v1-global.yaml with the production middleware set, so
+// route-level guards are exercised as deployed. The file's other routes
+// live in the product package (unimportable from internal/platform), so
+// only the three user handlers are kept — the strict loader rejects
+// unmapped handlers.
 func userRoutesEngine(t *testing.T) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	src, err := os.ReadFile("../../../routes/api-v1-global.yaml")
 	require.NoError(t, err)
+	var docs []map[string]any
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	for {
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			require.NoError(t, err)
+		}
+		if doc != nil {
+			docs = append(docs, doc)
+		}
+	}
+	keep := map[string]bool{
+		"HandleCreateUserAPI": true, "HandleUpdateUserAPI": true, "HandleDeleteUserAPI": true,
+	}
+	filtered := make([]map[string]any, 0, len(docs))
+	for _, doc := range docs {
+		spec, _ := doc["spec"].(map[string]any)
+		routes, _ := spec["routes"].([]any)
+		var kept []any
+		for _, r := range routes {
+			rm, _ := r.(map[string]any)
+			if keep[fmt.Sprint(rm["handler"])] {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) > 0 {
+			spec["routes"] = kept
+			filtered = append(filtered, doc)
+		}
+	}
+	require.NotEmpty(t, filtered, "no user routes found in api-v1-global.yaml")
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	for _, doc := range filtered {
+		require.NoError(t, enc.Encode(doc))
+	}
+	require.NoError(t, enc.Close())
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "api-v1-global.yaml"), src, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "api-v1-global.yaml"), buf.Bytes(), 0o600))
 	registry := routing.NewHandlerRegistry()
 	registry.Override("HandleCreateUserAPI", HandleCreateUserAPI)
 	registry.Override("HandleUpdateUserAPI", HandleUpdateUserAPI)

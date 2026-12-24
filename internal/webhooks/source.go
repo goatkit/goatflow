@@ -73,6 +73,11 @@ type Service struct {
 	repo       *webhook.Repository
 	dispatcher *webhook.Dispatcher
 
+	// hooksLoader returns the webhooks to publish to; nil uses repo.List.
+	// Reloaded per source so a webhook activated mid-run still receives
+	// later sources' events in the same run.
+	hooksLoader func(ctx context.Context) ([]*webhook.Webhook, error)
+
 	mu sync.Mutex
 	// horizon holds, per source, the highest id seen on the previous poll.
 	// Rows are only turned into events once they are at or below the previous
@@ -130,21 +135,28 @@ func (s *Service) prune(ctx context.Context) error {
 	return nil
 }
 
+func (s *Service) loadHooks(ctx context.Context) ([]*webhook.Webhook, error) {
+	if s.hooksLoader != nil {
+		return s.hooksLoader(ctx)
+	}
+	return s.repo.List(ctx, nil)
+}
+
 func (s *Service) publish(ctx context.Context) (int, error) {
-	hooks, err := s.repo.List(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	wanted := map[string]bool{}
-	for _, w := range hooks {
-		if w.IsActive {
-			for _, e := range w.Events {
-				wanted[e] = true
-			}
-		}
-	}
 	total := 0
 	for _, src := range []string{sourceTicket, sourceArticle, sourceHistory} {
+		hooks, err := s.loadHooks(ctx)
+		if err != nil {
+			return total, err
+		}
+		wanted := map[string]bool{}
+		for _, w := range hooks {
+			if w.IsActive {
+				for _, e := range w.Events {
+					wanted[e] = true
+				}
+			}
+		}
 		n, err := s.publishSource(ctx, src, hooks, wanted)
 		total += n
 		if err != nil {

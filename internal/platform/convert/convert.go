@@ -39,8 +39,14 @@ func ToInt(v interface{}, fallback int) int {
 		}
 		return int(val) // #nosec G115 -- val <= math.MaxInt checked above
 	case float32:
+		if float64(val) >= float64(math.MaxInt) || float64(val) <= float64(math.MinInt) || math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
+			return fallback
+		}
 		return int(val)
 	case float64:
+		if val >= float64(math.MaxInt) || val <= float64(math.MinInt) || math.IsNaN(val) || math.IsInf(val, 0) {
+			return fallback
+		}
 		return int(val)
 	case string:
 		if n, err := strconv.Atoi(val); err == nil {
@@ -91,12 +97,12 @@ func ToUint(v interface{}, fallback uint) uint {
 	case uint64:
 		return uint(val)
 	case float32:
-		if val < 0 {
+		if val < 0 || float64(val) >= float64(math.MaxUint) || math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
 			return fallback
 		}
 		return uint(val)
 	case float64:
-		if val < 0 {
+		if val < 0 || val >= float64(math.MaxUint) || math.IsNaN(val) || math.IsInf(val, 0) {
 			return fallback
 		}
 		return uint(val)

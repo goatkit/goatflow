@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/redis/go-redis/v9"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
@@ -399,6 +400,7 @@ func TestWrapDriverStmtQuerySpanEndsOnRowsClose(t *testing.T) {
 	conn, err := wrapped.Open("dsn")
 	require.NoError(t, err)
 
+	// sql-converted: no placeholders in this query
 	stmt, err := conn.Prepare("SELECT id FROM ticket")
 	require.NoError(t, err)
 	qc, ok := stmt.(driver.StmtQueryContext)

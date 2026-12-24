@@ -276,14 +276,27 @@ func (s *Service) Restore(ctx context.Context, entityType string, entityID int64
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Re-check inside the transaction: the pre-check above can race a
+	// concurrent restore that removed the entry after it. With no org
+	// context this only matches unscoped entries.
+	entry, err = s.repo.GetRecycleBinEntryCtx(ctx, tx, entityType, entityID, orgID)
+	if err != nil {
+		return err
+	}
+	if entry == nil {
+		return fmt.Errorf("entity %s/%d not found in recycle bin", entityType, entityID)
+	}
+
+	// Claim the entry first: exactly one concurrent restore deletes it.
+	// A second restore then sees zero rows and rolls back instead of
+	// restoring the entity a second time.
+	if err := s.repo.RemoveFromRecycleBinCtx(ctx, tx, entityType, entityID, orgID); err != nil {
+		return err
+	}
+
 	// Restore using entity's native mechanism.
 	if err := s.restoreEntity(ctx, db, tx, entityType, entityID, userID); err != nil {
 		return fmt.Errorf("restore %s/%d: %w", entityType, entityID, err)
-	}
-
-	// Remove from recycle bin.
-	if err := s.repo.RemoveFromRecycleBinCtx(ctx, tx, entityType, entityID, orgID); err != nil {
-		return err
 	}
 
 	// Tombstone log.

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -202,4 +203,16 @@ func TestSessionService(t *testing.T) {
 			assert.Equal(t, 5, s.UserID)
 		}
 	})
+}
+
+func TestGenerateSessionIDFormat(t *testing.T) {
+	svc := NewSessionService(repository.NewMemorySessionRepository())
+	id, err := svc.generateSessionID()
+	require.NoError(t, err)
+	assert.Len(t, id, 64)
+	_, err = hex.DecodeString(id)
+	require.NoError(t, err, "session ID must be hex")
+	id2, err := svc.generateSessionID()
+	require.NoError(t, err)
+	assert.NotEqual(t, id, id2)
 }

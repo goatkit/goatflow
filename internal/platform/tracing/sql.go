@@ -134,6 +134,7 @@ type otelConn struct {
 }
 
 func (c *otelConn) Prepare(query string) (driver.Stmt, error) {
+	// sql-converted: driver-level passthrough; callers pass ConvertPlaceholders output
 	st, err := c.base.Prepare(query)
 	if err != nil {
 		return nil, err
@@ -147,8 +148,10 @@ func (c *otelConn) PrepareContext(ctx context.Context, query string) (driver.Stm
 		err error
 	)
 	if pc, ok := c.base.(driver.ConnPrepareContext); ok {
+		// sql-converted: driver-level passthrough; callers pass ConvertPlaceholders output
 		st, err = pc.PrepareContext(ctx, query)
 	} else {
+		// sql-converted: driver-level passthrough; callers pass ConvertPlaceholders output
 		st, err = c.base.Prepare(query)
 	}
 	if err != nil {
