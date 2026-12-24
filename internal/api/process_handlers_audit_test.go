@@ -417,4 +417,32 @@ Process:
 	})
 	require.Equal(t, http.StatusOK, wOK.Code, wOK.Body.String())
 	assert.Contains(t, wOK.Body.String(), doneActID)
+
+	// Customer submissions must be attributed to the dedicated system user,
+	// not the admin (id 1): the history row written by the submit carries
+	// create_by = system user id.
+	sysID := resolveCustomerSystemUserID(context.Background(), f.db)
+	require.NotEqual(t, 1, sysID)
+	var createBy int
+	require.NoError(t, f.db.QueryRow(database.ConvertPlaceholders(
+		`SELECT create_by FROM ticket_history WHERE ticket_id = ? ORDER BY id DESC LIMIT 1`), custTicketID).Scan(&createBy))
+	assert.Equal(t, sysID, createBy)
+}
+
+// The system-user resolver is idempotent: repeated calls return the same id,
+// and the created row is a distinct, non-admin user.
+func TestResolveCustomerSystemUserID_Idempotent(t *testing.T) {
+	f := newAuthzFixture(t)
+	t.Cleanup(func() {
+		_, _ = f.db.Exec(database.ConvertPlaceholders(`DELETE FROM users WHERE login = ?`), systemUserLogin)
+	})
+	first := resolveCustomerSystemUserID(context.Background(), f.db)
+	require.NotEqual(t, 1, first)
+	second := resolveCustomerSystemUserID(context.Background(), f.db)
+	assert.Equal(t, first, second)
+	var login, firstName string
+	require.NoError(t, f.db.QueryRow(database.ConvertPlaceholders(
+		`SELECT login, first_name FROM users WHERE id = ?`), first).Scan(&login, &firstName))
+	assert.Equal(t, systemUserLogin, login)
+	assert.Equal(t, "System", firstName)
 }

@@ -836,9 +836,16 @@ func handleCustomerTicketProcessDialogSubmit(c *gin.Context) {
 	}
 
 	// ActorUserID must be a users.id: article and ticket_history create_by
-	// columns carry FKs to users, and customer_user.id is not a users.id
-	// (see the system-user convention in customer_routes.go). Customer
-	// identity is carried by CustomerLogin/CustomerEmail instead.
+	// columns carry FKs to users, and customer_user.id is not a users.id.
+	// Attribute customer submissions to the dedicated system user (not the
+	// admin); the customer's own identity rides along in
+	// CustomerLogin/CustomerEmail.
+	actorUserID := 1
+	if db, dbErr := database.GetDB(); dbErr == nil {
+		actorUserID = resolveCustomerSystemUserID(c.Request.Context(), db)
+	} else {
+		log.Printf("customer dialog submit: resolve system user failed: %v", dbErr)
+	}
 	_ = customerID
 	res, err := svc.SubmitActivityDialog(c.Request.Context(), process.DialogSubmitRequest{
 		TicketID:           ticketID,
@@ -847,7 +854,7 @@ func handleCustomerTicketProcessDialogSubmit(c *gin.Context) {
 		Values:             payload.Values,
 		TransitionEntityID: payload.TransitionEntityID,
 		Advance:            payload.Advance,
-		ActorUserID:        1,
+		ActorUserID:        actorUserID,
 		CustomerLogin:      username,
 		CustomerEmail:      customerEmail,
 	})
