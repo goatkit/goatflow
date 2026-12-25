@@ -40,10 +40,10 @@ func TestAuthMiddlewareAPIPathsAnswer401(t *testing.T) {
 		{"api with */*", "/api/v1/tickets", "*/*", "", http.StatusUnauthorized, "Missing authorization token", ""},
 		{"api with JSON Accept", "/api/v1/tickets", "application/json", "", http.StatusUnauthorized, "Missing authorization token", ""},
 		{"api with invalid token, no Accept", "/api/v1/tickets", "", "access_token=not-a-jwt", http.StatusUnauthorized, "Invalid or expired token", ""},
-		{"page without Accept", "/dashboard", "", "", http.StatusSeeOther, "", "/login"},
-		{"page with browser Accept", "/dashboard", "text/html", "", http.StatusSeeOther, "", "/login"},
-		{"customer page", "/customer/tickets", "text/html", "", http.StatusSeeOther, "", "/customer/login"},
-		{"page with invalid token", "/dashboard", "text/html", "access_token=not-a-jwt", http.StatusSeeOther, "", "/login"},
+		{"page without Accept", "/dashboard", "", "", http.StatusSeeOther, "", "/login?next=%2Fdashboard"},
+		{"page with browser Accept", "/dashboard", "text/html", "", http.StatusSeeOther, "", "/login?next=%2Fdashboard"},
+		{"customer page", "/customer/tickets", "text/html", "", http.StatusSeeOther, "", "/customer/login?next=%2Fcustomer%2Ftickets"},
+		{"page with invalid token", "/dashboard", "text/html", "access_token=not-a-jwt", http.StatusSeeOther, "", "/login?next=%2Fdashboard"},
 		{"page asking for JSON", "/dashboard", "application/json", "", http.StatusUnauthorized, "Missing authorization token", ""},
 	}
 

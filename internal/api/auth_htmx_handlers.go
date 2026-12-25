@@ -74,7 +74,12 @@ func handleLoginPage(c *gin.Context) {
 		return
 	}
 
+	nextPath := middleware.SafeNextPath(c.Query("next"))
 	if cookie, err := c.Cookie("access_token"); err == nil && cookie != "" {
+		if nextPath != "" {
+			c.Redirect(http.StatusFound, nextPath)
+			return
+		}
 		c.Redirect(http.StatusFound, "/dashboard")
 		return
 	}
@@ -134,14 +139,20 @@ func handleLoginPage(c *gin.Context) {
 		"error":             errorMsg,
 		"AllowLostPassword": allowLostPassword,
 		"IdPButtons":        idpButtons,
+		"Next":              nextPath,
 	})
 }
 
 func handleCustomerLoginPage(c *gin.Context) {
 	jwtManager := shared.GetJWTManager()
+	nextPath := middleware.SafeNextPath(c.Query("next"))
 	// A customer who is already signed in goes straight to their landing page.
 	if cookie, err := c.Cookie("customer_access_token"); err == nil && cookie != "" && jwtManager != nil {
 		if claims, err := jwtManager.ValidateToken(cookie); err == nil && claims.Role == "Customer" && middleware.VerifySession(c, claims) {
+			if nextPath != "" {
+				c.Redirect(http.StatusFound, nextPath)
+				return
+			}
 			c.Redirect(http.StatusFound, customerLandingRedirect(claims.Login))
 			return
 		}
@@ -159,6 +170,7 @@ func handleCustomerLoginPage(c *gin.Context) {
 		"error":             errorMsg,
 		"AllowLostPassword": cfg != nil && cfg.Features.LostPassword,
 		"AllowRegistration": cfg != nil && cfg.Features.Registration,
+		"Next":              nextPath,
 	})
 }
 
@@ -337,7 +349,9 @@ func handle2FAPage(c *gin.Context) {
 		c.String(http.StatusInternalServerError, "Login temporarily unavailable")
 		return
 	}
-	getPongo2Renderer().HTML(c, http.StatusOK, "pages/login_2fa.pongo2", mfaLoginPageContext(status))
+	ctx := mfaLoginPageContext(status)
+	ctx["Next"] = middleware.SafeNextPath(c.Query("next"))
+	getPongo2Renderer().HTML(c, http.StatusOK, "pages/login_2fa.pongo2", ctx)
 }
 
 // handle2FAVerify processes the 2FA verification during login.
@@ -496,6 +510,11 @@ func handle2FAVerify(jwtManager *auth.JWTManager) gin.HandlerFunc {
 
 		// Respond based on request type
 		target := agentLandingRedirect(uint(userID))
+		if next := middleware.SafeNextPath(c.PostForm("next")); next != "" {
+			target = next
+		} else if next := middleware.SafeNextPath(c.Query("next")); next != "" {
+			target = next
+		}
 		contentType := c.GetHeader("Content-Type")
 		if c.GetHeader("HX-Request") == "true" {
 			c.Header("HX-Redirect", target)

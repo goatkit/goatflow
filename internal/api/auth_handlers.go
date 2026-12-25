@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/constants"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/httpcookie"
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 	"github.com/goatkit/goatflow/internal/platform/service"
 	"github.com/goatkit/goatflow/internal/platform/shared"
 	custservice "github.com/goatkit/goatflow/internal/service"
@@ -25,7 +27,7 @@ import (
 // HandleAuthLogin handles the login form submission.
 var HandleAuthLogin = func(c *gin.Context) {
 	contentType := c.GetHeader("Content-Type")
-	var username, password string
+	var username, password, jsonNext string
 	if strings.Contains(contentType, "application/json") {
 		var payload struct {
 			Login    string `json:"login"`
@@ -34,6 +36,7 @@ var HandleAuthLogin = func(c *gin.Context) {
 			Password string `json:"password"`
 		}
 		if err := c.ShouldBindJSON(&payload); err == nil {
+			jsonNext = payload.Next
 			username = payload.Login
 			if username == "" {
 				username = payload.Username
@@ -61,6 +64,16 @@ var HandleAuthLogin = func(c *gin.Context) {
 		provider = c.Query("provider")
 	}
 	provider = strings.ToLower(provider)
+
+	// Post-login destination carried from a ?next= redirect by the auth
+	// middleware. Only same-origin absolute paths are honoured.
+	nextPath := middleware.SafeNextPath(c.PostForm("next"))
+	if nextPath == "" {
+		nextPath = middleware.SafeNextPath(jsonNext)
+	}
+	if nextPath == "" {
+		nextPath = middleware.SafeNextPath(c.Query("next"))
+	}
 
 	if username == "" || password == "" {
 		if strings.Contains(contentType, "application/json") {
@@ -193,6 +206,9 @@ var HandleAuthLogin = func(c *gin.Context) {
 			pendingCookie = "customer_2fa_pending"
 			twoFATarget = "/customer/login/2fa"
 		}
+		if nextPath != "" {
+			twoFATarget += "?next=" + url.QueryEscape(nextPath)
+		}
 		httpcookie.SetAuth(c, pendingCookie, token, 300) // 5 min expiry
 
 		if c.GetHeader("HX-Request") == "true" {
@@ -291,6 +307,9 @@ var HandleAuthLogin = func(c *gin.Context) {
 	redirectTarget := "/customer"
 	if !isCustomer {
 		redirectTarget = agentLandingRedirect(user.ID)
+	}
+	if nextPath != "" {
+		redirectTarget = nextPath
 	}
 
 	if strings.Contains(contentType, "application/json") {

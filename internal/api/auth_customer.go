@@ -185,6 +185,11 @@ func handleCustomerLogin(jwtManager *auth.JWTManager) gin.HandlerFunc {
 		recordLogin(c, user, passwordLoginDetails(providerName))
 
 		redirectTarget := customerLandingRedirect(user.Login)
+		if next := middleware.SafeNextPath(c.PostForm("next")); next != "" {
+			redirectTarget = next
+		} else if next := middleware.SafeNextPath(c.Query("next")); next != "" {
+			redirectTarget = next
+		}
 
 		c.Header("HX-Redirect", redirectTarget)
 		c.JSON(http.StatusOK, gin.H{

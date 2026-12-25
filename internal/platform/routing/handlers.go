@@ -98,11 +98,7 @@ func RegisterExistingHandlers(registry *HandlerRegistry) {
 			// If no token found, redirect for HTML requests, JSON for APIs
 			if token == "" {
 				if wantsHTMLResponse(c) {
-					loginPath := "/login"
-					if strings.HasPrefix(path, "/customer") {
-						loginPath = "/customer/login"
-					}
-					c.Redirect(http.StatusSeeOther, loginPath)
+					c.Redirect(http.StatusSeeOther, middleware.LoginRedirectURL(c))
 				} else {
 					c.JSON(http.StatusUnauthorized, gin.H{"error": "Missing authorization token"})
 				}
@@ -120,11 +116,7 @@ func RegisterExistingHandlers(registry *HandlerRegistry) {
 				httpcookie.SetAuth(c, "customer_auth_token", "", -1)
 				httpcookie.SetAuth(c, "customer_access_token", "", -1)
 				if wantsHTMLResponse(c) {
-					loginPath := "/login"
-					if strings.HasPrefix(path, "/customer") {
-						loginPath = "/customer/login"
-					}
-					c.Redirect(http.StatusSeeOther, loginPath)
+					c.Redirect(http.StatusSeeOther, middleware.LoginRedirectURL(c))
 				} else {
 					c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid or expired token"})
 				}
@@ -139,11 +131,7 @@ func RegisterExistingHandlers(registry *HandlerRegistry) {
 					httpcookie.SetAuth(c, name, "", -1)
 				}
 				if wantsHTMLResponse(c) {
-					loginPath := "/login"
-					if strings.HasPrefix(path, "/customer") {
-						loginPath = "/customer/login"
-					}
-					c.Redirect(http.StatusSeeOther, loginPath)
+					c.Redirect(http.StatusSeeOther, middleware.LoginRedirectURL(c))
 				} else {
 					c.JSON(http.StatusUnauthorized, gin.H{"error": "Session has been terminated"})
 				}

@@ -2,10 +2,12 @@ package middleware
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/goatkit/goatflow/internal/platform/config"
 	platformmodels "github.com/goatkit/goatflow/internal/platform/models"
 )
 
@@ -63,6 +65,43 @@ func wantsHTMLPage(c *gin.Context) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/html")
+}
+
+// IsHTMLPageRequest reports whether the request is a browser page load
+// (not an API or HTMX fragment request). Such requests get a redirect to
+// the login page instead of a JSON 401 when unauthenticated.
+func IsHTMLPageRequest(c *gin.Context) bool { return wantsHTMLPage(c) }
+
+// SafeNextPath validates a post-login redirect target: only same-origin
+// absolute paths are allowed. Returns "" for anything else (external URLs,
+// protocol-relative URLs, backslash tricks, control characters).
+func SafeNextPath(next string) string {
+	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return ""
+	}
+	if strings.Contains(next, "\\") || strings.Contains(next, "://") {
+		return ""
+	}
+	for _, r := range next {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return next
+}
+
+// LoginRedirectURL builds the login page URL for an unauthenticated
+// request, preserving the requested page as ?next= so a successful login
+// returns the user there.
+func LoginRedirectURL(c *gin.Context) string {
+	loginPath := "/login"
+	if strings.HasPrefix(c.Request.URL.Path, "/customer") || config.CustomerFEOnly() {
+		loginPath = "/customer/login"
+	}
+	if next := SafeNextPath(c.Request.URL.RequestURI()); next != "" && next != loginPath {
+		return loginPath + "?next=" + url.QueryEscape(next)
+	}
+	return loginPath
 }
 
 // RequireAgent admits authenticated agents (agent JWTs and agent API tokens)

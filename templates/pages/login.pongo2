@@ -70,6 +70,7 @@
         {% endif %}
 
         <form class="space-y-5" action="/api/auth/login" method="POST" hx-boost="true" hx-target="body" hx-swap="outerHTML">
+            {% if Next %}<input type="hidden" name="next" value="{{ Next }}">{% endif %}
             <div>
                 <label for="email" class="form-label">{{ t("auth.username")|default:"Username" }}</label>
                 <div class="mt-2">

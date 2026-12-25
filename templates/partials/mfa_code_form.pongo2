@@ -1,5 +1,6 @@
 {# Second-step code form for the agent and customer login pages; code_mode="recovery" asks for a recovery code only. #}
 <form id="2fa-form" class="space-y-5">
+    {% if Next %}<input type="hidden" name="next" value="{{ Next }}">{% endif %}
     <div>
         {% if code_mode == "recovery" %}
         <label for="code" class="form-label">{{ t("auth.recovery_code")|default:"Recovery code" }}</label>

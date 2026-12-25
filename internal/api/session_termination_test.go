@@ -145,7 +145,7 @@ func TestSessionTerminationRevokesTokens(t *testing.T) {
 		// UI route, auth_token cookie only (no session_id): redirected to login
 		w = send(http.MethodGet, "/dashboard", "", cookiesOnly(cookies, "auth_token"), "text/html")
 		assert.Equal(t, http.StatusSeeOther, w.Code, w.Body.String())
-		assert.Equal(t, "/login", w.Header().Get("Location"))
+		assert.Equal(t, "/login?next=%2Fdashboard", w.Header().Get("Location"))
 	})
 
 	t.Run("logout kills the session named by the token even without a session_id cookie", func(t *testing.T) {

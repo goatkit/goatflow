@@ -680,6 +680,27 @@ func agentTimezone(c *gin.Context) string {
 	return platformservice.NewUserPreferencesService(db).GetTimezone(userID)
 }
 
+// sessionOrJWTUnauthorized answers an authentication failure: browser page
+// loads are redirected to the login page (preserving the requested URL as
+// ?next=), API and HTMX requests get a JSON 401.
+func sessionOrJWTUnauthorized(c *gin.Context, clearCookies bool, status int, msg string) {
+	if middleware.IsHTMLPageRequest(c) {
+		if clearCookies {
+			for _, name := range []string{
+				"auth_token", "access_token", "session_id",
+				"customer_auth_token", "customer_access_token", "customer_session_id",
+			} {
+				httpcookie.SetAuth(c, name, "", -1)
+			}
+		}
+		c.Redirect(http.StatusSeeOther, middleware.LoginRedirectURL(c))
+		c.Abort()
+		return
+	}
+	c.JSON(status, gin.H{"success": false, "error": msg})
+	c.Abort()
+}
+
 // SessionOrJWTAuth middleware accepts either session-based auth (cookie) or JWT token auth.
 // Session auth is checked first (user_id already set by session middleware), then falls back to JWT.
 func SessionOrJWTAuth() gin.HandlerFunc {
@@ -704,8 +725,7 @@ func SessionOrJWTAuth() gin.HandlerFunc {
 		// Extract token from cookies or Authorization header and validate.
 		token := middleware.ExtractToken(c)
 		if token == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "Authentication required"})
-			c.Abort()
+			sessionOrJWTUnauthorized(c, false, http.StatusUnauthorized, "Authentication required")
 			return
 		}
 
@@ -724,8 +744,7 @@ func SessionOrJWTAuth() gin.HandlerFunc {
 
 		claims, err := jwtMgr.ValidateToken(token)
 		if err != nil || !middleware.VerifySession(c, claims) {
-			c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "Invalid or expired token"})
-			c.Abort()
+			sessionOrJWTUnauthorized(c, true, http.StatusUnauthorized, "Invalid or expired token")
 			return
 		}
 
