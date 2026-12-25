@@ -386,16 +386,22 @@ func handle2FAVerify(jwtManager *auth.JWTManager) gin.HandlerFunc {
 			return
 		}
 
-		// Get the TOTP code from request
-		code := c.PostForm("code")
-		if code == "" {
+		// Get the TOTP code and post-login destination from request. The
+		// 2FA page posts JSON; form/query carry the same fields.
+		var code, jsonNext string
+		if strings.Contains(c.GetHeader("Content-Type"), "application/json") {
 			var req struct {
 				Code string `json:"code"`
+				Next string `json:"next"`
 			}
 			if err := c.ShouldBindJSON(&req); err == nil {
-				code = req.Code
+				code, jsonNext = req.Code, req.Next
 			}
 		}
+		if code == "" {
+			code = c.PostForm("code")
+		}
+		nextPath := middleware.NextFromRequest(c, jsonNext)
 
 		if code == "" {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -510,10 +516,8 @@ func handle2FAVerify(jwtManager *auth.JWTManager) gin.HandlerFunc {
 
 		// Respond based on request type
 		target := agentLandingRedirect(uint(userID))
-		if next := middleware.SafeNextPath(c.PostForm("next")); next != "" {
-			target = next
-		} else if next := middleware.SafeNextPath(c.Query("next")); next != "" {
-			target = next
+		if nextPath != "" {
+			target = nextPath
 		}
 		contentType := c.GetHeader("Content-Type")
 		if c.GetHeader("HX-Request") == "true" {

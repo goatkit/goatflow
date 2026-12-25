@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -61,6 +62,20 @@ func TestLoginRedirectURLUsesContextLoginPath(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/ui/gate_ui/", nil)
 	ctx.Set(LoginPathContextKey, "/customer/login")
 	assert.Equal(t, "/customer/login?next=%2Fui%2Fgate_ui%2F", LoginRedirectURL(ctx))
+}
+
+func TestNextFromRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mk := func(body string) *gin.Context {
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/auth/2fa/verify?next=/from-query", strings.NewReader(body))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		return ctx
+	}
+	assert.Equal(t, "/from-json", NextFromRequest(mk(`{"code":"123456","next":"/from-json"}`), "/from-json"))
+	assert.Equal(t, "/from-query", NextFromRequest(mk(`{"code":"123456"}`), ""))
+	assert.Equal(t, "", NextFromRequest(mk(`{"code":"123456","next":"https://evil.example"}`), "https://evil.example"))
 }
 
 func TestIsHTMLPageRequest(t *testing.T) {

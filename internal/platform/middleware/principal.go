@@ -95,6 +95,21 @@ func SafeNextPath(next string) string {
 // routes live under /ui/ and so cannot be identified by path prefix).
 const LoginPathContextKey = "login_path"
 
+// NextFromRequest extracts a validated post-login redirect target from a
+// login/verify request: form field first, then a JSON body value, then the
+// query string. Returns "" when no safe target is present.
+func NextFromRequest(c *gin.Context, jsonNext string) string {
+	// First non-empty source wins; an unsafe value is rejected outright
+	// rather than falling through to a lower-precedence source.
+	if v := c.PostForm("next"); v != "" {
+		return SafeNextPath(v)
+	}
+	if jsonNext != "" {
+		return SafeNextPath(jsonNext)
+	}
+	return SafeNextPath(c.Query("next"))
+}
+
 // LoginRedirectURL builds the login page URL for an unauthenticated
 // request, preserving the requested page as ?next= so a successful login
 // returns the user there. A UI-role-specific login path set on the context

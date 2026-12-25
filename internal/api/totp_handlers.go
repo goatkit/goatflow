@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,6 +19,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/httpcookie"
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 	"github.com/goatkit/goatflow/internal/platform/notifications"
 	"github.com/goatkit/goatflow/internal/platform/routing"
 	"github.com/goatkit/goatflow/internal/platform/service"
@@ -810,7 +812,9 @@ func handleCustomer2FAPage(c *gin.Context) {
 		return
 	}
 
-	getPongo2Renderer().HTML(c, http.StatusOK, "pages/customer/login_2fa.pongo2", mfaLoginPageContext(status))
+	ctx := mfaLoginPageContext(status)
+	ctx["Next"] = middleware.SafeNextPath(c.Query("next"))
+	getPongo2Renderer().HTML(c, http.StatusOK, "pages/customer/login_2fa.pongo2", ctx)
 }
 
 // handleCustomer2FAVerify verifies the 2FA code and completes customer login.
@@ -836,18 +840,22 @@ func handleCustomer2FAVerify(c *gin.Context) {
 		return
 	}
 
-	// Get the code from request
-	var code string
-	if c.GetHeader("Content-Type") == "application/json" {
+	// Get the code and post-login destination from request. The 2FA page
+	// posts JSON; form/query carry the same fields.
+	var code, jsonNext string
+	if strings.Contains(c.GetHeader("Content-Type"), "application/json") {
 		var req struct {
 			Code string `json:"code"`
+			Next string `json:"next"`
 		}
 		if err := c.ShouldBindJSON(&req); err == nil {
-			code = req.Code
+			code, jsonNext = req.Code, req.Next
 		}
-	} else {
+	}
+	if code == "" {
 		code = c.PostForm("code")
 	}
+	nextPath := middleware.NextFromRequest(c, jsonNext)
 
 	if code == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "verification code is required"})
@@ -940,6 +948,9 @@ func handleCustomer2FAVerify(c *gin.Context) {
 	recordSecondFactorLogin(c, session, method, int64(userID))
 
 	redirectTarget := customerLandingRedirect(session.UserLogin)
+	if nextPath != "" {
+		redirectTarget = nextPath
+	}
 	c.Header("HX-Redirect", redirectTarget)
 	c.JSON(http.StatusOK, gin.H{
 		"success":      true,

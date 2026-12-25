@@ -100,12 +100,17 @@ async function verifyCode() {
     verifyBtn.disabled = true;
 
     try {
+        const nextInput = document.querySelector('input[name="next"]');
+        const payload = { code: code };
+        if (nextInput && nextInput.value) {
+            payload.next = nextInput.value;
+        }
         const response = await fetch('/api/auth/customer/2fa/verify', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ code: code })
+            body: JSON.stringify(payload)
         });
 
         const data = await response.json();
