@@ -90,12 +90,22 @@ func SafeNextPath(next string) string {
 	return next
 }
 
+// LoginPathContextKey carries a UI-role-specific login path set by the
+// plugin UI router (e.g. "/customer/login" for customer_app UIs, whose
+// routes live under /ui/ and so cannot be identified by path prefix).
+const LoginPathContextKey = "login_path"
+
 // LoginRedirectURL builds the login page URL for an unauthenticated
 // request, preserving the requested page as ?next= so a successful login
-// returns the user there.
+// returns the user there. A UI-role-specific login path set on the context
+// wins over path-prefix and CustomerFEOnly heuristics.
 func LoginRedirectURL(c *gin.Context) string {
 	loginPath := "/login"
-	if strings.HasPrefix(c.Request.URL.Path, "/customer") || config.CustomerFEOnly() {
+	if v, ok := c.Get(LoginPathContextKey); ok {
+		if p, isStr := v.(string); isStr && (p == "/login" || p == "/customer/login") {
+			loginPath = p
+		}
+	} else if strings.HasPrefix(c.Request.URL.Path, "/customer") || config.CustomerFEOnly() {
 		loginPath = "/customer/login"
 	}
 	if next := SafeNextPath(c.Request.URL.RequestURI()); next != "" && next != loginPath {

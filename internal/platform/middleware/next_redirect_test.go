@@ -54,6 +54,15 @@ func TestLoginRedirectURL(t *testing.T) {
 	}
 }
 
+func TestLoginRedirectURLUsesContextLoginPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/ui/gate_ui/", nil)
+	ctx.Set(LoginPathContextKey, "/customer/login")
+	assert.Equal(t, "/customer/login?next=%2Fui%2Fgate_ui%2F", LoginRedirectURL(ctx))
+}
+
 func TestIsHTMLPageRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	mk := func(target, accept string, hx bool) *gin.Context {

@@ -480,7 +480,20 @@ func applyAuthMiddleware(group *gin.RouterGroup, ui PluginUI, cfg *UIConfig, aut
 	if auth.Authenticate == nil {
 		return fmt.Errorf("auth method %q: no authentication middleware configured", authMethod)
 	}
-	handlers := []gin.HandlerFunc{auth.Authenticate}
+	// Tell the auth middleware which login page this UI type belongs to:
+	// plugin routes live under /ui/, so the path prefix cannot distinguish
+	// a customer_app from an agent_app.
+	loginPath := "/login"
+	if ui.UIType == TypeCustomerApp {
+		loginPath = "/customer/login"
+	}
+	handlers := []gin.HandlerFunc{
+		func(c *gin.Context) {
+			c.Set(middleware.LoginPathContextKey, loginPath)
+			c.Next()
+		},
+		auth.Authenticate,
+	}
 	switch ui.UIType {
 	case TypeAdminPage:
 		// Admin pages admit admins only, not any authenticated agent.
