@@ -4,189 +4,214 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 )
 
 func main() {
-	// Read existing English translations
-	enFile := "./internal/i18n/translations/en.json"
+	os.Exit(run(os.Args, os.Stdout, os.Stderr))
+}
+
+// run adds the ticket/customer translation sets to en.json and de.json under
+// the translations directory given as args[1] (default
+// ./internal/i18n/translations). Error outcomes are reported on stdout and
+// still exit 0, matching the tool's historical behaviour.
+func run(args []string, stdout, stderr io.Writer) int {
+	dir := "./internal/i18n/translations"
+	if len(args) > 1 {
+		dir = args[1]
+	}
+
+	enFile := filepath.Join(dir, "en.json")
 	data, err := os.ReadFile(enFile)
 	if err != nil {
-		fmt.Printf("Error reading file: %v\n", err)
-		return
+		fmt.Fprintf(stdout, "Error reading file: %v\n", err)
+		return 0
 	}
 
 	var translations map[string]interface{}
 	if err := json.Unmarshal(data, &translations); err != nil {
-		fmt.Printf("Error parsing JSON: %v\n", err)
-		return
+		fmt.Fprintf(stdout, "Error parsing JSON: %v\n", err)
+		return 0
 	}
 
-	// Ensure agent section exists
-	if translations["agent"] == nil {
-		translations["agent"] = make(map[string]interface{})
-	}
-	agent := translations["agent"].(map[string]interface{})
+	addEnglish(translations)
 
-	// Add ticket section under agent
+	output, err := json.MarshalIndent(translations, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stdout, "Error marshaling JSON: %v\n", err)
+		return 0
+	}
+
+	if err := os.WriteFile(enFile, output, 0644); err != nil { // #nosec G306 -- checked-in translation JSON, must stay readable by build/app containers like other repo files
+		fmt.Fprintf(stdout, "Error writing file: %v\n", err)
+		return 0
+	}
+
+	fmt.Fprintln(stdout, "Successfully added ticket translations to en.json")
+
+	deFile := filepath.Join(dir, "de.json")
+	data, err = os.ReadFile(deFile)
+	if err != nil {
+		fmt.Fprintf(stdout, "Error reading German file: %v\n", err)
+		return 0
+	}
+
+	var deTranslations map[string]interface{}
+	if err := json.Unmarshal(data, &deTranslations); err != nil {
+		fmt.Fprintf(stdout, "Error parsing German JSON: %v\n", err)
+		return 0
+	}
+
+	addGerman(deTranslations)
+
+	output, err = json.MarshalIndent(deTranslations, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stdout, "Error marshaling German JSON: %v\n", err)
+		return 0
+	}
+
+	if err := os.WriteFile(deFile, output, 0644); err != nil { // #nosec G306 -- checked-in translation JSON, must stay readable by build/app containers like other repo files
+		fmt.Fprintf(stdout, "Error writing German file: %v\n", err)
+		return 0
+	}
+
+	fmt.Fprintln(stdout, "Successfully added ticket translations to de.json")
+	return 0
+}
+
+// addEnglish fills in the agent ticket, tickets and customer sections.
+func addEnglish(translations map[string]interface{}) {
+	agent := ensureSection(translations, "agent")
 	agent["ticket"] = map[string]interface{}{
 		"zoom": map[string]interface{}{
 			"title": "Ticket Zoom",
 		},
 	}
 
-	// Update tickets section with all needed keys
-	if translations["tickets"] == nil {
-		translations["tickets"] = make(map[string]interface{})
-	}
-	tickets := translations["tickets"].(map[string]interface{})
-
-	// Add all the ticket action keys
-	tickets["reply"] = "Reply"
-	tickets["reply_all"] = "Reply All"
-	tickets["forward"] = "Forward"
-	tickets["phone"] = "Phone"
-	tickets["note"] = "Note"
-	tickets["actions"] = "Actions"
-	tickets["owner"] = "Owner"
-	tickets["responsible"] = "Responsible"
-	tickets["customer"] = "Customer"
-	tickets["state"] = "State"
-	tickets["type"] = "Type"
-	tickets["service"] = "Service"
-	tickets["sla"] = "SLA"
-	tickets["lock"] = "Lock"
-	tickets["unlock"] = "Unlock"
-	tickets["locked"] = "Locked"
-	tickets["unlocked"] = "Unlocked"
-	tickets["history"] = "History"
-	tickets["print"] = "Print"
-	tickets["link"] = "Link"
-	tickets["miscellaneous"] = "Misc"
-	tickets["watch"] = "Watch"
-	tickets["bulk"] = "Bulk"
-	tickets["spam"] = "Spam"
-	tickets["articles"] = "Articles"
-	tickets["details"] = "Details"
-	tickets["to"] = "To"
-	tickets["email"] = "Email"
-	tickets["internal_note"] = "Internal Note"
-	tickets["phone_call"] = "Phone Call"
-	tickets["customer_info"] = "Customer Information"
-	tickets["linked_tickets"] = "Linked Tickets"
-
-	// Add customer keys
-	if translations["customer"] == nil {
-		translations["customer"] = make(map[string]interface{})
-	}
-	customer := translations["customer"].(map[string]interface{})
-	customer["name"] = "Name"
-	customer["email"] = "Email"
-	customer["phone"] = "Phone"
-	customer["company"] = "Company"
-
-	// Write back the updated translations
-	output, err := json.MarshalIndent(translations, "", "  ")
-	if err != nil {
-		fmt.Printf("Error marshaling JSON: %v\n", err)
-		return
+	tickets := ensureSection(translations, "tickets")
+	for key, value := range englishTicketKeys {
+		tickets[key] = value
 	}
 
-	if err := os.WriteFile(enFile, output, 0644); err != nil { // #nosec G306 -- checked-in translation JSON, must stay readable by build/app containers like other repo files
-		fmt.Printf("Error writing file: %v\n", err)
-		return
+	customer := ensureSection(translations, "customer")
+	for key, value := range englishCustomerKeys {
+		customer[key] = value
 	}
+}
 
-	fmt.Println("Successfully added ticket translations to en.json")
-
-	// Now do the same for German
-	deFile := "./internal/i18n/translations/de.json"
-	data, err = os.ReadFile(deFile)
-	if err != nil {
-		fmt.Printf("Error reading German file: %v\n", err)
-		return
-	}
-
-	var deTranslations map[string]interface{}
-	if err := json.Unmarshal(data, &deTranslations); err != nil {
-		fmt.Printf("Error parsing German JSON: %v\n", err)
-		return
-	}
-
-	// Ensure agent section exists
-	if deTranslations["agent"] == nil {
-		deTranslations["agent"] = make(map[string]interface{})
-	}
-	deAgent := deTranslations["agent"].(map[string]interface{})
-
-	// Add ticket section under agent
+// addGerman fills in the agent ticket, tickets and customer sections in German.
+func addGerman(deTranslations map[string]interface{}) {
+	deAgent := ensureSection(deTranslations, "agent")
 	deAgent["ticket"] = map[string]interface{}{
 		"zoom": map[string]interface{}{
 			"title": "Ticket Zoom",
 		},
 	}
 
-	// Update tickets section with German translations
-	if deTranslations["tickets"] == nil {
-		deTranslations["tickets"] = make(map[string]interface{})
-	}
-	deTickets := deTranslations["tickets"].(map[string]interface{})
-
-	// Add German translations for ticket actions
-	deTickets["reply"] = "Antworten"
-	deTickets["reply_all"] = "Allen antworten"
-	deTickets["forward"] = "Weiterleiten"
-	deTickets["phone"] = "Telefon"
-	deTickets["note"] = "Notiz"
-	deTickets["actions"] = "Aktionen"
-	deTickets["owner"] = "Besitzer"
-	deTickets["responsible"] = "Verantwortlicher"
-	deTickets["customer"] = "Kunde"
-	deTickets["state"] = "Status"
-	deTickets["type"] = "Typ"
-	deTickets["service"] = "Service"
-	deTickets["sla"] = "SLA"
-	deTickets["lock"] = "Sperren"
-	deTickets["unlock"] = "Entsperren"
-	deTickets["locked"] = "Gesperrt"
-	deTickets["unlocked"] = "Entsperrt"
-	deTickets["history"] = "Historie"
-	deTickets["print"] = "Drucken"
-	deTickets["link"] = "Verknüpfen"
-	deTickets["miscellaneous"] = "Sonstiges"
-	deTickets["watch"] = "Beobachten"
-	deTickets["bulk"] = "Sammelaktion"
-	deTickets["spam"] = "Spam"
-	deTickets["articles"] = "Artikel"
-	deTickets["details"] = "Details"
-	deTickets["to"] = "An"
-	deTickets["email"] = "E-Mail"
-	deTickets["internal_note"] = "Interne Notiz"
-	deTickets["phone_call"] = "Telefonanruf"
-	deTickets["customer_info"] = "Kundeninformationen"
-	deTickets["linked_tickets"] = "Verknüpfte Tickets"
-
-	// Add German customer keys
-	if deTranslations["customer"] == nil {
-		deTranslations["customer"] = make(map[string]interface{})
-	}
-	deCustomer := deTranslations["customer"].(map[string]interface{})
-	deCustomer["name"] = "Name"
-	deCustomer["email"] = "E-Mail"
-	deCustomer["phone"] = "Telefon"
-	deCustomer["company"] = "Firma"
-
-	// Write back the updated German translations
-	output, err = json.MarshalIndent(deTranslations, "", "  ")
-	if err != nil {
-		fmt.Printf("Error marshaling German JSON: %v\n", err)
-		return
+	deTickets := ensureSection(deTranslations, "tickets")
+	for key, value := range germanTicketKeys {
+		deTickets[key] = value
 	}
 
-	if err := os.WriteFile(deFile, output, 0644); err != nil { // #nosec G306 -- checked-in translation JSON, must stay readable by build/app containers like other repo files
-		fmt.Printf("Error writing German file: %v\n", err)
-		return
+	deCustomer := ensureSection(deTranslations, "customer")
+	for key, value := range germanCustomerKeys {
+		deCustomer[key] = value
 	}
+}
 
-	fmt.Println("Successfully added ticket translations to de.json")
+// ensureSection returns m[key] as a map, creating (and replacing any
+// non-map value) when the section is missing or malformed.
+func ensureSection(m map[string]interface{}, key string) map[string]interface{} {
+	if section, ok := m[key].(map[string]interface{}); ok {
+		return section
+	}
+	section := make(map[string]interface{})
+	m[key] = section
+	return section
+}
+
+var englishTicketKeys = map[string]string{
+	"reply":          "Reply",
+	"reply_all":      "Reply All",
+	"forward":        "Forward",
+	"phone":          "Phone",
+	"note":           "Note",
+	"actions":        "Actions",
+	"owner":          "Owner",
+	"responsible":    "Responsible",
+	"customer":       "Customer",
+	"state":          "State",
+	"type":           "Type",
+	"service":        "Service",
+	"sla":            "SLA",
+	"lock":           "Lock",
+	"unlock":         "Unlock",
+	"locked":         "Locked",
+	"unlocked":       "Unlocked",
+	"history":        "History",
+	"print":          "Print",
+	"link":           "Link",
+	"miscellaneous":  "Misc",
+	"watch":          "Watch",
+	"bulk":           "Bulk",
+	"spam":           "Spam",
+	"articles":       "Articles",
+	"details":        "Details",
+	"to":             "To",
+	"email":          "Email",
+	"internal_note":  "Internal Note",
+	"phone_call":     "Phone Call",
+	"customer_info":  "Customer Information",
+	"linked_tickets": "Linked Tickets",
+}
+
+var englishCustomerKeys = map[string]string{
+	"name":    "Name",
+	"email":   "Email",
+	"phone":   "Phone",
+	"company": "Company",
+}
+
+var germanTicketKeys = map[string]string{
+	"reply":          "Antworten",
+	"reply_all":      "Allen antworten",
+	"forward":        "Weiterleiten",
+	"phone":          "Telefon",
+	"note":           "Notiz",
+	"actions":        "Aktionen",
+	"owner":          "Besitzer",
+	"responsible":    "Verantwortlicher",
+	"customer":       "Kunde",
+	"state":          "Status",
+	"type":           "Typ",
+	"service":        "Service",
+	"sla":            "SLA",
+	"lock":           "Sperren",
+	"unlock":         "Entsperren",
+	"locked":         "Gesperrt",
+	"unlocked":       "Entsperrt",
+	"history":        "Historie",
+	"print":          "Drucken",
+	"link":           "Verknüpfen",
+	"miscellaneous":  "Sonstiges",
+	"watch":          "Beobachten",
+	"bulk":           "Sammelaktion",
+	"spam":           "Spam",
+	"articles":       "Artikel",
+	"details":        "Details",
+	"to":             "An",
+	"email":          "E-Mail",
+	"internal_note":  "Interne Notiz",
+	"phone_call":     "Telefonanruf",
+	"customer_info":  "Kundeninformationen",
+	"linked_tickets": "Verknüpfte Tickets",
+}
+
+var germanCustomerKeys = map[string]string{
+	"name":    "Name",
+	"email":   "E-Mail",
+	"phone":   "Telefon",
+	"company": "Firma",
 }

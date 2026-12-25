@@ -7,7 +7,6 @@ import (
 	"fmt"
 	htmltemplate "html/template"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,18 +51,27 @@ type DocumentationGenerator struct {
 }
 
 func main() {
-	if len(os.Args) < 3 {
-		fmt.Println("Usage: route-docs <routes-dir> <output-dir>")
-		fmt.Println("Example: route-docs ./routes ./docs/api")
-		os.Exit(1)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run generates documentation for the routes directory in args[0] into
+// args[1], returning the process exit code: 0 on success, 1 on a usage
+// error or generation failure.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 2 {
+		fmt.Fprintln(stdout, "Usage: route-docs <routes-dir> <output-dir>")
+		fmt.Fprintln(stdout, "Example: route-docs ./routes ./docs/api")
+		return 1
 	}
 
-	generator := &DocumentationGenerator{routesDir: os.Args[1], outputDir: os.Args[2]}
+	generator := &DocumentationGenerator{routesDir: args[0], outputDir: args[1]}
 	if err := generator.Generate(); err != nil {
-		log.Fatalf("Failed to generate documentation: %v", err)
+		fmt.Fprintf(stderr, "Failed to generate documentation: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("✅ API documentation generated in %s\n", generator.outputDir)
+	fmt.Fprintf(stdout, "✅ API documentation generated in %s\n", generator.outputDir)
+	return 0
 }
 
 // Generate loads the routes and writes api.md, openapi.json and index.html.

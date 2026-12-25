@@ -28,16 +28,12 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
-	"github.com/davidbyttow/govips/v2/vips"
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -62,8 +58,6 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/plugin/core"
 	pluginloader "github.com/goatkit/goatflow/internal/platform/plugin/loader"
 	"github.com/goatkit/goatflow/internal/platform/plugin/signing"
-	"github.com/goatkit/goatflow/internal/platform/runner"
-	"github.com/goatkit/goatflow/internal/platform/search"
 	platformservice "github.com/goatkit/goatflow/internal/platform/service"
 	"github.com/goatkit/goatflow/internal/platform/services/adapter"
 	"github.com/goatkit/goatflow/internal/platform/services/k8s"
@@ -74,7 +68,6 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/webhook"
 	"github.com/goatkit/goatflow/internal/platform/yamlmgmt"
 	"github.com/goatkit/goatflow/internal/repository"
-	"github.com/goatkit/goatflow/internal/runner/tasks"
 	"github.com/goatkit/goatflow/internal/service"
 	"github.com/goatkit/goatflow/internal/services/scheduler"
 	"github.com/goatkit/goatflow/internal/storage"
@@ -94,25 +87,42 @@ func guardMySQL8(db *sql.DB) error {
 }
 
 func main() {
+	os.Exit(run(os.Args[1:], defaultStartupDeps()))
+}
+
+// run boots the server or the background runner. It returns the process
+// exit code: 0 on a clean shutdown, 1 on a startup/serve failure, and 2
+// on a flag or mode error. Side-effecting entry points are injectable
+// via deps so startup ordering and failure paths are testable without a
+// database, Redis, or a bound port; the heavyweight wiring below still
+// requires live infrastructure and is left as is.
+func run(args []string, deps startupDeps) int {
+	deps = deps.withDefaults()
 	// Configure structured logging from LOG_FORMAT/LOG_LEVEL/LOG_OUTPUT so
 	// both slog and legacy stdlib log call sites behave consistently.
 	logging.Configure()
 	defer logging.RunCleanupHooks()
-	if err := checkNotRoot(os.Geteuid()); err != nil {
-		log.Fatal(err)
+	if err := deps.CheckRoot(); err != nil {
+		log.Print(err)
+		return 1
 	}
 	closeProcFiles()
 
-	// Initialize libvips for image processing (AVIF, HEIC, WebP, etc.)
-	vips.Startup(nil)
-	defer vips.Shutdown()
-
-	// Parse command line flags
-	mode, err := parseFlags(os.Args[1:])
+	// Parse and validate flags before any other side effect, so a bad
+	// invocation fails fast.
+	mode, err := parseFlags(args)
 	if err != nil {
 		// Match flag.ExitOnError: usage already printed, exit code 2.
-		os.Exit(2)
+		return 2
 	}
+	if err := validateMode(mode); err != nil {
+		log.Print(err)
+		return 2
+	}
+
+	// Initialize libvips for image processing (AVIF, HEIC, WebP, etc.)
+	deps.StartupVips()
+	defer deps.ShutdownVips()
 
 	// Initialize opt-in OpenTelemetry distributed tracing before DB/Valkey pools.
 	shutdownTracing, traceErr := tracing.Init(context.Background(), tracing.Options{
@@ -159,43 +169,31 @@ func main() {
 	}
 
 	// Load configuration
-	configDir := resolveConfigDir(os.Getenv)
+	configDir := resolveConfigDir(deps.Getenv)
 	if err := config.Load(configDir); err != nil {
 		log.Printf("Warning: Failed to load config: %v", err)
 		// Continue with defaults
-	}
-	// The server signs and verifies login tokens: refuse to start in production
-	// with a missing, placeholder or weak secret. The runner serves no HTTP.
-	if shouldValidateSecrets(mode) {
-		if err := config.ValidateSecrets(config.Get()); err != nil {
-			log.Fatalf("FATAL: %v", err)
-		}
 	}
 	if err := lookups.LoadCountries(configDir); err != nil {
 		log.Printf("Warning: falling back to embedded country list: %v", err)
 	}
 
-	// Initialize Valkey cache for poll status and other lightweight state.
+	// Secret validation, Valkey cache init, storage configuration and the
+	// database connection, in that order. A missing connection is fatal
+	// in every mode (previously only runner mode failed fast and the
+	// server bound and returned 500s). The server signs and verifies
+	// login tokens, so secret validation is skipped only for the runner.
 	cfg := config.Get()
-	valkeyCache = initValkeyCache(cfg)
+	var db *sql.DB
+	var dbErr error
+	db, valkeyCache, err = prepareStartup(mode, cfg, deps)
+	if err != nil {
+		log.Print(err)
+		return 1
+	}
 	if valkeyCache != nil {
 		api.SetValkeyCache(valkeyCache)
 		middleware.SetRateLimitBackend(valkeyCache)
-	}
-
-	// Article attachment storage backend (storage.type / STORAGE_TYPE).
-	if err := storage.Configure(storage.ConfigFromApp(cfg)); err != nil {
-		log.Fatalf("FATAL: article storage: %v", err)
-	}
-	log.Printf("Article storage: %s", storage.Active().Backend)
-
-	// Get database connection. The server serves DB-backed routes and its
-	// health check pings the DB, so a missing connection is fatal in every
-	// mode (previously only runner mode failed fast and the server bound
-	// and returned 500s).
-	db, dbErr := database.GetDB()
-	if dbErr != nil {
-		log.Fatalf("Database connection required: %v", dbErr)
 	}
 
 	// Run database migrations automatically on startup
@@ -205,7 +203,8 @@ func main() {
 		}
 		log.Println("Running database migrations...")
 		if err := guardMySQL8(db); err != nil {
-			log.Fatalf("Database guard: %v", err)
+			log.Printf("Database guard: %v", err)
+			return 1
 		}
 		applied, err := database.RunMigrations(db)
 		if err != nil {
@@ -223,8 +222,11 @@ func main() {
 
 	// Handle runner mode
 	if mode == "runner" {
-		runRunner(db)
-		return
+		if err := deps.RunRunner(db); err != nil {
+			log.Printf("Runner failed: %v", err)
+			return 1
+		}
+		return 0
 	}
 
 	middleware.ValidateAPIRateLimitConfig()
@@ -271,7 +273,8 @@ func main() {
 		platformservice.SetConfigAdapter(adapter)
 	}
 	if err := platformservice.ValidateAuthProviders(); err != nil {
-		log.Fatalf("Auth configuration: %v", err)
+		log.Printf("Auth configuration: %v", err)
+		return 1
 	}
 	auth.SetUserRepoFactory(func(db *sql.DB) auth.UserLookup {
 		return repository.NewUserRepository(db)
@@ -405,13 +408,15 @@ func main() {
 	r.MaxMultipartMemory = 128 << 20 // 128MB
 
 	// Initialize template renderer
-	templateDir, err := resolveTemplateDir(os.Getenv, os.Stat)
+	templateDir, err := resolveTemplateDir(deps.Getenv, os.Stat)
 	if err != nil {
-		log.Fatalf("FATAL: %v", err)
+		log.Printf("FATAL: %v", err)
+		return 1
 	}
 	renderer, err := shared.NewTemplateRenderer(templateDir)
 	if err != nil {
-		log.Fatalf("FATAL: failed to initialize template renderer (dir=%s): %v", templateDir, err) // #nosec G706 -- TEMPLATES_DIR is operator config, not request input
+		log.Printf("FATAL: failed to initialize template renderer (dir=%s): %v", templateDir, err) // #nosec G706 -- TEMPLATES_DIR is operator config, not request input
+		return 1
 	}
 	shared.SetGlobalRenderer(renderer)
 	log.Printf("✅ Template renderer initialized (dir=%s)", templateDir) // #nosec G706 -- TEMPLATES_DIR is operator config, not request input
@@ -557,7 +562,8 @@ func main() {
 	// Plugin signatures: required unless GOATFLOW_REQUIRE_SIGNATURES=0.
 	verifier, err := signing.VerifierFromEnv()
 	if err != nil {
-		log.Fatalf("plugin signatures: %v", err)
+		log.Printf("plugin signatures: %v", err)
+		return 1
 	}
 	if !verifier.Required {
 		slog.Warn("plugin signatures are not required (GOATFLOW_REQUIRE_SIGNATURES=0): unsigned plugins will load; use this only on a development system")
@@ -734,7 +740,7 @@ func main() {
 	_ = ticketNumGen
 
 	// Start server
-	port := resolveAppPort(os.Getenv)
+	port := resolveAppPort(deps.Getenv)
 
 	fmt.Printf("Starting GoatFlow HTMX server on port %s\n", port)
 	fmt.Println("Available routes:")
@@ -754,37 +760,17 @@ func main() {
 	// IdleTimeout must exceed ReadTimeout (default 0) to avoid the
 	// "http: Server.ReadTimeout is shorter than KeepAlive" warning;
 	// we rely on the default idle behaviour and cap it conservatively.
-	srv := buildHTTPServer(":"+port, r)
-
-	// Graceful shutdown on SIGTERM/SIGINT: stop accepting new connections,
-	// drain in-flight requests up to DrainTimeout, then shut down plugins.
-	drainTimeout := drainTimeoutFromEnv()
-
-	done := make(chan error, 1)
-	go func() {
-		// Bind the listener up-front so a port conflict fails fast,
-		// matching r.Run's behaviour.
-		l, err := net.Listen("tcp", srv.Addr)
-		if err != nil {
-			done <- fmt.Errorf("listen on %s: %w", srv.Addr, err)
-			return
-		}
-		if err := srv.Serve(l); err != nil && err != http.ErrServerClosed {
-			done <- err
-			return
-		}
-		done <- nil
-	}()
+	srv := deps.NewServer(":"+port, r)
 
 	// Optional standalone Prometheus endpoint on METRICS_PORT (default 9090),
 	// enabled when METRICS_ENABLED=true. This lets a monitoring stack scrape
 	// metrics without routing through the app port. When disabled/unset the
 	// /metrics route on the app port is still available.
 	var metricsSrv *http.Server
-	metricsCfg := metricsConfigFromEnv(os.Getenv)
+	metricsCfg := metricsConfigFromEnv(deps.Getenv)
 	if metricsCfg.Enabled {
 		metricsPort := metricsCfg.Port
-		metricsSrv = buildHTTPServer(metricsCfg.Addr, promhttp.Handler())
+		metricsSrv = deps.NewServer(metricsCfg.Addr, promhttp.Handler())
 		go func() {
 			if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Printf("⚠️  metrics listener on %s stopped: %v", metricsPort, err) // #nosec G706 -- METRICS_PORT is operator config, not request input
@@ -793,70 +779,26 @@ func main() {
 		log.Printf("Prometheus metrics exposed on :%s (METRICS_ENABLED)", metricsPort) // #nosec G706 -- METRICS_PORT is operator config, not request input
 	}
 
-	// Signal watcher: on SIGTERM/SIGINT, shut the server down gracefully.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-
-	var stopReason string
-	select {
-	case sig := <-sigCh:
-		stopReason = fmt.Sprintf("received %v", sig)
-	case err := <-done:
-		if err != nil {
-			// Bind or runtime error: tear down plugins and exit non-zero.
-			if stopScheduler != nil {
-				stopScheduler()
-			}
-			pluginLoader.StopWatch()
-			if err := pluginMgr.ShutdownAll(context.Background()); err != nil {
-				log.Printf("⚠️  Plugin shutdown error: %v", err)
-			}
-			log.Fatalf("server failed: %v", err)
-		}
-		stopReason = "server stopped"
+	// Serve via http.Server so SIGTERM can drain in-flight connections
+	// (connection draining) instead of killing requests mid-flight.
+	// Worst-case stop time is max(DRAIN_TIMEOUT, scheduler stop 5s) +
+	// gracefulShutdownTimeout for plugins; the shipped compose files and
+	// Helm chart give the container a stop grace period above that.
+	// Bound header reads so slow-header clients (Slowloris) cannot hold
+	// connections open; bodies stay unbounded for large uploads/SSE.
+	// IdleTimeout must exceed ReadTimeout (default 0) to avoid the
+	// "http: Server.ReadTimeout is shorter than KeepAlive" warning;
+	// we rely on the default idle behaviour and cap it conservatively.
+	if err := serveServers(srv, metricsSrv, stopScheduler, pluginLoader.StopWatch, pluginMgr.ShutdownAll, serveDeps{
+		Listen:       deps.Listen,
+		Notify:       deps.NotifySignals,
+		StopNotify:   deps.StopSignals,
+		DrainTimeout: deps.DrainTimeout,
+	}); err != nil {
+		log.Printf("server failed: %v", err)
+		return 1
 	}
-
-	log.Printf("Shutting down: %s — draining connections (timeout %s)\n", stopReason, drainTimeout)
-
-	// Stop the scheduler while HTTP drains: cancelling it aborts running
-	// jobs, and stopScheduler returns once they have (at most 5s).
-	schedStopped := make(chan struct{})
-	go func() {
-		defer close(schedStopped)
-		if stopScheduler != nil {
-			stopScheduler()
-		}
-	}()
-
-	// Drain in-flight HTTP connections on the app port and the metrics
-	// listener together, both bounded by DRAIN_TIMEOUT.
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), drainTimeout)
-	metricsDrained := make(chan struct{})
-	go func() {
-		defer close(metricsDrained)
-		if metricsSrv != nil && metricsSrv.Shutdown(drainCtx) != nil {
-			_ = metricsSrv.Close()
-		}
-	}()
-	if err := srv.Shutdown(drainCtx); err != nil {
-		log.Printf("⚠️  Connection drain incomplete: %v (forcing close)", err)
-		_ = srv.Close()
-	}
-	<-metricsDrained
-	drainCancel()
-	<-schedStopped
-
-	// Stop plugin hot reload watcher
-	pluginLoader.StopWatch()
-	// Shutdown plugins gracefully — bounded so one hung plugin can't delay
-	// the process exit indefinitely. Per-plugin timeouts are set from each
-	// plugin's ResourcePolicy inside ShutdownAll; this outer deadline is
-	// the hard cap.
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), gracefulShutdownTimeout)
-	if err := pluginMgr.ShutdownAll(shutdownCtx); err != nil {
-		log.Printf("⚠️  Plugin shutdown error: %v", err)
-	}
-	shutdownCancel()
+	return 0
 }
 
 // gracefulShutdownTimeout is the overall ceiling on how long goatflow
@@ -900,70 +842,6 @@ func parseDrainTimeout(v string) (time.Duration, error) {
 		return defaultDrainTimeout, fmt.Errorf("invalid DRAIN_TIMEOUT %q: want a positive Go duration such as 5s or 1m", v)
 	}
 	return d, nil
-}
-
-func initValkeyCache(cfg *config.Config) *cache.RedisCache {
-	redisCfg, ok := valkeyCacheConfig(cfg)
-	if !ok {
-		return nil
-	}
-	cacheClient, err := cache.NewRedisCache(redisCfg)
-	if err != nil {
-		log.Printf("valkey cache disabled: %v", err)
-		return nil
-	}
-	return cacheClient
-}
-
-// runRunner starts the background task runner.
-func runRunner(db *sql.DB) {
-	log.Println("Starting GoatFlow background task runner...")
-
-	// Create task registry
-	registry := runner.NewTaskRegistry()
-
-	// Get email configuration
-	emailCfg := config.Get()
-	if emailCfg == nil {
-		log.Fatal("Configuration not available")
-	}
-
-	// Register email queue task
-	emailTask := tasks.NewEmailQueueTask(db, &emailCfg.Email)
-	registry.Register(emailTask)
-
-	// Register session cleanup task
-	sessionCleanupTask := tasks.NewSessionCleanupTask(db)
-	registry.Register(sessionCleanupTask)
-
-	// Register outbound webhook dispatch task
-	registry.Register(tasks.NewWebhookDispatchTask(db))
-
-	// Register ticket notification rule evaluation (Admin -> Ticket Notifications)
-	registry.Register(tasks.NewNotificationEventsTask(db))
-
-	// Keep the Zinc/Elasticsearch index in sync (SEARCH_BACKEND=zinc|elasticsearch)
-	if searchCfg, err := search.ConfigFromEnv(); err != nil {
-		log.Printf("search-index task not registered: %v", err)
-	} else if searchCfg != nil {
-		registry.Register(tasks.NewSearchIndexTask(db, search.NewExternalBackend(*searchCfg)))
-	}
-
-	log.Printf("Registered %d background tasks", len(registry.All()))
-
-	// SIGTERM/SIGINT cancel ctx: the runner stops scheduling, cancels its
-	// running tasks and waits up to DRAIN_TIMEOUT for them to return.
-	taskRunner := runner.NewRunner(registry, drainTimeoutFromEnv())
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-	if err := taskRunner.Start(ctx); err != nil {
-		if ctx.Err() != nil {
-			// Stopping: tasks outlived DRAIN_TIMEOUT and are abandoned.
-			log.Printf("Runner stopped: %v", err)
-			return
-		}
-		log.Fatalf("Runner failed: %v", err)
-	}
 }
 
 func defaultTraceServiceName(mode string) string {

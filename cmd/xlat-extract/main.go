@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,27 +30,41 @@ type TranslationKey struct {
 type TranslationMap map[string]interface{}
 
 func main() {
+	os.Exit(run(os.Args, os.Stdout, os.Stderr))
+}
+
+// run scans the template directory named by -templates for translation keys
+// and writes one JSON translation file per language into -output. It returns
+// the process exit code: 0 on success, 1 when the template directory cannot
+// be scanned, 2 on flag parse errors.
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("xlat-extract", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
 	var (
-		templateDir = flag.String("templates", "./templates", "Template directory to scan")
-		outputDir   = flag.String("output", "./internal/i18n/translations", "Output directory for translation files")
-		languages   = flag.String("languages", "en,de", "Comma-separated list of languages to generate")
-		moduleMode  = flag.Bool("module", false, "Extract only module-specific translations")
-		dryRun      = flag.Bool("dry-run", false, "Only show what would be extracted without writing files")
-		verbose     = flag.Bool("verbose", false, "Show verbose output")
+		templateDir = fs.String("templates", "./templates", "Template directory to scan")
+		outputDir   = fs.String("output", "./internal/i18n/translations", "Output directory for translation files")
+		languages   = fs.String("languages", "en,de", "Comma-separated list of languages to generate")
+		moduleMode  = fs.Bool("module", false, "Extract only module-specific translations")
+		dryRun      = fs.Bool("dry-run", false, "Only show what would be extracted without writing files")
+		verbose     = fs.Bool("verbose", false, "Show verbose output")
 	)
-	flag.Parse()
+
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
 
 	langs := strings.Split(*languages, ",")
 
 	// Find all template files
 	templateFiles, err := findTemplateFiles(*templateDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error finding template files: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error finding template files: %v\n", err)
+		return 1
 	}
 
 	if *verbose {
-		fmt.Printf("Found %d template files\n", len(templateFiles))
+		fmt.Fprintf(stdout, "Found %d template files\n", len(templateFiles))
 	}
 
 	// Extract translation keys
@@ -57,7 +72,7 @@ func main() {
 	for _, file := range templateFiles {
 		extractedKeys, err := extractKeysFromFile(file, *moduleMode)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error extracting from %s: %v\n", file, err)
+			fmt.Fprintf(stderr, "Error extracting from %s: %v\n", file, err)
 			continue
 		}
 
@@ -70,7 +85,7 @@ func main() {
 	}
 
 	if *verbose {
-		fmt.Printf("Extracted %d unique translation keys\n", len(keys))
+		fmt.Fprintf(stdout, "Extracted %d unique translation keys\n", len(keys))
 	}
 
 	// Group keys by prefix for better organization
@@ -78,18 +93,19 @@ func main() {
 
 	if *dryRun {
 		// Just print what we found
-		printExtractedKeys(groupedKeys)
-		return
+		printExtractedKeys(groupedKeys, stdout)
+		return 0
 	}
 
 	// Generate translation files for each language
 	for _, lang := range langs {
-		if err := generateTranslationFile(*outputDir, lang, groupedKeys, *verbose); err != nil {
-			fmt.Fprintf(os.Stderr, "Error generating %s translations: %v\n", lang, err)
+		if err := generateTranslationFile(*outputDir, lang, groupedKeys, *verbose, stdout, stderr); err != nil {
+			fmt.Fprintf(stderr, "Error generating %s translations: %v\n", lang, err)
 		}
 	}
 
-	fmt.Printf("Successfully extracted %d translation keys for %d languages\n", len(keys), len(langs))
+	fmt.Fprintf(stdout, "Successfully extracted %d translation keys for %d languages\n", len(keys), len(langs))
+	return 0
 }
 
 // findTemplateFiles recursively finds all .pongo2 and .html template files.
@@ -216,7 +232,7 @@ func groupKeysByPrefix(keys map[string]*TranslationKey) map[string]map[string]*T
 }
 
 // printExtractedKeys prints the extracted keys in a readable format.
-func printExtractedKeys(grouped map[string]map[string]*TranslationKey) {
+func printExtractedKeys(grouped map[string]map[string]*TranslationKey, stdout io.Writer) {
 	prefixes := make([]string, 0, len(grouped))
 	for prefix := range grouped {
 		prefixes = append(prefixes, prefix)
@@ -224,7 +240,7 @@ func printExtractedKeys(grouped map[string]map[string]*TranslationKey) {
 	sort.Strings(prefixes)
 
 	for _, prefix := range prefixes {
-		fmt.Printf("\n=== %s ===\n", prefix)
+		fmt.Fprintf(stdout, "\n=== %s ===\n", prefix)
 
 		var keys []string
 		for key := range grouped[prefix] {
@@ -234,24 +250,24 @@ func printExtractedKeys(grouped map[string]map[string]*TranslationKey) {
 
 		for _, key := range keys {
 			tk := grouped[prefix][key]
-			fmt.Printf("  %s", key)
+			fmt.Fprintf(stdout, "  %s", key)
 			if tk.Default != "" {
-				fmt.Printf(" (default: %s)", tk.Default)
+				fmt.Fprintf(stdout, " (default: %s)", tk.Default)
 			}
-			fmt.Printf(" [%s:%d]\n", filepath.Base(tk.File), tk.Line)
+			fmt.Fprintf(stdout, " [%s:%d]\n", filepath.Base(tk.File), tk.Line)
 		}
 	}
 }
 
 // generateTranslationFile generates or updates a translation file for a language.
-func generateTranslationFile(outputDir, lang string, grouped map[string]map[string]*TranslationKey, verbose bool) error {
+func generateTranslationFile(outputDir, lang string, grouped map[string]map[string]*TranslationKey, verbose bool, stdout, stderr io.Writer) error {
 	filename := filepath.Join(outputDir, fmt.Sprintf("%s.json", lang))
 
 	// Load existing translations if file exists
 	existing := make(TranslationMap)
 	if data, err := os.ReadFile(filename); err == nil { // #nosec G304 -- translation file under the operator's output-dir flag
 		if err := json.Unmarshal(data, &existing); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not parse existing %s: %v\n", filename, err)
+			fmt.Fprintf(stderr, "Warning: could not parse existing %s: %v\n", filename, err)
 		}
 	}
 
@@ -274,7 +290,7 @@ func generateTranslationFile(outputDir, lang string, grouped map[string]map[stri
 	}
 
 	if verbose {
-		fmt.Printf("Wrote %s with %d keys\n", filename, countKeys(translations))
+		fmt.Fprintf(stdout, "Wrote %s with %d keys\n", filename, countKeys(translations))
 	}
 
 	return nil

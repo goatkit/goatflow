@@ -27,6 +27,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 - **SMTP `email.smtp.skip_verify` now defaults to `false`** (was `true` before the 0.12.0 OWASP hardening, commit `4fa7da1f`). Upgrading deployments that relied on the old default will fail TLS verification against self-signed or internal-CA SMTP relays until they set `email.smtp.skip_verify: true` explicitly in `config/config.yaml` (or install a trusted CA). Only re-enable it for internal, self-signed relays you control.
 - **cmd/* entry points factored into testable `run()`/helper functions** (in `cmd/goats`, `cmd/goatflow-config`, `cmd/gk`, `cmd/goatflow-db`, `cmd/route-lint`, `cmd/route-version`, `cmd/route-test`, and `cmd/routes-diff`) with functional tests pinning flag, environment, and dispatch behavior; combined coverage is now 55.3%.
+- **Remaining cmd/* entry points factored into injectable `run()`/helper functions** (in `cmd/goats`, `cmd/route-docs`, `cmd/schema-discovery`, `cmd/goatflow-babelfish`, `cmd/xlat-extract`, `cmd/add-translations`, `cmd/add-ticket-translations`, and `cmd/test_i18n`) with functional tests. This fixes a path-traversal write in goatflow-babelfish, type-assertion panics in the add-* translation tools, a schema-discovery path traversal and fragile DSN, and an unknown `goats -mode` silently running as server. Combined coverage is now 56.5%.
 
 ## [0.20.0] - 2026-12-21
 

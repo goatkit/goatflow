@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
-	"log"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,119 +19,214 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/dbconfig"
 )
 
+// discoveryBackend is the subset of *dynamic.SchemaDiscovery the CLI
+// drives, so tests can substitute a fake without a live database.
+type discoveryBackend interface {
+	GetTables() ([]dynamic.TableInfo, error)
+	GenerateModuleConfig(tableName string) (*dynamic.ModuleConfig, error)
+}
+
+type schemaConfig struct {
+	host     string
+	port     int
+	user     string
+	password string
+	database string
+	output   string
+	table    string
+	verbose  bool
+}
+
+// discoveryDeps carries the side-effecting entry points runWithDeps
+// needs, so the flow can be exercised without a real PostgreSQL server.
+type discoveryDeps struct {
+	openDB       func(driver, dsn string) (*sql.DB, error)
+	newDiscovery func(db *sql.DB) discoveryBackend
+}
+
+func defaultDiscoveryDeps() discoveryDeps {
+	return discoveryDeps{
+		openDB:       sql.Open,
+		newDiscovery: func(db *sql.DB) discoveryBackend { return dynamic.NewSchemaDiscovery(db) },
+	}
+}
+
 func main() {
-	var (
-		dbHost     = flag.String("host", "localhost", "Database host")
-		dbPort     = flag.Int("port", 5432, "Database port")
-		dbUser     = flag.String("user", "goatflow_user", "Database user")
-		dbPassword = flag.String("password", dbconfig.Env("PASSWORD"), "Database password")
-		dbName     = flag.String("database", "goatflow", "Database name")
-		outputDir  = flag.String("output", "modules/generated", "Output directory for YAML files")
-		tableName  = flag.String("table", "", "Specific table to generate (empty for all)")
-		verbose    = flag.Bool("verbose", false, "Verbose output")
-	)
-	flag.Parse()
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	// Build connection string
-	connStr := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
-		*dbHost, *dbPort, *dbUser, *dbPassword, *dbName)
+// run parses flags, discovers schema from PostgreSQL, and writes one
+// YAML module per table. Exit codes: 0 all modules generated, 1 usage,
+// connection, discovery or per-table failures, 2 flag parse errors.
+func run(args []string, stdout, stderr io.Writer) int {
+	cfg, code := parseFlags(args, stderr)
+	if code != 0 {
+		return code
+	}
+	return runWithDeps(cfg, stdout, stderr, defaultDiscoveryDeps())
+}
 
-	// Connect to database
-	db, err := sql.Open("postgres", connStr)
+func parseFlags(args []string, stderr io.Writer) (schemaConfig, int) {
+	var cfg schemaConfig
+	fs := flag.NewFlagSet("schema-discovery", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&cfg.host, "host", "localhost", "Database host")
+	fs.IntVar(&cfg.port, "port", 5432, "Database port")
+	fs.StringVar(&cfg.user, "user", "goatflow_user", "Database user")
+	// The default is resolved through dbconfig so it follows the active
+	// driver (DB_PGSQL_PASSWORD for PostgreSQL), not a flat DB_PASSWORD.
+	fs.StringVar(&cfg.password, "password", dbconfig.Env("PASSWORD"), "Database password")
+	fs.StringVar(&cfg.database, "database", "goatflow", "Database name")
+	fs.StringVar(&cfg.output, "output", "modules/generated", "Output directory for YAML files")
+	fs.StringVar(&cfg.table, "table", "", "Specific table to generate (empty for all)")
+	fs.BoolVar(&cfg.verbose, "verbose", false, "Verbose output")
+	if err := fs.Parse(args); err != nil {
+		return cfg, 2
+	}
+	return cfg, 0
+}
+
+// buildConnString renders a postgres:// URL instead of interpolating
+// values into a lib/pq keyword/value DSN. The old fmt.Sprintf form
+// broke (and could be split) whenever the password, user or database
+// contained spaces or DSN metacharacters such as '@', '/' or ':'.
+func buildConnString(cfg schemaConfig) (string, error) {
+	if strings.TrimSpace(cfg.host) == "" {
+		return "", fmt.Errorf("database host must not be empty")
+	}
+	if cfg.port < 1 || cfg.port > 65535 {
+		return "", fmt.Errorf("database port %d out of range 1-65535", cfg.port)
+	}
+	u := &url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(cfg.user, cfg.password),
+		Host:   net.JoinHostPort(cfg.host, fmt.Sprint(cfg.port)),
+		Path:   "/" + cfg.database,
+		RawQuery: url.Values{
+			"sslmode": {"disable"},
+		}.Encode(),
+	}
+	return u.String(), nil
+}
+
+func runWithDeps(cfg schemaConfig, stdout, stderr io.Writer, deps discoveryDeps) int {
+	dsn, err := buildConnString(cfg)
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		fmt.Fprintf(stderr, "Failed to build database connection: %v\n", err)
+		return 1
 	}
-	defer db.Close()
 
-	// Test connection
+	db, err := deps.openDB("postgres", dsn)
+	if err != nil {
+		fmt.Fprintf(stderr, "Failed to connect to database: %v\n", err)
+		return 1
+	}
+	defer func() { _ = db.Close() }()
+
 	if err := db.Ping(); err != nil {
-		log.Fatalf("Failed to ping database: %v", err)
+		fmt.Fprintf(stderr, "Failed to ping database: %v\n", err)
+		return 1
 	}
 
-	if *verbose {
-		log.Printf("Connected to database %s@%s:%d/%s", *dbUser, *dbHost, *dbPort, *dbName)
+	if cfg.verbose {
+		fmt.Fprintf(stderr, "Connected to database %s@%s:%d/%s\n", cfg.user, cfg.host, cfg.port, cfg.database)
 	}
 
-	// Create output directory if it doesn't exist
-	if err := os.MkdirAll(*outputDir, 0750); err != nil {
-		log.Fatalf("Failed to create output directory: %v", err)
+	if err := os.MkdirAll(cfg.output, 0o750); err != nil {
+		fmt.Fprintf(stderr, "Failed to create output directory: %v\n", err)
+		return 1
 	}
 
-	// Create discovery instance
-	discovery := dynamic.NewSchemaDiscovery(db)
+	discovery := deps.newDiscovery(db)
 
-	// Get tables to process
 	var tables []dynamic.TableInfo
-	if *tableName != "" {
-		// Single table specified
-		tables = []dynamic.TableInfo{{Name: *tableName}}
+	if cfg.table != "" {
+		tables = []dynamic.TableInfo{{Name: cfg.table}}
 	} else {
-		// Discover all tables
 		tables, err = discovery.GetTables()
 		if err != nil {
-			log.Fatalf("Failed to get tables: %v", err)
+			fmt.Fprintf(stderr, "Failed to get tables: %v\n", err)
+			return 1
 		}
 	}
 
-	log.Printf("Processing %d tables...", len(tables))
+	fmt.Fprintf(stderr, "Processing %d tables...\n", len(tables))
 
-	// Process each table
-	successCount := 0
-	failCount := 0
-	skippedCount := 0
+	successCount, failCount, skippedCount := processTables(cfg, discovery, tables, stderr)
 
-	for _, table := range tables {
-		// Skip system tables and views
-		if shouldSkipTable(table.Name) {
-			if *verbose {
-				log.Printf("Skipping system table: %s", table.Name)
-			}
-			skippedCount++
-			continue
-		}
-
-		log.Printf("Processing table: %s", table.Name)
-
-		// Generate module configuration
-		module, err := discovery.GenerateModuleConfig(table.Name)
-		if err != nil {
-			log.Printf("  ❌ Failed to generate module for %s: %v", table.Name, err)
-			failCount++
-			continue
-		}
-
-		// Generate YAML
-		yamlContent, err := yaml.Marshal(module)
-		if err != nil {
-			log.Printf("  ❌ Failed to generate YAML for %s: %v", table.Name, err)
-			failCount++
-			continue
-		}
-
-		// Write to file
-		filename := filepath.Join(*outputDir, fmt.Sprintf("%s.yaml", table.Name))
-		if err := os.WriteFile(filename, yamlContent, 0644); err != nil { // #nosec G306 -- generated module YAML lands in the repo and is loaded by the app container like other checked-in modules
-			log.Printf("  ❌ Failed to write file for %s: %v", table.Name, err)
-			failCount++
-			continue
-		}
-
-		log.Printf("  ✅ Generated: %s", filename)
-		successCount++
-	}
-
-	// Summary
-	fmt.Println("\n" + strings.Repeat("=", 50))
-	fmt.Printf("Schema Discovery Complete!\n")
-	fmt.Printf("  Success: %d modules generated\n", successCount)
-	fmt.Printf("  Failed:  %d modules failed\n", failCount)
-	fmt.Printf("  Skipped: %d system tables\n", skippedCount)
-	fmt.Printf("  Output:  %s/\n", *outputDir)
-	fmt.Println(strings.Repeat("=", 50))
+	fmt.Fprintln(stdout, "\n"+strings.Repeat("=", 50))
+	fmt.Fprintf(stdout, "Schema Discovery Complete!\n")
+	fmt.Fprintf(stdout, "  Success: %d modules generated\n", successCount)
+	fmt.Fprintf(stdout, "  Failed:  %d modules failed\n", failCount)
+	fmt.Fprintf(stdout, "  Skipped: %d system tables\n", skippedCount)
+	fmt.Fprintf(stdout, "  Output:  %s/\n", cfg.output)
+	fmt.Fprintln(stdout, strings.Repeat("=", 50))
 
 	if failCount > 0 {
-		os.Exit(1)
+		return 1
 	}
+	return 0
+}
+
+// processTables generates and writes one YAML file per table, returning
+// success/failure/skipped counts. System tables are skipped; a table
+// whose name is not a safe single filename component fails rather than
+// writing outside the output directory.
+func processTables(cfg schemaConfig, discovery discoveryBackend, tables []dynamic.TableInfo, stderr io.Writer) (success, failed, skipped int) {
+	for _, table := range tables {
+		if shouldSkipTable(table.Name) {
+			if cfg.verbose {
+				fmt.Fprintf(stderr, "Skipping system table: %s\n", table.Name)
+			}
+			skipped++
+			continue
+		}
+
+		fmt.Fprintf(stderr, "Processing table: %s\n", table.Name)
+
+		filename, err := outputFilename(cfg.output, table.Name)
+		if err != nil {
+			fmt.Fprintf(stderr, "  ❌ Unsafe table name %q: %v\n", table.Name, err)
+			failed++
+			continue
+		}
+
+		module, err := discovery.GenerateModuleConfig(table.Name)
+		if err != nil {
+			fmt.Fprintf(stderr, "  ❌ Failed to generate module for %s: %v\n", table.Name, err)
+			failed++
+			continue
+		}
+
+		yamlContent, err := yaml.Marshal(module)
+		if err != nil {
+			fmt.Fprintf(stderr, "  ❌ Failed to generate YAML for %s: %v\n", table.Name, err)
+			failed++
+			continue
+		}
+
+		if err := os.WriteFile(filename, yamlContent, 0o644); err != nil { // #nosec G306 -- generated module YAML lands in the repo and is loaded by the app container like other checked-in modules
+			fmt.Fprintf(stderr, "  ❌ Failed to write file for %s: %v\n", table.Name, err)
+			failed++
+			continue
+		}
+
+		fmt.Fprintf(stderr, "  ✅ Generated: %s\n", filename)
+		success++
+	}
+	return success, failed, skipped
+}
+
+// outputFilename joins the output directory with "<table>.yaml", refusing
+// names that could escape it (separators, ".", ".." or empty). Table
+// names come from the database or the -table flag, so this is a
+// path-traversal guard, not just cosmetics.
+func outputFilename(outputDir, tableName string) (string, error) {
+	if tableName == "" || tableName == "." || tableName == ".." ||
+		strings.ContainsAny(tableName, "/\\\x00") {
+		return "", fmt.Errorf("table name %q is not a plain filename component", tableName)
+	}
+	return filepath.Join(outputDir, tableName+".yaml"), nil
 }
 
 // shouldSkipTable determines if a table should be skipped.

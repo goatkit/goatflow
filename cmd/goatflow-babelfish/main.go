@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,8 +16,8 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/i18n"
 )
 
-func showBabelFish() {
-	fmt.Println(`
+func showBabelFish(w io.Writer) {
+	fmt.Fprintln(w, `
     ><(((º>  GoatFlow-BABELFISH  <º)))><
     The Universal Translation Tool
     
@@ -30,43 +31,55 @@ func showBabelFish() {
 }
 
 func main() {
+	os.Exit(run(os.Args, os.Stdout, os.Stderr))
+}
+
+// run parses flag-style args and performs the requested action against the
+// embedded translation catalogue. It returns the process exit code: 0 on
+// success, 1 on action errors, 2 on flag parse errors.
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("goatflow-babelfish", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
 	var (
-		action  = flag.String("action", "coverage", "Action to perform: coverage, missing, validate, export, import")
-		lang    = flag.String("lang", "", "Language code (required for some actions)")
-		format  = flag.String("format", "text", "Output format: text, json, csv")
-		file    = flag.String("file", "", "File path for import/export")
-		verbose = flag.Bool("v", false, "Verbose output")
-		quiet   = flag.Bool("q", false, "Quiet mode (no ASCII art)")
-		help    = flag.Bool("help", false, "Show help with usage examples")
+		action  = fs.String("action", "coverage", "Action to perform: coverage, missing, validate, export, import")
+		lang    = fs.String("lang", "", "Language code (required for some actions)")
+		format  = fs.String("format", "text", "Output format: text, json, csv")
+		file    = fs.String("file", "", "File path for import/export")
+		verbose = fs.Bool("v", false, "Verbose output")
+		quiet   = fs.Bool("q", false, "Quiet mode (no ASCII art)")
+		help    = fs.Bool("help", false, "Show help with usage examples")
 	)
 
-	flag.Usage = func() {
+	fs.Usage = func() {
 		if !*quiet {
-			showBabelFish()
+			showBabelFish(stdout)
 		}
-		fmt.Fprintf(os.Stderr, "Usage: goatflow-babelfish [options]\n\n")
-		fmt.Fprintf(os.Stderr, "Options:\n")
-		flag.PrintDefaults()
-		fmt.Fprintf(os.Stderr, "\nExamples:\n")
-		fmt.Fprintf(os.Stderr, "  goatflow-babelfish -action=coverage                    # Show coverage for all languages\n")
-		fmt.Fprintf(os.Stderr, "  goatflow-babelfish -action=missing -lang=es            # Show missing Spanish translations\n")
-		fmt.Fprintf(os.Stderr, "  goatflow-babelfish -action=validate -lang=de           # Validate German translations\n")
-		fmt.Fprintf(os.Stderr, "  goatflow-babelfish -action=export -lang=en -file=en.csv -format=csv\n")
-		fmt.Fprintf(os.Stderr, "  goatflow-babelfish -action=import -lang=fr -file=fr.json\n")
-		fmt.Fprintf(os.Stderr, "\nSupported languages: en, es, fr, de, pt, ja, zh, ar, ru, it, nl, tlh (Klingon!)\n")
-		fmt.Fprintf(os.Stderr, "\n✨ Remember: The answer is 42, but what's the question?\n")
+		fmt.Fprintf(stderr, "Usage: goatflow-babelfish [options]\n\n")
+		fmt.Fprintf(stderr, "Options:\n")
+		fs.PrintDefaults()
+		fmt.Fprintf(stderr, "\nExamples:\n")
+		fmt.Fprintf(stderr, "  goatflow-babelfish -action=coverage                    # Show coverage for all languages\n")
+		fmt.Fprintf(stderr, "  goatflow-babelfish -action=missing -lang=es            # Show missing Spanish translations\n")
+		fmt.Fprintf(stderr, "  goatflow-babelfish -action=validate -lang=de           # Validate German translations\n")
+		fmt.Fprintf(stderr, "  goatflow-babelfish -action=export -lang=en -file=en.csv -format=csv\n")
+		fmt.Fprintf(stderr, "  goatflow-babelfish -action=import -lang=fr -file=fr.json\n")
+		fmt.Fprintf(stderr, "\nSupported languages: en, es, fr, de, pt, ja, zh, ar, ru, it, nl, tlh (Klingon!)\n")
+		fmt.Fprintf(stderr, "\n✨ Remember: The answer is 42, but what's the question?\n")
 	}
 
-	flag.Parse()
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
 
 	if *help {
-		flag.Usage()
-		os.Exit(0)
+		fs.Usage()
+		return 0
 	}
 
 	// Show ASCII art unless in quiet mode or non-text format
 	if !*quiet && *format == "text" && *action == "coverage" {
-		showBabelFish()
+		showBabelFish(stdout)
 	}
 
 	// Initialize i18n
@@ -74,46 +87,47 @@ func main() {
 		DefaultLanguage:    "en",
 		SupportedLanguages: []string{"en", "es", "fr", "de", "pt", "ja", "zh", "ar", "ru", "it", "nl", "tlh"},
 	}); err != nil {
-		fmt.Fprintf(os.Stderr, "Error initializing i18n: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error initializing i18n: %v\n", err)
+		return 1
 	}
 
 	i18nInstance := i18n.GetInstance()
 
 	switch *action {
 	case "coverage":
-		showCoverage(i18nInstance, *format, *verbose)
+		return showCoverage(i18nInstance, *format, *verbose, stdout, stderr)
 	case "missing":
 		if *lang == "" {
-			fmt.Fprintf(os.Stderr, "Language code required for missing action\n")
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Language code required for missing action\n")
+			return 1
 		}
-		showMissing(i18nInstance, *lang, *format, *verbose)
+		return showMissing(i18nInstance, *lang, *format, *verbose, stdout, stderr)
 	case "validate":
 		if *lang == "" {
-			validateAll(i18nInstance, *verbose)
+			validateAll(i18nInstance, *verbose, stdout)
 		} else {
-			validateLanguage(i18nInstance, *lang, *verbose)
+			validateLanguage(i18nInstance, *lang, *verbose, stdout)
 		}
+		return 0
 	case "export":
 		if *lang == "" || *file == "" {
-			fmt.Fprintf(os.Stderr, "Language code and file path required for export\n")
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Language code and file path required for export\n")
+			return 1
 		}
-		exportTranslations(i18nInstance, *lang, *file, *format)
+		return exportTranslations(i18nInstance, *lang, *file, *format, stdout, stderr)
 	case "import":
 		if *lang == "" || *file == "" {
-			fmt.Fprintf(os.Stderr, "Language code and file path required for import\n")
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Language code and file path required for import\n")
+			return 1
 		}
-		importTranslations(i18nInstance, *lang, *file, *format)
+		return importTranslations(i18nInstance, *lang, *file, *format, stdout, stderr)
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown action: %s\n", *action)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Unknown action: %s\n", *action)
+		return 1
 	}
 }
 
-func showCoverage(i18n *i18n.I18n, format string, verbose bool) {
+func showCoverage(i18n *i18n.I18n, format string, verbose bool, stdout, stderr io.Writer) int {
 	baseKeys := i18n.GetAllKeys("en")
 	totalKeys := len(baseKeys)
 
@@ -148,15 +162,15 @@ func showCoverage(i18n *i18n.I18n, format string, verbose bool) {
 	case "json":
 		output, err := json.MarshalIndent(coverages, "", "  ")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error encoding JSON: %v\n", err)
+			return 1
 		}
-		fmt.Println(string(output))
+		fmt.Fprintln(stdout, string(output))
 	case "csv":
-		w := csv.NewWriter(os.Stdout)
+		w := csv.NewWriter(stdout)
 		if err := w.Write([]string{"Language", "Code", "Total Keys", "Translated", "Missing", "Coverage %"}); err != nil {
-			fmt.Fprintf(os.Stderr, "Error writing CSV header: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error writing CSV header: %v\n", err)
+			return 1
 		}
 		for _, c := range coverages {
 			if err := w.Write([]string{
@@ -167,28 +181,28 @@ func showCoverage(i18n *i18n.I18n, format string, verbose bool) {
 				fmt.Sprintf("%d", c.MissingKeys),
 				fmt.Sprintf("%.1f", c.Coverage),
 			}); err != nil {
-				fmt.Fprintf(os.Stderr, "Error writing CSV row: %v\n", err)
-				os.Exit(1)
+				fmt.Fprintf(stderr, "Error writing CSV row: %v\n", err)
+				return 1
 			}
 		}
 		w.Flush()
 		if err := w.Error(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error flushing CSV: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error flushing CSV: %v\n", err)
+			return 1
 		}
 	default:
-		fmt.Println("Translation Coverage Report")
-		fmt.Println("===========================")
-		fmt.Printf("Total Keys: %d\n\n", totalKeys)
+		fmt.Fprintln(stdout, "Translation Coverage Report")
+		fmt.Fprintln(stdout, "===========================")
+		fmt.Fprintf(stdout, "Total Keys: %d\n\n", totalKeys)
 
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 		if _, err := fmt.Fprintln(w, "Language\tCode\tTranslated\tMissing\tCoverage"); err != nil {
-			fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error writing output: %v\n", err)
+			return 1
 		}
 		if _, err := fmt.Fprintln(w, "--------\t----\t----------\t-------\t--------"); err != nil {
-			fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error writing output: %v\n", err)
+			return 1
 		}
 
 		for _, c := range coverages {
@@ -201,18 +215,19 @@ func showCoverage(i18n *i18n.I18n, format string, verbose bool) {
 			}
 			if _, err := fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%.1f%% %s\n",
 				c.Language, c.Code, c.TranslatedKeys, c.MissingKeys, c.Coverage, status); err != nil {
-				fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
-				os.Exit(1)
+				fmt.Fprintf(stderr, "Error writing output: %v\n", err)
+				return 1
 			}
 		}
 		if err := w.Flush(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error flushing output: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error flushing output: %v\n", err)
+			return 1
 		}
 	}
+	return 0
 }
 
-func showMissing(i18n *i18n.I18n, lang string, format string, verbose bool) {
+func showMissing(i18n *i18n.I18n, lang string, format string, verbose bool, stdout, stderr io.Writer) int {
 	baseKeys := i18n.GetAllKeys("en")
 	langKeys := i18n.GetAllKeys(lang)
 
@@ -247,50 +262,51 @@ func showMissing(i18n *i18n.I18n, lang string, format string, verbose bool) {
 		}
 		output, err := json.MarshalIndent(missingKeys, "", "  ")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error encoding JSON: %v\n", err)
+			return 1
 		}
-		fmt.Println(string(output))
+		fmt.Fprintln(stdout, string(output))
 	case "csv":
-		w := csv.NewWriter(os.Stdout)
+		w := csv.NewWriter(stdout)
 		if err := w.Write([]string{"Key", "English Value"}); err != nil {
-			fmt.Fprintf(os.Stderr, "Error writing CSV header: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error writing CSV header: %v\n", err)
+			return 1
 		}
 		for _, key := range missing {
 			if err := w.Write([]string{key, i18n.T("en", key)}); err != nil {
-				fmt.Fprintf(os.Stderr, "Error writing CSV row: %v\n", err)
-				os.Exit(1)
+				fmt.Fprintf(stderr, "Error writing CSV row: %v\n", err)
+				return 1
 			}
 		}
 		w.Flush()
 		if err := w.Error(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error flushing CSV: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error flushing CSV: %v\n", err)
+			return 1
 		}
 	default:
-		fmt.Printf("Missing Translations for %s (%s)\n", getLanguageName(lang), lang)
-		fmt.Println("=====================================")
-		fmt.Printf("Total Missing: %d\n\n", len(missing))
+		fmt.Fprintf(stdout, "Missing Translations for %s (%s)\n", getLanguageName(lang), lang)
+		fmt.Fprintln(stdout, "=====================================")
+		fmt.Fprintf(stdout, "Total Missing: %d\n\n", len(missing))
 
 		if verbose || len(missing) <= 20 {
 			for _, key := range missing {
 				englishValue := i18n.T("en", key)
-				fmt.Printf("  %s\n    => %s\n", key, englishValue)
+				fmt.Fprintf(stdout, "  %s\n    => %s\n", key, englishValue)
 			}
 		} else {
 			// Show first 20
 			for i := 0; i < 20 && i < len(missing); i++ {
 				englishValue := i18n.T("en", missing[i])
-				fmt.Printf("  %s\n    => %s\n", missing[i], englishValue)
+				fmt.Fprintf(stdout, "  %s\n    => %s\n", missing[i], englishValue)
 			}
-			fmt.Printf("\n  ... and %d more\n", len(missing)-20)
-			fmt.Println("\nUse -v flag to see all missing keys")
+			fmt.Fprintf(stdout, "\n  ... and %d more\n", len(missing)-20)
+			fmt.Fprintln(stdout, "\nUse -v flag to see all missing keys")
 		}
 	}
+	return 0
 }
 
-func validateLanguage(i18n *i18n.I18n, lang string, verbose bool) {
+func validateLanguage(i18n *i18n.I18n, lang string, verbose bool, stdout io.Writer) {
 	baseKeys := i18n.GetAllKeys("en")
 	langKeys := i18n.GetAllKeys(lang)
 
@@ -324,65 +340,65 @@ func validateLanguage(i18n *i18n.I18n, lang string, verbose bool) {
 		}
 	}
 
-	fmt.Printf("Validation Report for %s (%s)\n", getLanguageName(lang), lang)
-	fmt.Println("=====================================")
-	fmt.Printf("Coverage: %.1f%% (%d/%d keys)\n", coverage, translatedKeys, totalKeys)
-	fmt.Printf("Missing Keys: %d\n", len(missing))
-	fmt.Printf("Extra Keys: %d\n", len(extra))
+	fmt.Fprintf(stdout, "Validation Report for %s (%s)\n", getLanguageName(lang), lang)
+	fmt.Fprintln(stdout, "=====================================")
+	fmt.Fprintf(stdout, "Coverage: %.1f%% (%d/%d keys)\n", coverage, translatedKeys, totalKeys)
+	fmt.Fprintf(stdout, "Missing Keys: %d\n", len(missing))
+	fmt.Fprintf(stdout, "Extra Keys: %d\n", len(extra))
 
 	if coverage == 100.0 && len(extra) == 0 {
-		fmt.Println("\n✅ Language is complete and valid!")
+		fmt.Fprintln(stdout, "\n✅ Language is complete and valid!")
 	} else {
-		fmt.Println("\n⚠️  Issues found:")
+		fmt.Fprintln(stdout, "\n⚠️  Issues found:")
 		if len(missing) > 0 {
-			fmt.Printf("  - Missing %d translations\n", len(missing))
+			fmt.Fprintf(stdout, "  - Missing %d translations\n", len(missing))
 			if verbose {
-				fmt.Println("\n  Missing keys:")
+				fmt.Fprintln(stdout, "\n  Missing keys:")
 				for _, key := range missing {
-					fmt.Printf("    - %s\n", key)
+					fmt.Fprintf(stdout, "    - %s\n", key)
 				}
 			}
 		}
 		if len(extra) > 0 {
-			fmt.Printf("  - %d extra keys not in base language\n", len(extra))
+			fmt.Fprintf(stdout, "  - %d extra keys not in base language\n", len(extra))
 			if verbose {
-				fmt.Println("\n  Extra keys:")
+				fmt.Fprintln(stdout, "\n  Extra keys:")
 				for _, key := range extra {
-					fmt.Printf("    - %s\n", key)
+					fmt.Fprintf(stdout, "    - %s\n", key)
 				}
 			}
 		}
 		if !verbose && (len(missing) > 0 || len(extra) > 0) {
-			fmt.Println("\n  Use -v flag for detailed list")
+			fmt.Fprintln(stdout, "\n  Use -v flag for detailed list")
 		}
 	}
 }
 
-func validateAll(i18n *i18n.I18n, verbose bool) {
-	fmt.Println("Validating All Languages")
-	fmt.Println("========================")
+func validateAll(i18n *i18n.I18n, verbose bool, stdout io.Writer) {
+	fmt.Fprintln(stdout, "Validating All Languages")
+	fmt.Fprintln(stdout, "========================")
 
 	for _, lang := range i18n.GetSupportedLanguages() {
-		validateLanguage(i18n, lang, false)
-		fmt.Println()
+		validateLanguage(i18n, lang, false, stdout)
+		fmt.Fprintln(stdout)
 	}
 }
 
-func exportTranslations(i18n *i18n.I18n, lang string, filePath string, format string) {
+func exportTranslations(i18n *i18n.I18n, lang string, filePath string, format string, stdout, stderr io.Writer) int {
 	translations := i18n.GetTranslations(lang)
 	if translations == nil {
-		fmt.Fprintf(os.Stderr, "Language %s not found\n", lang)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Language %s not found\n", lang)
+		return 1
 	}
 
 	file, err := os.Create(filePath) // #nosec G304 -- export path is the operator's CLI argument, not request input
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error creating file: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error creating file: %v\n", err)
+		return 1
 	}
 	defer func() {
 		if cerr := file.Close(); cerr != nil {
-			fmt.Fprintf(os.Stderr, "Error closing file: %v\n", cerr)
+			fmt.Fprintf(stderr, "Error closing file: %v\n", cerr)
 		}
 	}()
 
@@ -390,28 +406,29 @@ func exportTranslations(i18n *i18n.I18n, lang string, filePath string, format st
 	case "csv":
 		w := csv.NewWriter(file)
 		if err := w.Write([]string{"key", "value"}); err != nil {
-			fmt.Fprintf(os.Stderr, "Error writing CSV header: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error writing CSV header: %v\n", err)
+			return 1
 		}
 		if err := exportToCSV(translations, "", w); err != nil {
-			fmt.Fprintf(os.Stderr, "Error writing CSV: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error writing CSV: %v\n", err)
+			return 1
 		}
 		w.Flush()
 		if err := w.Error(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error flushing CSV: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error flushing CSV: %v\n", err)
+			return 1
 		}
-		fmt.Printf("Exported %s translations to %s (CSV format)\n", lang, filePath)
+		fmt.Fprintf(stdout, "Exported %s translations to %s (CSV format)\n", lang, filePath)
 	default:
 		encoder := json.NewEncoder(file)
 		encoder.SetIndent("", "  ")
 		if err := encoder.Encode(translations); err != nil {
-			fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error encoding JSON: %v\n", err)
+			return 1
 		}
-		fmt.Printf("Exported %s translations to %s (JSON format)\n", lang, filePath)
+		fmt.Fprintf(stdout, "Exported %s translations to %s (JSON format)\n", lang, filePath)
 	}
+	return 0
 }
 
 func exportToCSV(m map[string]interface{}, prefix string, w *csv.Writer) error {
@@ -434,28 +451,45 @@ func exportToCSV(m map[string]interface{}, prefix string, w *csv.Writer) error {
 	return nil
 }
 
-func importTranslations(i18n *i18n.I18n, lang string, filePath string, format string) {
+func importTranslations(i18n *i18n.I18n, lang string, filePath string, format string, stdout, stderr io.Writer) int {
+	// The language code becomes part of the output path, so validate it
+	// against the supported catalogue; otherwise a crafted code such as
+	// "../../evil" could write outside internal/i18n/translations.
+	supported := false
+	for _, supportedLang := range i18n.GetSupportedLanguages() {
+		if supportedLang == lang {
+			supported = true
+			break
+		}
+	}
+	if !supported {
+		fmt.Fprintf(stderr, "Unsupported language code: %s\n", lang)
+		return 1
+	}
+
 	file, err := os.Open(filePath) // #nosec G304 -- import path is the operator's CLI argument, not request input
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error opening file: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error opening file: %v\n", err)
+		return 1
 	}
 	defer func() {
 		if cerr := file.Close(); cerr != nil {
-			fmt.Fprintf(os.Stderr, "Error closing file: %v\n", cerr)
+			fmt.Fprintf(stderr, "Error closing file: %v\n", cerr)
 		}
 	}()
+
+	var translations map[string]interface{}
 
 	switch format {
 	case "csv":
 		r := csv.NewReader(file)
 		records, err := r.ReadAll()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error reading CSV: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error reading CSV: %v\n", err)
+			return 1
 		}
 
-		translations := make(map[string]interface{})
+		translations = make(map[string]interface{})
 		for i, record := range records {
 			if i == 0 && record[0] == "key" {
 				continue // Skip header
@@ -465,24 +499,21 @@ func importTranslations(i18n *i18n.I18n, lang string, filePath string, format st
 			}
 		}
 
-		// Save to file
-		outputPath := filepath.Join("internal", "i18n", "translations", lang+".json")
-		saveTranslations(translations, outputPath)
-		fmt.Printf("Imported translations from %s to %s\n", filePath, outputPath)
-
 	default:
-		var translations map[string]interface{}
 		decoder := json.NewDecoder(file)
 		if err := decoder.Decode(&translations); err != nil {
-			fmt.Fprintf(os.Stderr, "Error decoding JSON: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "Error decoding JSON: %v\n", err)
+			return 1
 		}
-
-		// Save to file
-		outputPath := filepath.Join("internal", "i18n", "translations", lang+".json")
-		saveTranslations(translations, outputPath)
-		fmt.Printf("Imported translations from %s to %s\n", filePath, outputPath)
 	}
+
+	// Save to file
+	outputPath := filepath.Join("internal", "i18n", "translations", lang+".json")
+	if code := saveTranslations(translations, outputPath, stderr); code != 0 {
+		return code
+	}
+	fmt.Fprintf(stdout, "Imported translations from %s to %s\n", filePath, outputPath)
+	return 0
 }
 
 func setNestedValue(m map[string]interface{}, key string, value string) {
@@ -504,24 +535,25 @@ func setNestedValue(m map[string]interface{}, key string, value string) {
 	}
 }
 
-func saveTranslations(translations map[string]interface{}, path string) {
-	file, err := os.Create(path) // #nosec G304 -- translation file path from the operator's CLI arguments, not request input
+func saveTranslations(translations map[string]interface{}, path string, stderr io.Writer) int {
+	file, err := os.Create(path) // #nosec G304 -- lang is validated against the supported catalogue; directory is fixed
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error creating file: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error creating file: %v\n", err)
+		return 1
 	}
 	defer func() {
 		if cerr := file.Close(); cerr != nil {
-			fmt.Fprintf(os.Stderr, "Error closing file: %v\n", cerr)
+			fmt.Fprintf(stderr, "Error closing file: %v\n", cerr)
 		}
 	}()
 
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(translations); err != nil {
-		fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error encoding JSON: %v\n", err)
+		return 1
 	}
+	return 0
 }
 
 func getLanguageName(code string) string {
