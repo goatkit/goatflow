@@ -814,7 +814,7 @@ func HandleAdminCustomerUsersTickets(c *gin.Context) {
 
 	// Get tickets for this customer
 	query := database.ConvertPlaceholders(`
-		SELECT t.id, t.title, t.ticket_number, t.create_time,
+		SELECT t.id, t.title, t.tn, t.create_time,
 		       ts.name as state, tp.name as priority, q.name as queue
 		FROM ticket t
 		LEFT JOIN ticket_state ts ON t.ticket_state_id = ts.id
