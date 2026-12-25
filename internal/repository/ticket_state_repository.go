@@ -204,13 +204,13 @@ func (r *TicketStateRepository) Update(state *models.TicketState) error {
 
 	result, err := r.db.Exec(
 		query,
-		state.ID,
 		state.Name,
 		state.TypeID,
 		state.Comments,
 		state.ValidID,
 		state.ChangeTime,
 		state.ChangeBy,
+		state.ID,
 	)
 
 	if err != nil {

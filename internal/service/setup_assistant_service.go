@@ -415,10 +415,12 @@ func (s *SetupAssistantService) createAgentOn(ctx context.Context, exec setupExe
 	userID := int(user.ID)
 
 	// Grant rw group membership (the access the agent UI keys on), one
-	// idempotent INSERT ... SELECT per group.
+	// idempotent INSERT ... SELECT per group. A non-positive group id is
+	// rejected rather than silently skipped: skipping would report success
+	// for an agent who was never granted the team.
 	for _, gid := range groupIDs {
 		if gid <= 0 {
-			continue
+			return 0, fmt.Errorf("%w: team %d not found", ErrInvalidGroup, gid)
 		}
 		if err := assignGroupRw(ctx, exec, userID, gid, createBy); err != nil {
 			return 0, fmt.Errorf("assign agent to group %d: %w", gid, err)
@@ -473,6 +475,11 @@ func (s *SetupAssistantService) AssignAgentToGroups(ctx context.Context, userID 
 	if createBy <= 0 {
 		createBy = 1
 	}
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			return fmt.Errorf("%w: team %d not found", ErrInvalidGroup, gid)
+		}
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -493,9 +500,6 @@ func (s *SetupAssistantService) AssignAgentToGroups(ctx context.Context, userID 
 	// disabled/nonexistent group errors instead of silently inserting
 	// nothing; a failure in any group rolls back the whole assignment.
 	for _, gid := range groupIDs {
-		if gid <= 0 {
-			continue
-		}
 		if err := assignGroupRw(ctx, tx, userID, gid, createBy); err != nil {
 			return fmt.Errorf("assign agent to team %d: %w", gid, err)
 		}
@@ -1114,8 +1118,21 @@ func (s *SetupAssistantService) linkServiceSLAOn(ctx context.Context, exec setup
 	if serviceID <= 0 || slaID <= 0 {
 		return errors.New("service_id and sla_id are required")
 	}
-	_, err := exec.ExecContext(ctx,
-		database.ConvertPlaceholders("INSERT IGNORE INTO service_sla (service_id, sla_id) VALUES (?, ?)"),
+	// Existence check first: service_sla has a (service_id, sla_id) unique
+	// key, so a duplicate link is not an error. The check (rather than
+	// INSERT IGNORE) keeps the statement portable across drivers; a
+	// concurrent duplicate that slips past it is still swallowed below.
+	var exists int
+	err := exec.QueryRowContext(ctx, database.ConvertPlaceholders(
+		"SELECT 1 FROM service_sla WHERE service_id = ? AND sla_id = ?"), serviceID, slaID).Scan(&exists)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("look up service/SLA link: %w", err)
+	}
+	_, err = exec.ExecContext(ctx,
+		database.ConvertPlaceholders("INSERT INTO service_sla (service_id, sla_id) VALUES (?, ?)"),
 		serviceID, slaID)
 	if err != nil && !isDuplicateErr(err) {
 		return fmt.Errorf("link service/SLA: %w", err)
@@ -1134,9 +1151,13 @@ func (s *SetupAssistantService) CreateCannedResponses(ctx context.Context, templ
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, t := range templates {
+		contentType := strings.TrimSpace(t.ContentType)
+		if contentType == "" {
+			contentType = "text/html"
+		}
 		cr := &models.CannedResponse{
 			Name: strings.TrimSpace(t.Name), Shortcut: strings.TrimSpace(t.Shortcut), Category: strings.TrimSpace(t.Category),
-			Content: t.Content, ContentType: "text/html", Tags: t.Tags, IsActive: true,
+			Content: t.Content, ContentType: contentType, Tags: t.Tags, IsActive: true,
 			OwnerID: uint(createBy), CreatedBy: uint(createBy), UpdatedBy: uint(createBy),
 			CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
@@ -1164,9 +1185,27 @@ func (s *SetupAssistantService) CreateEmailTransport(ctx context.Context, cfg Em
 	}
 
 	sysconfigKey := "Email.SMTP.Config"
-	configJSON := fmt.Sprintf(`{"host":"%s","port":%d,"user":"%s","auth_type":"%s","tls":%v,"tls_mode":"%s","from":"%s","from_name":"%s"}`, cfg.Host, cfg.Port, strings.TrimSpace(cfg.User), strings.TrimSpace(cfg.AuthType), cfg.TLS, cfg.TLSMode, strings.TrimSpace(cfg.From), strings.TrimSpace(cfg.FromName))
-
-	return s.writeSysconfig(ctx, sysconfigKey, configJSON)
+	// Marshal, never interpolate: host/user/from may contain quotes or
+	// backslashes that would corrupt the JSON or inject extra fields.
+	payload, err := json.Marshal(struct {
+		Host     string `json:"host"`
+		Port     int    `json:"port"`
+		User     string `json:"user"`
+		AuthType string `json:"auth_type"`
+		TLS      bool   `json:"tls"`
+		TLSMode  string `json:"tls_mode"`
+		From     string `json:"from"`
+		FromName string `json:"from_name"`
+	}{
+		Host: cfg.Host, Port: cfg.Port, User: strings.TrimSpace(cfg.User),
+		AuthType: strings.TrimSpace(cfg.AuthType), TLS: cfg.TLS,
+		TLSMode: cfg.TLSMode, From: strings.TrimSpace(cfg.From),
+		FromName: strings.TrimSpace(cfg.FromName),
+	})
+	if err != nil {
+		return fmt.Errorf("encode email transport config: %w", err)
+	}
+	return s.writeSysconfig(ctx, sysconfigKey, string(payload))
 }
 
 // defaultCalendarGroup names the permission group a business hours calendar is
@@ -1200,14 +1239,22 @@ func (s *SetupAssistantService) CreateBusinessHours(ctx context.Context, cfg Bus
 		}
 	}
 
-	query := `INSERT INTO calendar (group_id, name, salt_string, color, ticket_appointments, valid_id, create_time, create_by, change_time, change_by) VALUES (?, ?, UUID(), '#3498db', '{}', 1, NOW(), ?, NOW(), ?)`
-	_, err := s.db.ExecContext(ctx, database.ConvertPlaceholders(query), groupID, cfg.Name, createBy, createBy)
+	// Calendar row and its timezone sysconfig entry are one unit: a failed
+	// sysconfig write must not leave an orphaned calendar behind.
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("begin business hours transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	query := `INSERT INTO calendar (group_id, name, salt_string, color, ticket_appointments, valid_id, create_time, create_by, change_time, change_by) VALUES (?, ?, UUID(), '#3498db', '{}', 1, NOW(), ?, NOW(), ?)`
+	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(query), groupID, cfg.Name, createBy, createBy); err != nil {
 		return fmt.Errorf("creating business hours calendar %q: %w", cfg.Name, err)
 	}
-
-	sysconfigKey := "BusinessHours." + cfg.Name + ".Timezone"
-	return s.writeSysconfig(ctx, sysconfigKey, cfg.Timezone)
+	if err := s.writeSysconfigOn(ctx, tx, "BusinessHours."+cfg.Name+".Timezone", cfg.Timezone); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AssignServiceToCustomerUser grants a service to a customer user by login via
@@ -1534,12 +1581,25 @@ func (s *SetupAssistantService) assignGroupsToCustomerOn(ctx context.Context, ex
 	}
 	for _, gid := range groupIDs {
 		if gid <= 0 {
-			continue
+			return fmt.Errorf("%w: team %d not found", ErrInvalidGroup, gid)
 		}
 		if err := requireValidGroupOn(ctx, exec, gid); err != nil {
 			return err
 		}
-		_, err := exec.ExecContext(ctx, database.ConvertPlaceholders(`
+		// Idempotent: group_customer has no unique (customer_id, group_id)
+		// key, so an existence check must guard the insert or a re-run
+		// would stack duplicate rw rows.
+		var exists int
+		err := exec.QueryRowContext(ctx, database.ConvertPlaceholders(
+			"SELECT 1 FROM group_customer WHERE customer_id = ? AND group_id = ? AND permission_key = 'rw'"),
+			customerID, gid).Scan(&exists)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("look up group %d for customer %q: %w", gid, customerID, err)
+		}
+		_, err = exec.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO group_customer (customer_id, group_id, permission_key, permission_value, permission_context, create_time, create_by, change_time, change_by)
 			VALUES (?, ?, 'rw', 1, 'Ticket', NOW(), ?, NOW(), ?)`),
 			customerID, gid, createBy, createBy)
@@ -1673,25 +1733,40 @@ func (s *SetupAssistantService) ExecuteWizard(ctx context.Context, req WizardReq
 		createdGroupIDs = append(createdGroupIDs, id)
 		res.Created = append(res.Created, CreatedEntity{Kind: "group", Name: g.Name, ID: id})
 	}
-	resolveGroups := func(refs []int) []int {
+	// resolveGroups maps wizard refs to real group IDs. A ref that does
+	// not resolve is an error, never a silent drop: dropping one would
+	// create a queue/agent/calendar with no (or the wrong) owning team
+	// while reporting success. allowZero keeps the business-hours
+	// "0 = default users group" meaning, where 0 is not a ref at all.
+	resolveGroups := func(refs []int, allowZero bool) ([]int, error) {
 		out := make([]int, 0, len(refs))
 		for _, r := range refs {
-			if r < 0 && -r >= 1 && -r <= len(createdGroupIDs) {
-				out = append(out, createdGroupIDs[-r-1])
-			} else if r > 0 {
+			switch {
+			case r < 0:
+				if -r <= len(createdGroupIDs) {
+					out = append(out, createdGroupIDs[-r-1])
+				} else {
+					return nil, fmt.Errorf("group reference %d out of range: only %d group(s) created in this wizard", r, len(createdGroupIDs))
+				}
+			case r > 0:
 				out = append(out, r)
+			default: // r == 0
+				if !allowZero {
+					return nil, fmt.Errorf("group reference 0 is not a valid team")
+				}
 			}
 		}
-		return out
+		return out, nil
 	}
 
 	// 2. Queues, each owned by one team (queue.group_id).
 	for _, q := range req.Queues {
-		gid := 0
-		if refs := resolveGroups([]int{q.GroupID}); len(refs) == 1 {
-			gid = refs[0]
+		refs, err := resolveGroups([]int{q.GroupID}, false)
+		if err != nil {
+			res.Error = fmt.Sprintf("queue %q: %v", q.Name, err)
+			return res
 		}
-		id, err := s.CreateQueue(ctx, q.Name, gid, q.Comments, createBy)
+		id, err := s.CreateQueue(ctx, q.Name, refs[0], q.Comments, createBy)
 		if err != nil {
 			res.Error = fmt.Sprintf("queue %q: %v", q.Name, err)
 			return res
@@ -1701,7 +1776,12 @@ func (s *SetupAssistantService) ExecuteWizard(ctx context.Context, req WizardReq
 
 	// 3. Agents (+ group_user assignments).
 	for _, a := range req.Agents {
-		id, err := s.CreateAgent(ctx, a.Login, a.FirstName, a.LastName, a.Email, resolveGroups(a.GroupIDs), createBy)
+		refs, err := resolveGroups(a.GroupIDs, false)
+		if err != nil {
+			res.Error = fmt.Sprintf("agent %q: %v", a.Login, err)
+			return res
+		}
+		id, err := s.CreateAgent(ctx, a.Login, a.FirstName, a.LastName, a.Email, refs, createBy)
 		if err != nil {
 			res.Error = fmt.Sprintf("agent %q: %v", a.Login, err)
 			return res
@@ -1738,7 +1818,12 @@ func (s *SetupAssistantService) ExecuteWizard(ctx context.Context, req WizardReq
 	}
 	// 7. Business hours, each assigned to one permission group (calendar.group_id).
 	for _, bh := range req.BusinessHours {
-		if refs := resolveGroups([]int{bh.GroupID}); len(refs) == 1 {
+		refs, err := resolveGroups([]int{bh.GroupID}, true) // 0 = default "users" group
+		if err != nil {
+			res.Error = fmt.Sprintf("business hours %q: %v", bh.Name, err)
+			return res
+		}
+		if len(refs) == 1 {
 			bh.GroupID = refs[0]
 		}
 		if err := s.CreateBusinessHours(ctx, bh, createBy); err != nil {
@@ -1868,8 +1953,15 @@ func (s *SetupAssistantService) writeSysconfig(ctx context.Context, name, value 
 	if s.db == nil {
 		return errors.New("database unavailable")
 	}
+	return s.writeSysconfigOn(ctx, s.db, name, value)
+}
+
+func (s *SetupAssistantService) writeSysconfigOn(ctx context.Context, exec setupExecutor, name, value string) error {
+	if exec == nil {
+		return errors.New("database unavailable")
+	}
 	// Try UPDATE first (works when the sysconfig_default row already exists).
-	res, err := s.db.ExecContext(ctx,
+	res, err := exec.ExecContext(ctx,
 		database.ConvertPlaceholders("UPDATE sysconfig_default SET effective_value = ? WHERE name = ?"),
 		value, name)
 	if err != nil {
@@ -1880,7 +1972,7 @@ func (s *SetupAssistantService) writeSysconfig(ctx context.Context, name, value 
 	}
 	// INSERT with all NOT NULL columns required by the schema.
 	// On duplicate key, fall back to UPDATE (race between concurrent callers).
-	_, err = s.db.ExecContext(ctx,
+	_, err = exec.ExecContext(ctx,
 		database.ConvertPlaceholders(`INSERT INTO sysconfig_default
 			(name, description, navigation, is_invisible, is_readonly, is_required, is_valid,
 			 has_configlevel, user_modification_possible, user_modification_active,
@@ -1892,7 +1984,7 @@ func (s *SetupAssistantService) writeSysconfig(ctx context.Context, name, value 
 	if err != nil {
 		if isDuplicateErr(err) {
 			// Row was inserted by a concurrent caller — update it instead.
-			_, err = s.db.ExecContext(ctx,
+			_, err = exec.ExecContext(ctx,
 				database.ConvertPlaceholders("UPDATE sysconfig_default SET effective_value = ? WHERE name = ?"),
 				value, name)
 			if err != nil {

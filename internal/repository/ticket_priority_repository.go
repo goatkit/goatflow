@@ -164,12 +164,12 @@ func (r *TicketPriorityRepository) Update(priority *models.TicketPriority) error
 
 	result, err := r.db.Exec(
 		query,
-		priority.ID,
 		priority.Name,
 		priority.ValidID,
 		priority.Color,
 		priority.ChangeTime,
 		priority.ChangeBy,
+		priority.ID,
 	)
 
 	if err != nil {
