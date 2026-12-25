@@ -3,6 +3,7 @@ package sysconfig
 import (
 	"database/sql"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode"
@@ -169,6 +170,9 @@ func parseIntFromString(s string, target *int) (int, error) {
 	}
 	var i int
 	for _, r := range s {
+		if i > (math.MaxInt-9)/10 {
+			return 0, fmt.Errorf("invalid integer %q", s)
+		}
 		i = i*10 + int(r-'0')
 	}
 	*target = i

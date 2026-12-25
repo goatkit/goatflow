@@ -468,15 +468,32 @@ func summarizeSQL(query string) (op, table, spanName string) {
 	case "DELETE":
 		table = findKeywordTarget(tokens, 1, "FROM")
 	case "WITH":
+		// The main statement verb is the last DML verb at paren depth 0;
+		// verbs inside CTE subqueries (depth > 0) do not describe it.
+		depth := 0
+		mainVerb := -1
 		for i := 1; i < len(tokens); i++ {
-			upper := strings.ToUpper(tokens[i])
-			if upper == "SELECT" || upper == "INSERT" || upper == "UPDATE" || upper == "DELETE" {
-				op = upper
-				table = findKeywordTarget(tokens, i+1, "FROM")
-				if upper == "UPDATE" && i+1 < len(tokens) {
-					table = cleanTableIdent(tokens[i+1])
+			switch tokens[i] {
+			case "(":
+				depth++
+			case ")":
+				if depth > 0 {
+					depth--
 				}
-				break
+			default:
+				if depth == 0 {
+					switch strings.ToUpper(tokens[i]) {
+					case "SELECT", "INSERT", "UPDATE", "DELETE":
+						mainVerb = i
+					}
+				}
+			}
+		}
+		if mainVerb >= 0 {
+			op = strings.ToUpper(tokens[mainVerb])
+			table = findKeywordTarget(tokens, mainVerb+1, "FROM")
+			if op == "UPDATE" && mainVerb+1 < len(tokens) {
+				table = cleanTableIdent(tokens[mainVerb+1])
 			}
 		}
 	case "CREATE", "ALTER", "DROP", "TRUNCATE":
@@ -537,9 +554,17 @@ func tokenizeSQLHeader(s string, maxTokens int) []string {
 func findKeywordTarget(tokens []string, start int, keyword string) string {
 	for i := start; i < len(tokens)-1; i++ {
 		if strings.EqualFold(tokens[i], keyword) {
-			next := cleanTableIdent(tokens[i+1])
-			if next != "" && !strings.EqualFold(next, "SELECT") {
-				return next
+			// Skip "IF NOT EXISTS" between TABLE and the table name.
+			j := i + 1
+			for j < len(tokens) && (strings.EqualFold(tokens[j], "IF") ||
+				strings.EqualFold(tokens[j], "NOT") ||
+				strings.EqualFold(tokens[j], "EXISTS")) {
+				j++
+			}
+			if j < len(tokens) {
+				if next := cleanTableIdent(tokens[j]); next != "" && !strings.EqualFold(next, "SELECT") {
+					return next
+				}
 			}
 		}
 	}

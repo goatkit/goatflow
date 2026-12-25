@@ -143,7 +143,7 @@ func (r *Pongo2Renderer) resolveTemplatePath(name string) (string, error) {
 }
 
 // Render renders a Pongo2 template.
-func (r *Pongo2Renderer) Render(c *gin.Context, code int, name string, data interface{}) error {
+func (r *Pongo2Renderer) Render(c *gin.Context, code int, name string, data interface{}) (err error) {
 	// Get language from context
 	lang := ""
 	if getLanguageFn != nil {
@@ -254,8 +254,16 @@ func (r *Pongo2Renderer) Render(c *gin.Context, code int, name string, data inte
 	c.Header("Content-Type", "text/html; charset=utf-8")
 	c.Status(code)
 
-	// Execute template
-	return tmpl.ExecuteWriter(ctx, c.Writer)
+	// Execute template. pongo2 can panic on some inputs (e.g. division by
+	// zero); convert it to an error so HTML can answer 500 instead of
+	// crashing the request goroutine.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("template %s render panic: %v", name, r)
+		}
+	}()
+	err = tmpl.ExecuteWriter(ctx, c.Writer)
+	return err
 }
 
 // HTML renders an HTML template.

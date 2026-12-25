@@ -193,9 +193,11 @@ func BuildDynamicFieldFilterSQL(filters []DynamicFieldFilter, startArgNum int) (
 			// Field value is empty or doesn't exist - reuse the field.ID already added
 			// We need to remove the last arg and rebuild the condition
 			args = args[:len(args)-1] // Remove the field.ID we just added
+			// No closing paren here: the shared append below adds it (a literal
+			// ")" in the format string produced "NOT EXISTS (...))" — invalid SQL).
 			joinCondition = fmt.Sprintf(
 				"NOT EXISTS (SELECT 1 FROM dynamic_field_value %s WHERE %s.object_id = t.id "+
-					"AND %s.field_id = ? AND %s IS NOT NULL AND %s != '')",
+					"AND %s.field_id = ? AND %s IS NOT NULL AND %s != ''",
 				alias, alias, alias, valueCol, valueCol)
 			args = append(args, field.ID)
 		case "notempty":

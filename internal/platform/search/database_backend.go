@@ -421,17 +421,33 @@ func (db *DatabaseBackend) HealthCheck(ctx context.Context) error {
 	return db.db.PingContext(ctx)
 }
 
-// highlightText adds simple highlighting to matched text.
+// highlightText wraps case-insensitive occurrences of each query word in
+// <mark> tags, preserving the original casing. A single left-to-right scan
+// over the original text (longest word first) avoids matching inside tags
+// inserted for an earlier word.
 func highlightText(text, query string) string {
 	words := strings.Fields(strings.ToLower(query))
-	result := text
-	for _, word := range words {
-		// Simple case-insensitive replace with <mark> tags
-		result = strings.ReplaceAll(
-			result,
-			word,
-			fmt.Sprintf("<mark>%s</mark>", word),
-		)
+	if len(words) == 0 || text == "" {
+		return text
 	}
-	return result
+	lower := strings.ToLower(text)
+	var b strings.Builder
+	for i := 0; i < len(text); {
+		matched := ""
+		for _, word := range words {
+			if len(word) > len(matched) && strings.HasPrefix(lower[i:], word) {
+				matched = word
+			}
+		}
+		if matched != "" {
+			b.WriteString("<mark>")
+			b.WriteString(text[i : i+len(matched)])
+			b.WriteString("</mark>")
+			i += len(matched)
+		} else {
+			b.WriteByte(text[i])
+			i++
+		}
+	}
+	return b.String()
 }
