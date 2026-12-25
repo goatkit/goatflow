@@ -1,0 +1,269 @@
+package main
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+	"time"
+)
+
+func decodeICS(t *testing.T, resp string) string {
+	t.Helper()
+	m := decodeJSONMap(t, resp)
+	if m["_binary"] != true {
+		t.Fatalf("expected _binary response, got %v", m)
+	}
+	data, err := base64.StdEncoding.DecodeString(asString(m["data"]))
+	if err != nil {
+		t.Fatalf("decode base64 ICS: %v", err)
+	}
+	return string(data)
+}
+
+func TestExportCalendarICSShape(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Team, A; B", 1, 7, "")
+	f.seedAppointment(2000, 10, "2026-01-20 09:00:00", "2026-01-20 10:30:00")
+	f.appointments[0]["title"] = "Review, Q1; planning"
+	f.appointments[0]["description"] = "Line one\nLine two"
+	f.appointments[0]["location"] = "Room 1, North"
+	f.appointments[0]["notify_template"] = "15m"
+	f.appointments[0]["notify_custom_unit_count"] = int64(15)
+	f.appointments[0]["recurring"] = int64(1)
+	f.appointments[0]["recur_type"] = "Weekly"
+	f.appointments[0]["recur_interval"] = int64(2)
+	f.appointments[0]["recur_count"] = int64(4)
+	installFake(t, f)
+
+	args := agentArgs(7, false)
+	args["id"] = int64(10)
+	ics := decodeICS(t, handleExportCalendarICS(args))
+
+	for _, want := range []string{
+		"BEGIN:VCALENDAR\r\n",
+		"VERSION:2.0\r\n",
+		"X-WR-CALNAME:Team\\, A\\; B\r\n",
+		"UID:gf-appt-2000@goatflow\r\n",
+		// Server zone is UTC+2; ICS times are UTC.
+		"DTSTART:20260120T070000Z\r\n",
+		"DTEND:20260120T083000Z\r\n",
+		"SUMMARY:Review\\, Q1\\; planning\r\n",
+		"DESCRIPTION:Line one\\nLine two\r\n",
+		"LOCATION:Room 1\\, North\r\n",
+		"RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4\r\n",
+		"BEGIN:VALARM\r\n",
+		"TRIGGER:-PT15M\r\n",
+		"END:VALARM\r\n",
+		"END:VEVENT\r\n",
+		"END:VCALENDAR\r\n",
+	} {
+		if !strings.Contains(ics, want) {
+			t.Errorf("ICS missing %q\n---\n%s", want, ics)
+		}
+	}
+	for _, bad := range []string{"DTSTART:20260120T090000Z", "SUMMARY:Review, Q1; planning", "Line one\nLine two\r"} {
+		if strings.Contains(ics, bad) {
+			t.Errorf("ICS contains unescaped/wrong %q", bad)
+		}
+	}
+	// Folding: no physical line may exceed 75 octets.
+	for _, line := range strings.Split(strings.TrimSuffix(ics, "\r\n"), "\r\n") {
+		if len(line) > 75 {
+			t.Errorf("physical line %d octets > 75: %q", len(line), line)
+		}
+	}
+	stranger := agentArgs(42, false)
+	stranger["id"] = int64(10)
+	if r := decodeJSONMap(t, handleExportCalendarICS(stranger)); r["status"] != float64(403) {
+		t.Fatalf("stranger export: got %v, want 403", r)
+	}
+}
+
+func TestExportAllDayICS(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "C", 1, 7, "")
+	f.seedAppointment(2000, 10, "2026-01-20 00:00:00", "2026-01-20 23:59:59")
+	f.appointments[0]["all_day"] = int64(1)
+	installFake(t, f)
+	args := agentArgs(7, false)
+	args["id"] = int64(2000)
+	ics := decodeICS(t, handleExportAppointmentICS(args))
+	if !strings.Contains(ics, "DTSTART;VALUE=DATE:20260120\r\n") {
+		t.Fatalf("all-day DTSTART wrong:\n%s", ics)
+	}
+	// Same-day end is extended to the next day (exclusive DTEND).
+	if !strings.Contains(ics, "DTEND;VALUE=DATE:20260121\r\n") {
+		t.Fatalf("all-day DTEND wrong:\n%s", ics)
+	}
+	if !strings.Contains(ics, `attachment; filename="appointment-2000.ics"`) && !strings.Contains(decodeJSONMap(t, handleExportAppointmentICS(args))["content_disposition"].(string), "appointment-2000.ics") {
+		t.Fatalf("expected attachment disposition for appointment export")
+	}
+}
+
+func TestICalSubscriptionTokenGate(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Subs", 1, 7, "")
+	f.seedAppointment(2000, 10, "2026-01-20 09:00:00", "2026-01-20 10:00:00")
+	installFake(t, f)
+
+	bad := map[string]any{"id": int64(10), "token": "wrong-token"}
+	if r := decodeJSONMap(t, handleICalSubscription(bad)); r["status"] != float64(404) {
+		t.Fatalf("wrong token: got %v, want 404", r)
+	}
+	// Empty salt never matches, even with an empty token.
+	f.calendars[0]["salt_string"] = ""
+	if r := decodeJSONMap(t, handleICalSubscription(map[string]any{"id": int64(10), "token": ""})); r["status"] != float64(404) {
+		t.Fatalf("empty token: got %v, want 404", r)
+	}
+	f.calendars[0]["salt_string"] = "salt-10"
+	good := decodeJSONMap(t, handleICalSubscription(map[string]any{"id": int64(10), "token": "salt-10"}))
+	if good["_binary"] != true || good["content_type"] != "text/calendar; charset=utf-8" {
+		t.Fatalf("subscription response wrong: %v", good)
+	}
+	if _, hasDisp := good["content_disposition"]; hasDisp {
+		t.Fatalf("subscription should not be an attachment: %v", good)
+	}
+	data, _ := base64.StdEncoding.DecodeString(asString(good["data"]))
+	if !strings.Contains(string(data), "BEGIN:VEVENT") || !strings.Contains(string(data), "SUMMARY:Standup") {
+		t.Fatalf("subscription feed missing event:\n%s", data)
+	}
+}
+
+func TestRemindersJobSendsMarksAndRetries(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Support", 1, 7, "")
+	f.seedUser(7, "creator@example.com")
+	f.seedUser(2, "owner@example.com")
+	// Due reminder: notify_time in the past (fakeNow = 2026-01-15 12:00 +02).
+	f.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f.appointments[0]["notify_template"] = "15m"
+	f.appointments[0]["notify_custom_unit_count"] = int64(15)
+	f.appointments[0]["create_by"] = int64(7)
+	f.appointments[0]["resource_id"] = "2"
+	f.appointments[0]["title"] = "Call"
+	// Future reminder: untouched.
+	f.seedAppointment(2001, 10, "2026-01-16 09:00:00", "2026-01-16 10:00:00")
+	f.appointments[1]["notify_time"] = "2026-01-16 08:45:00"
+	f.appointments[1]["create_by"] = int64(7)
+	installFake(t, f)
+
+	got := decodeJSONMap(t, runRemindersJob())
+	if got["processed"] != float64(1) || got["sent"] != float64(2) {
+		t.Fatalf("reminders run: %v, want processed=1 sent=2", got)
+	}
+	if len(f.emails) != 2 {
+		t.Fatalf("sent %d emails, want 2: %+v", len(f.emails), f.emails)
+	}
+	for _, e := range f.emails {
+		if e.subject != "Reminder: Call (2026-01-15 13:00:00)" || !strings.Contains(e.body, "Calendar: Support") {
+			t.Fatalf("bad reminder email: %+v", e)
+		}
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("due appointment not marked sent")
+	}
+	// Second run: already-sent appointment is not re-sent.
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(0) || got["processed"] != float64(0) {
+		t.Fatalf("second run re-sent: %v", got)
+	}
+}
+
+func TestRemindersJobKeepsFailedDeliveryRetryable(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Support", 1, 7, "")
+	f.seedUser(7, "creator@example.com")
+	f.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f.appointments[0]["create_by"] = int64(7)
+	f.failEmail["creator@example.com"] = true
+	installFake(t, f)
+
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(0) {
+		t.Fatalf("failed delivery counted as sent: %v", got)
+	}
+	if f.appointments[0]["notify_sent"] != int64(0) {
+		t.Fatalf("failed delivery marked sent")
+	}
+	delete(f.failEmail, "creator@example.com")
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) {
+		t.Fatalf("retry after failure did not send: %v", got)
+	}
+	if r := decodeJSONMap(t, handleRunRemindersAPI(map[string]any{})); r["status"] != float64(403) {
+		t.Fatalf("non-admin reminders API: got %v, want 403", r)
+	}
+}
+
+func TestEscalationSyncCreatesUpdatesAndRemoves(t *testing.T) {
+	f := newFakeHost()
+	epoch := time.Date(2026, 1, 20, 9, 0, 0, 0, time.UTC).Unix()
+	epoch2 := time.Date(2026, 1, 21, 9, 0, 0, 0, time.UTC).Unix()
+	f.seedCalendar(10, "Esc", 1, 7, `{"escalation_rules":[{"id":"r1","escalation_field":"escalation_time","title_template":"[{tn}] {title}","duration_minutes":30,"notify_before_minutes":15}]}`)
+	f.seedTicket(501, 3, map[string]int64{"escalation_time": epoch})
+	f.seedTicket(502, 3, map[string]int64{"escalation_time": epoch2})
+	f.seedTicket(503, 99, map[string]int64{"escalation_time": epoch}) // other queue: still in scope (no queue filter on rule)
+	f.seedTicket(504, 3, map[string]int64{})                          // no escalation: ignored
+	installFake(t, f)
+
+	_, rec, _, _, _ := checkCalendarAccess(10, 7, false)
+	upserted, removed, err := syncCalendarEscalations(rec, 7)
+	if err != nil || upserted != 3 || removed != 0 {
+		t.Fatalf("first sync: upserted=%d removed=%d err=%v, want 3/0", upserted, removed, err)
+	}
+	if len(f.links) != 3 {
+		t.Fatalf("created %d links, want 3", len(f.links))
+	}
+	var created map[string]any
+	for _, a := range f.appointments {
+		if asInt64(a["unique_id"]) == 0 && asString(a["unique_id"]) == "gf-esc-10-501-r1" {
+			created = a
+		}
+	}
+	if created == nil {
+		t.Fatalf("escalation appointment for ticket 501 missing: %v", f.appointments)
+	}
+	if created["title"] != "[501] Ticket 501" || created["start_time"] != "2026-01-20 11:00:00" || created["end_time"] != "2026-01-20 11:30:00" {
+		t.Fatalf("escalation appointment wrong (start should be epoch in server zone): %v", created)
+	}
+	if created["notify_time"] != "2026-01-20 10:45:00" || created["resource_id"] != "2" {
+		t.Fatalf("escalation notify/resource wrong: %v", created)
+	}
+
+	// Second sync updates in place, no duplicates.
+	upserted, removed, err = syncCalendarEscalations(rec, 7)
+	if err != nil || upserted != 3 || removed != 0 || len(f.appointments) != 3 || len(f.links) != 3 {
+		t.Fatalf("second sync: upserted=%d removed=%d err=%v appts=%d links=%d", upserted, removed, err, len(f.appointments), len(f.links))
+	}
+
+	// Ticket 501's escalation clears: its appointment+link are removed.
+	for _, tk := range f.tickets {
+		if asInt64(tk["id"]) == 501 {
+			tk["escalation_time"] = int64(0)
+		}
+	}
+	upserted, removed, err = syncCalendarEscalations(rec, 7)
+	if err != nil || upserted != 2 || removed != 1 {
+		t.Fatalf("cleanup sync: upserted=%d removed=%d err=%v, want 2/1", upserted, removed, err)
+	}
+	if len(f.appointments) != 2 || len(f.links) != 2 {
+		t.Fatalf("after removal: appts=%d links=%d, want 2/2", len(f.appointments), len(f.links))
+	}
+}
+
+func TestEscalationSyncQueueFilterAndBadField(t *testing.T) {
+	f := newFakeHost()
+	epoch := time.Date(2026, 1, 20, 9, 0, 0, 0, time.UTC).Unix()
+	f.seedCalendar(10, "Esc", 1, 7, `{"escalation_rules":[{"id":"q","escalation_field":"escalation_response_time","queue_ids":[3],"duration_minutes":60},{"id":"bad","escalation_field":"id","duration_minutes":30}]}`)
+	f.seedTicket(601, 3, map[string]int64{"escalation_response_time": epoch})
+	f.seedTicket(602, 4, map[string]int64{"escalation_response_time": epoch})
+	installFake(t, f)
+
+	_, rec, _, _, _ := checkCalendarAccess(10, 7, false)
+	upserted, _, err := syncCalendarEscalations(rec, 7)
+	if err != nil || upserted != 1 {
+		t.Fatalf("queue-filtered sync: upserted=%d err=%v, want 1", upserted, err)
+	}
+	if len(f.appointments) != 1 || asString(f.appointments[0]["title"]) != "[Response SLA] #601: Ticket 601" {
+		t.Fatalf("wrong escalation appointment: %v", f.appointments)
+	}
+}

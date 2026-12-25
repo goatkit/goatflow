@@ -1,0 +1,136 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+func handleRunRemindersAPI(args map[string]any) string {
+	if !asBool(args["_is_admin"]) {
+		return errJSON(403, "admin access required")
+	}
+	return runRemindersJob()
+}
+
+// reminderRecipientsFor collects the distinct user IDs a reminder
+// should go to: the appointment creator, the linked ticket owner,
+// and every resource/team member recorded on the appointment.
+func reminderRecipientsFor(r map[string]any) map[int64]bool {
+	recipientIDs := map[int64]bool{}
+	if cid := asInt64(r["create_by"]); cid > 0 {
+		recipientIDs[cid] = true
+	}
+	if oid := asInt64(r["ticket_owner_id"]); oid > 0 {
+		recipientIDs[oid] = true
+	}
+	for _, rid := range asInt64Slice(asString(r["resource_id"])) {
+		recipientIDs[rid] = true
+	}
+	return recipientIDs
+}
+
+// buildReminderEmail renders the plain-text reminder for a due
+// appointment row. Start times are re-formatted as server-zone wall
+// times when parseable.
+func buildReminderEmail(r map[string]any, loc *time.Location) (string, string) {
+	title := asString(r["title"])
+	calName := asString(r["calendar_name"])
+	startStr := asString(r["start_time"])
+	if st, ok := normalizeClientTimeInLoc(startStr, loc); ok {
+		startStr = formatWallTimeInLoc(st, loc)
+	}
+	locStr := asString(r["location"])
+	tn := asString(r["ticket_number"])
+
+	subject := fmt.Sprintf("Reminder: %s (%s)", title, startStr)
+	var body strings.Builder
+	body.WriteString(fmt.Sprintf("Appointment: %s\n", title))
+	body.WriteString(fmt.Sprintf("Calendar: %s\n", calName))
+	body.WriteString(fmt.Sprintf("Starts: %s\n", startStr))
+	if locStr != "" {
+		body.WriteString(fmt.Sprintf("Location: %s\n", locStr))
+	}
+	if tn != "" {
+		body.WriteString(fmt.Sprintf("Linked Ticket: #%s\n", tn))
+	}
+	return subject, body.String()
+}
+
+func runRemindersJob() string {
+	ensureNotifySentColumn()
+	// notify_time is stored as a server-zone wall time, so comparing
+	// against the server wall clock is sound.
+	nowStr := formatWallTime(hostNow())
+	rows, err := dbQuery(`
+		SELECT a.id, a.calendar_id, a.title, a.location, a.start_time, a.end_time,
+		       a.create_by, a.resource_id, c.name AS calendar_name,
+		       cat.ticket_id, t.tn AS ticket_number, t.user_id AS ticket_owner_id
+		FROM calendar_appointment a
+		JOIN calendar c ON c.id = a.calendar_id
+		LEFT JOIN calendar_appointment_ticket cat ON cat.appointment_id = a.id
+		LEFT JOIN ticket t ON t.id = cat.ticket_id
+		WHERE c.valid_id = 1
+		  AND a.notify_time IS NOT NULL
+		  AND a.notify_time <= ?
+		  AND (a.notify_sent IS NULL OR a.notify_sent = 0)
+	`, nowStr)
+	if err != nil {
+		return jsonString(map[string]any{"sent": 0, "error": err.Error()})
+	}
+
+	sentCount := 0
+	for _, r := range rows {
+		apptID := asInt64(r["id"])
+		emails := lookupUserEmails(reminderRecipientsFor(r))
+		subject, body := buildReminderEmail(r, serverLocation())
+
+		delivered := 0
+		for _, email := range emails {
+			if err := sendEmail(email, subject, body, false); err != nil {
+				writeLog(levelWarn, fmt.Sprintf("reminder email to %s failed: %v", email, err))
+				continue
+			}
+			delivered++
+		}
+		// Mark sent only when at least one email actually went out;
+		// zero recipients / all failures stay eligible next run.
+		if delivered > 0 {
+			if _, err := dbExec("UPDATE calendar_appointment SET notify_sent = 1 WHERE id = ?", apptID); err != nil {
+				writeLog(levelWarn, fmt.Sprintf("mark reminder sent for appointment %d failed: %v", apptID, err))
+			}
+			sentCount += delivered
+		}
+	}
+	return jsonString(map[string]any{"processed": len(rows), "sent": sentCount})
+}
+
+func lookupUserEmails(idSet map[int64]bool) []string {
+	if len(idSet) == 0 {
+		return nil
+	}
+	ids := make([]any, 0, len(idSet))
+	for id := range idSet {
+		if id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := dbQuery("SELECT id, login FROM users WHERE valid_id = 1 AND id IN ("+ph+")", ids...)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range rows {
+		email := strings.TrimSpace(asString(r["login"]))
+		if email != "" && strings.Contains(email, "@") && !seen[email] {
+			seen[email] = true
+			out = append(out, email)
+		}
+	}
+	return out
+}
