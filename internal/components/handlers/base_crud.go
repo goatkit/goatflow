@@ -480,7 +480,13 @@ func (h *BaseCRUDHandler) scannersToMap(scanners []interface{}) map[string]inter
 	entity := make(map[string]interface{})
 	for i, field := range h.Config.Fields {
 		if ptr, ok := scanners[i].(*interface{}); ok && ptr != nil {
-			entity[field.Name] = *ptr
+			value := *ptr
+			// Drivers (MySQL/MariaDB) hand text columns back as []byte;
+			// left as-is they JSON-encode as base64 strings.
+			if b, ok := value.([]byte); ok {
+				value = string(b)
+			}
+			entity[field.Name] = value
 		}
 	}
 	return entity

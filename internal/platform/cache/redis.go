@@ -332,42 +332,36 @@ func (rc *RedisCache) Clear(ctx context.Context, pattern string) error {
 		return err
 	}
 
-	// Use SCAN to find keys (safe for production)
-	var cursor uint64
+	// Use SCAN to find keys (safe for production). The cursor must be carried
+	// across iterations: a single SCAN page returns at most `count` keys, and
+	// breaking on a zero initial cursor left every key past the first page
+	// undeleted.
 	var keys []string
 
-	for {
-		var scanKeys []string
-		var err error
-
-		if rc.isCluster {
-			// For cluster, we need to scan each node
-			err = rc.cluster.ForEachMaster(ctx, func(ctx context.Context, client *redis.Client) error {
-				iter := client.Scan(ctx, cursor, fullPattern, 100).Iterator()
-				for iter.Next(ctx) {
-					scanKeys = append(scanKeys, iter.Val())
-				}
-				return iter.Err()
-			})
-		} else {
-			// For single node
-			iter := rc.client.Scan(ctx, cursor, fullPattern, 100).Iterator()
-			for iter.Next(ctx) {
-				scanKeys = append(scanKeys, iter.Val())
+	scanNode := func(ctx context.Context, node *redis.Client) error {
+		var cursor uint64
+		for {
+			batch, next, err := node.Scan(ctx, cursor, fullPattern, 100).Result()
+			if err != nil {
+				return err
 			}
-			err = iter.Err()
+			keys = append(keys, batch...)
+			cursor = next
+			if cursor == 0 {
+				return nil
+			}
 		}
+	}
 
-		if err != nil {
+	if rc.isCluster {
+		// For cluster, scan every master node.
+		if err := rc.cluster.ForEachMaster(ctx, scanNode); err != nil {
 			rc.metrics.errors.Inc()
 			return err
 		}
-
-		keys = append(keys, scanKeys...)
-
-		if cursor == 0 {
-			break
-		}
+	} else if err := scanNode(ctx, rc.client); err != nil {
+		rc.metrics.errors.Inc()
+		return err
 	}
 
 	// Delete keys in batches

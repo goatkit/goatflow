@@ -464,6 +464,13 @@ func applyAuthMiddleware(group *gin.RouterGroup, ui PluginUI, cfg *UIConfig, aut
 		if len(groups) > 0 {
 			return fmt.Errorf("auth groups %v need session or token auth, not %q", groups, AuthNone)
 		}
+		// Public auth is only safe for genuinely public UI types. An
+		// admin/agent/customer UI explicitly set to "none" would otherwise
+		// be registered with no authentication at all.
+		switch ui.UIType {
+		case TypeAdminPage, TypeAgentApp, TypeCustomerApp:
+			return fmt.Errorf("auth method %q is not allowed for %s UI %q: session or token auth is required", authMethod, ui.UIType, ui.FullID)
+		}
 		return nil
 	case AuthSession, AuthToken:
 	default:

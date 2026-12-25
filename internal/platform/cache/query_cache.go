@@ -196,9 +196,9 @@ func (qc *QueryCache) GetStats(ctx context.Context) (map[string]interface{}, err
 // Helper functions
 
 func (qc *QueryCache) buildQueryKey(query string, args ...interface{}) string {
-	// Normalize query (remove extra spaces, lowercase)
+	// Normalize query (collapse all whitespace runs, lowercase)
 	normalized := strings.ToLower(strings.TrimSpace(query))
-	normalized = strings.ReplaceAll(normalized, "  ", " ")
+	normalized = strings.Join(strings.Fields(normalized), " ")
 
 	// Create hash of query + args
 	hasher := sha256.New()
@@ -231,13 +231,17 @@ func (qc *QueryCache) extractTableName(query string) string {
 
 	for _, pattern := range patterns {
 		if idx := strings.Index(query, pattern); idx != -1 {
-			remaining := query[idx+len(pattern):]
+			remaining := strings.TrimLeft(query[idx+len(pattern):], " \t\n")
+			if remaining == "" {
+				continue
+			}
 			// Extract table name (until space or special char)
 			for i, ch := range remaining {
 				if ch == ' ' || ch == '(' || ch == ',' || ch == ';' {
 					return remaining[:i]
 				}
 			}
+			return remaining
 		}
 	}
 

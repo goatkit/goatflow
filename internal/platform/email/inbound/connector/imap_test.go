@@ -142,6 +142,7 @@ type fakeIMAPClient struct {
 	uids         []imap.UID
 	bodies       map[imap.UID][]byte
 	internalDate map[imap.UID]time.Time
+	noBody       map[imap.UID]bool
 
 	loginErr   error
 	selectErr  error
@@ -184,15 +185,18 @@ func (c *fakeIMAPClient) Fetch(numSet imap.NumSet, _ *imap.FetchOptions) fetchWa
 	var bufs []*imapclient.FetchMessageBuffer
 	if c.fetchErr == nil {
 		for _, uid := range requested {
-			bufs = append(bufs, &imapclient.FetchMessageBuffer{
+			buf := &imapclient.FetchMessageBuffer{
 				SeqNum:       uint32(uid),
 				UID:          uid,
 				InternalDate: c.internalDate[uid],
-				BodySection: []imapclient.FetchBodySectionBuffer{{
+			}
+			if !c.noBody[uid] {
+				buf.BodySection = []imapclient.FetchBodySectionBuffer{{
 					Section: &imap.FetchItemBodySection{},
 					Bytes:   append([]byte(nil), c.bodies[uid]...),
-				}},
-			})
+				}}
+			}
+			bufs = append(bufs, buf)
 		}
 	}
 	return &fakeFetch{err: c.fetchErr, bufs: bufs}
