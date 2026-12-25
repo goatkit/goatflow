@@ -152,6 +152,23 @@ Use the `goatflow-storage` command to move attachments between `db` and `fs`.
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | `300` | Maximum JWT/session API requests per minute per authenticated user (agent or customer). Uses Valkey when available for multi-replica sharing, falling back to in-memory buckets. |
 | `GOATFLOW_TRUSTED_PROXIES` | unset (none) | Comma-separated proxy IPs/CIDRs whose `X-Forwarded-For` / `X-Real-IP` headers Gin trusts for `c.ClientIP()`. Unset ignores forwarded headers so clients cannot spoof their IP. |
 
+### Web Push (VAPID)
+
+Calendar reminders and other notifications can be delivered to browsers via Web Push. Web Push requires the sending server to prove its identity to push services; [VAPID](https://datatracker.ietf.org/doc/html/rfc8292) ("Application Server keys for Web Push") does that with an ECDSA P-256 key pair:
+
+- **Public key** — served to browsers at `GET /api/push/vapid-key` and embedded in every push subscription. Not a secret.
+- **Private key** — signs the VAPID JWT sent with each push request so the push service can verify the sender. **Secret** — set it only via `.env` / deployment secrets, never commit it.
+- **Contact** — a `mailto:` (or `https:`) URL identifying the deployment, sent to push services.
+
+Generate one pair per deployment with `go run ./cmd/goatflow-vapid` (or `--out FILE` to write the env block at mode 0600) and paste it into your environment. The keys identify your deployment, not individual users. When keys are unset, push is a no-op (reminders fall back to email); GoatFlow also auto-generates an ephemeral pair with a warning, which loses all subscriptions on every restart — set real keys to keep subscriptions stable. Rotating the private key invalidates existing browser subscriptions; browsers re-subscribe on their next visit.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `GOATFLOW_PUSH_ENABLED` | unset | Enables push delivery. |
+| `GOATFLOW_PUSH_VAPID_PUBLIC_KEY` | `""` | VAPID public key (base64url, uncompressed point) served to browsers. |
+| `GOATFLOW_PUSH_VAPID_PRIVATE_KEY` | `""` | VAPID private key (base64url, 32 bytes) used to sign push requests. Secret. |
+| `GOATFLOW_PUSH_VAPID_CONTACT` | `""` | Contact URL (e.g. `mailto:admin@example.com`) sent to push services. |
+
 ### Logging
 
 | Setting | Default | What it does |

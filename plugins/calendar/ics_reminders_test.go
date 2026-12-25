@@ -301,6 +301,128 @@ func TestRemindersJobPushAndEmailFailureSemantics(t *testing.T) {
 	}
 }
 
+func seedDueReminder(t *testing.T, f *fakeHost) {
+	t.Helper()
+	f.seedCalendar(10, "Support", 1, 7, "")
+	f.seedUser(7, "creator@example.com")
+	f.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f.appointments[0]["create_by"] = int64(7)
+	f.appointments[0]["title"] = "Call"
+}
+
+func TestRemindersJobDefaultsBothChannelsOn(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.pushResult = 1
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(2) {
+		t.Fatalf("defaults run: %v, want sent=2 (email+push)", got)
+	}
+	if len(f.emails) != 1 || len(f.pushCalls) != 1 {
+		t.Fatalf("defaults: emails=%d pushCalls=%d, want 1 each", len(f.emails), len(f.pushCalls))
+	}
+}
+
+func TestRemindersJobEmailOffPushStillFires(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.seedNotificationPref(7, "NotificationEmail", "0")
+	f.pushResult = 1
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) {
+		t.Fatalf("email-off run: %v, want sent=1 (push only)", got)
+	}
+	if len(f.emails) != 0 || len(f.pushCalls) != 1 {
+		t.Fatalf("email-off: emails=%d pushCalls=%d, want 0 emails, 1 push", len(f.emails), len(f.pushCalls))
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("email-off push delivery did not mark sent")
+	}
+}
+
+func TestRemindersJobPushOffEmailStillFires(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.seedNotificationPref(7, "NotificationPush", "0")
+	f.pushResult = 1
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) {
+		t.Fatalf("push-off run: %v, want sent=1 (email only)", got)
+	}
+	if len(f.emails) != 1 || len(f.pushCalls) != 0 {
+		t.Fatalf("push-off: emails=%d pushCalls=%d, want 1 email, 0 push", len(f.emails), len(f.pushCalls))
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("push-off email delivery did not mark sent")
+	}
+}
+
+func TestRemindersJobBothChannelsOffMarksSentWithoutDelivery(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.seedNotificationPref(7, "NotificationEmail", "0")
+	f.seedNotificationPref(7, "NotificationPush", "0")
+	f.pushResult = 1
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["processed"] != float64(1) || got["sent"] != float64(0) {
+		t.Fatalf("both-off run: %v, want processed=1 sent=0", got)
+	}
+	if len(f.emails) != 0 || len(f.pushCalls) != 0 {
+		t.Fatalf("both-off: emails=%d pushCalls=%d, want no delivery attempts", len(f.emails), len(f.pushCalls))
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("both-off appointment left retryable forever")
+	}
+	if got := decodeJSONMap(t, runRemindersJob()); got["processed"] != float64(0) {
+		t.Fatalf("both-off appointment retried: %v", got)
+	}
+}
+
+func TestRemindersJobPerRecipientPrefs(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.seedUser(2, "owner@example.com")
+	f.appointments[0]["resource_id"] = "2"
+	f.seedNotificationPref(7, "NotificationEmail", "0") // creator: push only
+	f.seedNotificationPref(2, "NotificationPush", "0")  // resource: email only
+	f.pushResult = 1
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(2) {
+		t.Fatalf("per-recipient run: %v, want sent=2", got)
+	}
+	if len(f.emails) != 1 || f.emails[0].to != "owner@example.com" {
+		t.Fatalf("per-recipient emails: %+v, want only owner@example.com", f.emails)
+	}
+	if len(f.pushCalls) != 1 || len(f.pushCalls[0].userIDs) != 1 || f.pushCalls[0].userIDs[0] != 7 {
+		t.Fatalf("per-recipient push: %+v, want only user 7", f.pushCalls)
+	}
+}
+
+func TestRemindersJobPrefChangeTakesEffectNextRun(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	// Email off, push failing: nothing delivered, stays retryable.
+	f.seedNotificationPref(7, "NotificationEmail", "0")
+	f.pushErr = errors.New("push host unavailable")
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(0) {
+		t.Fatalf("first run: %v, want sent=0", got)
+	}
+	if f.appointments[0]["notify_sent"] != int64(0) {
+		t.Fatalf("first run marked sent despite no delivery")
+	}
+	// User flips email on and push off: next run must use new values.
+	f.seedNotificationPref(7, "NotificationEmail", "1")
+	f.seedNotificationPref(7, "NotificationPush", "0")
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) || len(f.emails) != 1 {
+		t.Fatalf("second run after pref change: %v emails=%d, want sent=1 email", got, len(f.emails))
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("second run did not mark sent")
+	}
+}
+
 func TestEscalationSyncCreatesUpdatesAndRemoves(t *testing.T) {
 	f := newFakeHost()
 	epoch := time.Date(2026, 1, 20, 9, 0, 0, 0, time.UTC).Unix()

@@ -97,25 +97,56 @@ func runRemindersJob() string {
 	for _, r := range rows {
 		apptID := asInt64(r["id"])
 		recipients := reminderRecipientsFor(r)
-		emails := lookupUserEmails(recipients)
+		prefs := lookupNotificationPrefs(recipients)
 		subject, body := buildReminderEmail(r, serverLocation())
 
+		// No recipient has any enabled channel: there is nothing to
+		// send, so mark sent instead of retrying forever. An enabled
+		// channel that fails to deliver stays retryable below.
+		anyEnabled := false
+		for id := range recipients {
+			if p := prefs[id]; p.email || p.push {
+				anyEnabled = true
+				break
+			}
+		}
+		if !anyEnabled {
+			if _, err := dbExec("UPDATE calendar_appointment SET notify_sent = 1 WHERE id = ?", apptID); err != nil {
+				writeLog(levelWarn, fmt.Sprintf("mark reminder sent for appointment %d failed: %v", apptID, err))
+			}
+			continue
+		}
+
 		delivered := 0
-		for _, email := range emails {
-			if err := sendEmail(email, subject, body, false); err != nil {
-				writeLog(levelWarn, fmt.Sprintf("reminder email to %s failed: %v", email, err))
+		emailByUser := lookupUserEmails(recipients)
+		for _, id := range sortedRecipientIDs(recipients) {
+			if !prefs[id].email {
 				continue
 			}
-			delivered++
+			if email := emailByUser[id]; email != "" {
+				if err := sendEmail(email, subject, body, false); err != nil {
+					writeLog(levelWarn, fmt.Sprintf("reminder email to %s failed: %v", email, err))
+					continue
+				}
+				delivered++
+			}
 		}
 		// Browser push is an additional channel: a push failure must
 		// not block email delivery, and vice versa. Mark sent only
 		// when at least one channel actually delivered, so zero
 		// recipients / all failures stay eligible next run.
-		if pushDelivered, err := sendPushNotification(sortedRecipientIDs(recipients), subject, body, "/dashboard"); err != nil {
-			writeLog(levelWarn, fmt.Sprintf("reminder push for appointment %d failed: %v", apptID, err))
-		} else {
-			delivered += pushDelivered
+		var pushIDs []int64
+		for _, id := range sortedRecipientIDs(recipients) {
+			if prefs[id].push {
+				pushIDs = append(pushIDs, id)
+			}
+		}
+		if len(pushIDs) > 0 {
+			if pushDelivered, err := sendPushNotification(pushIDs, subject, body, "/dashboard"); err != nil {
+				writeLog(levelWarn, fmt.Sprintf("reminder push for appointment %d failed: %v", apptID, err))
+			} else {
+				delivered += pushDelivered
+			}
 		}
 		if delivered > 0 {
 			if _, err := dbExec("UPDATE calendar_appointment SET notify_sent = 1 WHERE id = ?", apptID); err != nil {
@@ -127,14 +158,63 @@ func runRemindersJob() string {
 	return jsonString(map[string]any{"processed": len(rows), "sent": sentCount})
 }
 
-// lookupUserEmails resolves each valid user's email address. The address
-// lives in the UserEmail user preference; users.login is only a fallback
+// notificationPrefs holds one recipient's NotificationEmail /
+// NotificationPush switches. Both default to enabled when unset, so
+// existing behaviour is preserved until a user opts out.
+type notificationPrefs struct {
+	email bool
+	push  bool
+}
+
+// lookupNotificationPrefs resolves each recipient's channel switches
+// from user_preferences ("1"/"0" under NotificationEmail and
+// NotificationPush). Unset (or unrecognised) values mean enabled.
+func lookupNotificationPrefs(idSet map[int64]bool) map[int64]notificationPrefs {
+	out := map[int64]notificationPrefs{}
+	for id := range idSet {
+		if id > 0 {
+			out[id] = notificationPrefs{email: true, push: true}
+		}
+	}
+	if len(out) == 0 {
+		return out
+	}
+	ids := make([]any, 0, len(out))
+	for id := range out {
+		ids = append(ids, id)
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := dbQuery("SELECT user_id, preferences_key, preferences_value FROM user_preferences WHERE preferences_key IN (?, ?) AND user_id IN ("+ph+")", append([]any{"NotificationEmail", "NotificationPush"}, ids...)...)
+	if err != nil {
+		return out
+	}
+	for _, r := range rows {
+		p := out[asInt64(r["user_id"])]
+		if asString(r["preferences_value"]) == "0" {
+			switch asString(r["preferences_key"]) {
+			case "NotificationEmail":
+				p.email = false
+			case "NotificationPush":
+				p.push = false
+			default:
+				continue
+			}
+			out[asInt64(r["user_id"])] = p
+		}
+	}
+	return out
+}
+
+// lookupUserEmails resolves each valid user's email address, keyed by
+// user ID so callers can apply per-user preferences. The address lives
+// in the UserEmail user preference; users.login is only a fallback
 // when it is itself an email address (most logins, e.g. "nigel", are not).
 // Resolving from login alone silently dropped every reminder for such
 // users: zero recipients, notify_sent left unset, no email ever sent.
-func lookupUserEmails(idSet map[int64]bool) []string {
+func lookupUserEmails(idSet map[int64]bool) map[int64]string {
+	out := map[int64]string{}
 	if len(idSet) == 0 {
-		return nil
+		return out
 	}
 	ids := make([]any, 0, len(idSet))
 	for id := range idSet {
@@ -143,12 +223,12 @@ func lookupUserEmails(idSet map[int64]bool) []string {
 		}
 	}
 	if len(ids) == 0 {
-		return nil
+		return out
 	}
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 	rows, err := dbQuery("SELECT id, login FROM users WHERE valid_id = 1 AND id IN ("+ph+")", ids...)
 	if err != nil {
-		return nil
+		return out
 	}
 	prefByID := map[int64]string{}
 	if prefRows, err := dbQuery("SELECT user_id, preferences_value FROM user_preferences WHERE preferences_key = ? AND user_id IN ("+ph+")", append([]any{"UserEmail"}, ids...)...); err == nil {
@@ -158,16 +238,13 @@ func lookupUserEmails(idSet map[int64]bool) []string {
 			}
 		}
 	}
-	var out []string
-	seen := map[string]bool{}
 	for _, r := range rows {
 		email := prefByID[asInt64(r["id"])]
 		if email == "" {
 			email = strings.TrimSpace(asString(r["login"]))
 		}
-		if email != "" && strings.Contains(email, "@") && !seen[email] {
-			seen[email] = true
-			out = append(out, email)
+		if email != "" && strings.Contains(email, "@") {
+			out[asInt64(r["id"])] = email
 		}
 	}
 	return out

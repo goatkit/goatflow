@@ -41,7 +41,8 @@ type fakeHost struct {
 	permRows     map[int64][]map[string]any // userID -> group_user/group_role rows
 	tickets      []map[string]any
 	users        []map[string]any
-	userEmails   map[int64]string // userID -> UserEmail preference
+	userEmails   map[int64]string  // userID -> UserEmail preference
+	notifPrefs   map[string]string // "userID|preferences_key" -> "1"/"0"
 	groups       []map[string]any
 	queues       []map[string]any
 
@@ -60,6 +61,7 @@ func newFakeHost() *fakeHost {
 		now:        fakeNow,
 		permRows:   map[int64][]map[string]any{},
 		userEmails: map[int64]string{},
+		notifPrefs: map[string]string{},
 		failEmail:  map[string]bool{},
 		nextCalID:  100,
 		nextApptID: 1000,
@@ -128,6 +130,12 @@ func (f *fakeHost) seedUser(id int64, login string) {
 // reminder job resolves when the login is not itself an email address.
 func (f *fakeHost) seedUserEmail(id int64, email string) {
 	f.userEmails[id] = email
+}
+
+// seedNotificationPref records a NotificationEmail/NotificationPush
+// preference ("1"/"0") for the user, as the profile settings save it.
+func (f *fakeHost) seedNotificationPref(id int64, key, value string) {
+	f.notifPrefs[fmt.Sprintf("%d|%s", id, key)] = value
 }
 
 func (f *fakeHost) seedTicket(id int64, queueID int64, esc map[string]int64) {
@@ -297,6 +305,19 @@ func (f *fakeHost) Query(query string, args ...any) ([]map[string]any, error) {
 				continue
 			}
 			out = append(out, copyRow(tk))
+		}
+		return out, nil
+	case strings.Contains(q, "preferences_key IN (?, ?)"):
+		var out []map[string]any
+		keys := []string{asString(args[0]), asString(args[1])}
+		for _, u := range f.users {
+			if intInArgs(asInt64(u["id"]), args) && asInt64(u["valid_id"]) == 1 {
+				for _, k := range keys {
+					if v, ok := f.notifPrefs[fmt.Sprintf("%d|%s", asInt64(u["id"]), k)]; ok {
+						out = append(out, map[string]any{"user_id": u["id"], "preferences_key": k, "preferences_value": v})
+					}
+				}
+			}
 		}
 		return out, nil
 	case strings.Contains(q, "SELECT user_id, preferences_value FROM user_preferences"):

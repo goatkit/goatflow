@@ -117,6 +117,27 @@
                 <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.reminders_enabled_help")|default:"Show pending ticket reminder notifications on the dashboard" }}</p>
             </div>
 
+            <!-- Notifications -->
+            <div class="mt-4" data-section="notifications">
+                <h5 class="text-xs font-semibold uppercase tracking-wider mb-2" style="color: var(--gk-text-muted);">{{ t("settings.notifications")|default:"Notifications" }}</h5>
+                <label class="flex items-center gap-2 cursor-pointer text-sm">
+                    <input type="checkbox" id="notification-email" class="rounded"
+                           style="accent-color: var(--gk-primary);"
+                           checked
+                           onchange="handleNotificationToggle()">
+                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.notification_email")|default:"Email notifications" }}</span>
+                </label>
+                <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.notification_email_help")|default:"Email reminders for appointments and other notifications" }}</p>
+                <label class="flex items-center gap-2 cursor-pointer text-sm mt-2">
+                    <input type="checkbox" id="notification-push" class="rounded"
+                           style="accent-color: var(--gk-primary);"
+                           checked
+                           onchange="handleNotificationToggle()">
+                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.notification_push")|default:"Push notifications" }}</span>
+                </label>
+                <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.notification_push_help")|default:"Browser push notifications for appointments and other notifications" }}</p>
+            </div>
+
             <!-- Reset Feature Highlights -->
             <div class="mt-4 flex items-center gap-3">
                 <label class="flex items-center gap-2 cursor-pointer text-sm" style="color: var(--gk-text-secondary);">
@@ -284,6 +305,18 @@ function handleRemindersToggle(checkbox) {
     });
 }
 
+function handleNotificationToggle() {
+    const emailBox = document.getElementById('notification-email');
+    const pushBox = document.getElementById('notification-push');
+    apiFetch('/agent/api/preferences/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailBox.checked, push: pushBox.checked })
+    }).catch(function(e) {
+        console.error('Error saving notification preferences:', e);
+    });
+}
+
 function handleCoachmarkReset(checkbox) {
     if (!checkbox.checked) return;
 
@@ -436,6 +469,16 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         })
         .catch(e => console.error('Error loading reminders preference:', e));
+
+    // Load notification preferences (both default ON when unset)
+    apiFetch('/agent/api/preferences/notifications')
+        .then(data => {
+            if (data.success) {
+                document.getElementById('notification-email').checked = data.email !== false;
+                document.getElementById('notification-push').checked = data.push !== false;
+            }
+        })
+        .catch(e => console.error('Error loading notification preferences:', e));
 
     // Store original profile values. Preferences fetched above keep their
     // stored value: the time zone field may already show the browser's zone,

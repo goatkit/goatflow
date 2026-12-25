@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"log"
 	"net/http"
 	"os"
@@ -562,6 +563,84 @@ func HandleSetRemindersEnabled(c *gin.Context) {
 		"success": true,
 		"message": "Reminders preference saved successfully",
 	})
+}
+
+// notificationPrefEnabled reports a "1"/"0" preference, defaulting ON when
+// unset (or on lookup failure, preserving prior behaviour).
+func notificationPrefEnabled(db *sql.DB, userID int, key string) bool {
+	value, err := platformservice.NewUserPreferencesService(db).GetPreference(userID, key)
+	if err != nil || value == "" {
+		return true
+	}
+	return value != "0"
+}
+
+// HandleGetNotificationPreferences returns the user's email/push
+// notification switches. Both default ON when unset.
+func HandleGetNotificationPreferences(c *gin.Context) {
+	if _, exists := c.Get("user_id"); !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "User not authenticated"})
+		return
+	}
+	userID := GetUserIDFromCtx(c, 0)
+	if userID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid user ID"})
+		return
+	}
+	db, err := database.GetDB()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection error"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"email":   notificationPrefEnabled(db, userID, "NotificationEmail"),
+		"push":    notificationPrefEnabled(db, userID, "NotificationPush"),
+	})
+}
+
+// HandleSetNotificationPreferences persists both notification switches
+// atomically enough for settings: both keys are written on every save.
+func HandleSetNotificationPreferences(c *gin.Context) {
+	if _, exists := c.Get("user_id"); !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "User not authenticated"})
+		return
+	}
+	userID := GetUserIDFromCtx(c, 0)
+	if userID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid user ID"})
+		return
+	}
+	var request struct {
+		Email bool `json:"email"`
+		Push  bool `json:"push"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid request format"})
+		return
+	}
+	db, err := database.GetDB()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Database connection error"})
+		return
+	}
+	svc := platformservice.NewUserPreferencesService(db)
+	write := func(key string, enabled bool) error {
+		value := "1"
+		if !enabled {
+			value = "0"
+		}
+		return svc.SetPreference(userID, key, value)
+	}
+	if err := write("NotificationEmail", request.Email); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to save preference"})
+		return
+	}
+	if err := write("NotificationPush", request.Push); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to save preference"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "email": request.Email, "push": request.Push})
 }
 
 // HandleGetProfile retrieves the current user's profile information.

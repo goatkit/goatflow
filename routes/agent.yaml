@@ -297,6 +297,16 @@ spec:
           handler: HandleSetRemindersEnabled
           description: "Update ticket reminders enabled preference"
 
+        - path: /api/preferences/notifications
+          method: GET
+          handler: HandleGetNotificationPreferences
+          description: "Get the user's email/push notification preferences"
+
+        - path: /api/preferences/notifications
+          method: POST
+          handler: HandleSetNotificationPreferences
+          description: "Update the user's email/push notification preferences"
+
         - path: /api/preferences/timezone
           method: GET
           handler: HandleGetTimezone
