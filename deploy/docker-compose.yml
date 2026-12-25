@@ -44,6 +44,12 @@ x-goatflow-env: &goatflow-env
   GOATFLOW_EMAIL_SMTP_TLS: ${SMTP_TLS:-true}
   GOATFLOW_EMAIL_SMTP_SKIP_VERIFY: ${SMTP_SKIP_VERIFY:-false}
   GOATFLOW_EMAIL_SMTP_AUTH_TYPE: ${SMTP_AUTH_TYPE:-plain}
+  # Browser push notifications for calendar reminders (Web Push/VAPID).
+  # Generate with: make vapid. Keep the keys stable - rotating them
+  # invalidates existing browser subscriptions.
+  GOATFLOW_PUSH_VAPID_PUBLIC_KEY: ${GOATFLOW_PUSH_VAPID_PUBLIC_KEY:-}
+  GOATFLOW_PUSH_VAPID_PRIVATE_KEY: ${GOATFLOW_PUSH_VAPID_PRIVATE_KEY:-}
+  GOATFLOW_PUSH_VAPID_CONTACT: ${GOATFLOW_PUSH_VAPID_CONTACT:-}
   # Optional external search (docs/ZINC_SEARCH.md); empty = built-in database search
   SEARCH_BACKEND: ${SEARCH_BACKEND:-}
   SEARCH_INDEX_PREFIX: ${SEARCH_INDEX_PREFIX:-}
