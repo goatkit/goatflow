@@ -21,6 +21,15 @@ x-plugin-signing-env: &plugin-signing-env
   GOATFLOW_REQUIRE_SIGNATURES: ${GOATFLOW_REQUIRE_SIGNATURES:-}
   GOATFLOW_TRUSTED_KEYS: ${GOATFLOW_TRUSTED_KEYS:-}
 
+# Web Push (VAPID) for browser notifications (calendar reminders and other
+# pushes). Generate the key pair with: make vapid. Keep the keys stable -
+# rotating them invalidates existing browser subscriptions. Empty = push
+# disabled; reminders fall back to email only.
+x-webpush-env: &webpush-env
+  GOATFLOW_PUSH_VAPID_PUBLIC_KEY: ${GOATFLOW_PUSH_VAPID_PUBLIC_KEY:-}
+  GOATFLOW_PUSH_VAPID_PRIVATE_KEY: ${GOATFLOW_PUSH_VAPID_PRIVATE_KEY:-}
+  GOATFLOW_PUSH_VAPID_CONTACT: ${GOATFLOW_PUSH_VAPID_CONTACT:-}
+
 services:
   # MariaDB Database - runs as the image's mysql user (999), never root
   mariadb:
@@ -154,7 +163,7 @@ services:
       # Reverse-proxy IPs/CIDRs trusted for X-Forwarded-For (ClientIP); unset = ignore forwarded headers
       GOATFLOW_TRUSTED_PROXIES: ${GOATFLOW_TRUSTED_PROXIES:-}
       # Outgoing email (TOTP / plugin mail is sent directly by the backend)
-      <<: [*email-env, *plugin-signing-env]
+      <<: [*email-env, *plugin-signing-env, *webpush-env]
       # Plugin system (defaults set in Dockerfile, override here if needed)
       # GOATFLOW_PLUGIN_LAZY_LOAD: ${GOATFLOW_PLUGIN_LAZY_LOAD:-true}
       # GOATFLOW_PLUGIN_HOT_RELOAD: ${GOATFLOW_PLUGIN_HOT_RELOAD:-false}
@@ -217,7 +226,7 @@ services:
       # Reverse-proxy IPs/CIDRs trusted for X-Forwarded-For (ClientIP); unset = ignore forwarded headers
       GOATFLOW_TRUSTED_PROXIES: ${GOATFLOW_TRUSTED_PROXIES:-}
       # Outgoing email (customer-side direct sends)
-      <<: [*email-env, *plugin-signing-env]
+      <<: [*email-env, *plugin-signing-env, *webpush-env]
     stop_grace_period: 45s
     ports:
       - "${CUSTOMER_FE_PORT:-8083}:${CUSTOMER_FE_APP_PORT:-8080}"
@@ -257,7 +266,7 @@ services:
       DB_PGSQL_USER: ${DB_PGSQL_USER}
       DB_PGSQL_PASSWORD: ${DB_PGSQL_PASSWORD}
       # Email configuration for queue processing
-      <<: [*email-env, *plugin-signing-env]
+      <<: [*email-env, *plugin-signing-env, *webpush-env]
       # Must match the backend: the runner decrypts webhook signing secrets
       GOATFLOW_SECURE_KEY: ${GOATFLOW_SECURE_KEY:?GOATFLOW_SECURE_KEY must be set to 64 hex characters (openssl rand -hex 32), shared by backend and runner}
       # Same search settings as the backend: the runner keeps the index in sync
