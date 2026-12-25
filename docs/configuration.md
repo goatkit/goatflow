@@ -160,7 +160,7 @@ Calendar reminders and other notifications can be delivered to browsers via Web 
 - **Private key** — signs the VAPID JWT sent with each push request so the push service can verify the sender. **Secret** — set it only via `.env` / deployment secrets, never commit it.
 - **Contact** — a `mailto:` (or `https:`) URL identifying the deployment, sent to push services.
 
-Generate one pair per deployment with `go run ./cmd/goatflow-vapid` (or `--out FILE` to write the env block at mode 0600) and paste it into your environment. The keys identify your deployment, not individual users. When keys are unset, push is a no-op (reminders fall back to email); GoatFlow also auto-generates an ephemeral pair with a warning, which loses all subscriptions on every restart — set real keys to keep subscriptions stable. Rotating the private key invalidates existing browser subscriptions; browsers re-subscribe on their next visit.
+Generate one pair per deployment with `make vapid` (runs in the toolbox container; no host Go toolchain needed — optional `VAPID_OUT=FILE` also writes the env block at mode 0600), or the in-container equivalent `go run ./cmd/goatflow-vapid` (or `--out FILE`). Paste the result into your environment. The keys identify your deployment, not individual users. When keys are unset, push is a no-op (reminders fall back to email); GoatFlow also auto-generates an ephemeral pair with a warning, which loses all subscriptions on every restart — set real keys to keep subscriptions stable. Rotating the private key invalidates existing browser subscriptions; browsers re-subscribe on their next visit.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|

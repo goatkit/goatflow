@@ -35,6 +35,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - **Users can now toggle email and push notifications independently in their profile preferences (both on by default)**, and calendar reminders honor both toggles per recipient. A new `goatflow-vapid` command generates VAPID key pairs for Web Push configuration.
+- **`make vapid` generates VAPID key pairs inside the toolbox container** (no host Go toolchain needed), with optional `VAPID_OUT=FILE` writing the env block at mode 0600.
 - **Calendar reminders now also deliver browser push notifications to subscribed devices** via the existing Web Push stack (new plugin HostAPI method), alongside email; `notify_sent` is marked only when a channel delivers. Push is a safe no-op until VAPID keys are configured.
 - **SMTP `email.smtp.skip_verify` now defaults to `false`** (was `true` before the 0.12.0 OWASP hardening, commit `4fa7da1f`). Upgrading deployments that relied on the old default will fail TLS verification against self-signed or internal-CA SMTP relays until they set `email.smtp.skip_verify: true` explicitly in `config/config.yaml` (or install a trusted CA). Only re-enable it for internal, self-signed relays you control.
 - **cmd/* entry points factored into testable `run()`/helper functions** (in `cmd/goats`, `cmd/goatflow-config`, `cmd/gk`, `cmd/goatflow-db`, `cmd/route-lint`, `cmd/route-version`, `cmd/route-test`, and `cmd/routes-diff`) with functional tests pinning flag, environment, and dispatch behavior; combined coverage is now 55.3%.

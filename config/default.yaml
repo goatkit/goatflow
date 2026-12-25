@@ -211,8 +211,9 @@ maintenance:
 # set; calendar reminders then fall back to email alone. Set via
 # GOATFLOW_PUSH_VAPID_PUBLIC_KEY / GOATFLOW_PUSH_VAPID_PRIVATE_KEY
 # and GOATFLOW_PUSH_VAPID_CONTACT (e.g. mailto:admin@example.com).
-# Generate a pair with: go run ./cmd/goatflow-vapid (prints the env block;
-# --out FILE writes it at mode 0600). Keys identify the deployment, not
+# Generate a pair with: make vapid (containerized; optional VAPID_OUT=FILE
+# writes the env block at mode 0600), or inside a container:
+# go run ./cmd/goatflow-vapid. Keys identify the deployment, not
 # users: generate once and keep stable. Rotating the private key
 # invalidates existing browser subscriptions (browsers re-subscribe on
 # their next visit). The private key is a secret: never commit it, set it

@@ -303,6 +303,10 @@ gk-build: toolbox-build
 ## gk-sign: Sign a plugin file (FILE=<path>, KEY=<hex-private-key>)
 gk-sign: toolbox-build
 	@$(MAKE) toolbox-exec ARGS='go run ./cmd/gk sign $(FILE) --key $(KEY)'
+## vapid: Generate a VAPID key pair for Web Push in the toolbox container (no host Go needed)
+## Optional: VAPID_OUT=FILE also writes the env block to FILE (repo-relative, mode 0600)
+vapid: toolbox-build
+	@$(MAKE) toolbox-exec ARGS='go run ./cmd/goatflow-vapid $(if $(VAPID_OUT),--out $(VAPID_OUT))'
 ## gk-deploy: Deploy an installed plugin to the running instance via API (NAME=<plugin-name>)
 gk-deploy:
 	@if [ -z "$(NAME)" ]; then echo "Usage: make gk-deploy NAME=<plugin-name>"; exit 1; fi
