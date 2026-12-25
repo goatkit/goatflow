@@ -207,8 +207,11 @@ func TestWidgetUpcomingEndToEnd(t *testing.T) {
 
 func TestHandlePageCalendar(t *testing.T) {
 	got := decodeJSONMap(t, handlePageCalendar(nil))
-	if got["title"] != "Calendar" || got["active_page"] != "calendar" || !strings.Contains(asString(got["html"]), "gkCalendarApp") {
+	if got["title"] != "Calendar" || got["active_page"] != "calendar" || got["template"] != "pages/calendar/index.pongo2" {
 		t.Fatalf("page payload wrong: %v", got)
+	}
+	if _, ok := got["html"]; ok {
+		t.Fatalf("page payload should return a template, not inline html: %v", got)
 	}
 }
 

@@ -53,6 +53,10 @@ COPY static/css/input.css static/css/
 COPY static/js static/js/
 COPY tailwind.config.js ./
 COPY templates ./templates/
+# Plugin HTML is generated in Go source strings; the Tailwind content scan
+# (./plugins/**/*.go in tailwind.config.js) needs these present or
+# plugin-only classes (e.g. lg:col-span-7) are never generated.
+COPY plugins ./plugins/
 
 # Build CSS and JS (use node_modules/.bin for Node.js-based tools)
 RUN ./node_modules/.bin/tailwindcss -i ./static/css/input.css -o ./static/css/output.css --minify && \

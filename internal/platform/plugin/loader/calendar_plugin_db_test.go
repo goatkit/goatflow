@@ -420,7 +420,8 @@ func TestCalendarPlugin_Workflows(t *testing.T) {
 	// 7. Page UI & Upcoming widget render non-empty HTML.
 	pageRes := e.callMap("page_calendar", map[string]any{"_user_id": ownerAgentID, "_is_admin": false, "_user_role": "Agent"})
 	assert.Equal(t, "Calendar", pageRes["title"])
-	assert.Contains(t, pageRes["html"], `id="gkCalendarApp"`)
+	assert.Equal(t, "pages/calendar/index.pongo2", pageRes["template"])
+	assert.NotContains(t, pageRes, "html")
 
 	widgetRes := e.callMap("widget_upcoming", map[string]any{"_user_id": ownerAgentID, "_is_admin": false, "_user_role": "Agent"})
 	assert.Contains(t, widgetRes["html"], "Customer Bridge Call")

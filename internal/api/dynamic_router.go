@@ -30,6 +30,32 @@ var (
 	dynRouteDir string
 )
 
+// tryRenderPluginTemplate renders a plugin response's "template" (e.g.
+// "pages/calendar/index.pongo2") through the shared template renderer.
+// Returns false — falling through to html/JSON handling — when the template
+// is missing, not under pages/, contains "..", or no renderer is available.
+func tryRenderPluginTemplate(c *gin.Context, response map[string]any) bool {
+	tmpl, ok := response["template"].(string)
+	if !ok || !strings.HasPrefix(tmpl, "pages/") || strings.Contains(tmpl, "..") {
+		return false
+	}
+	renderer := getPongo2Renderer()
+	if renderer == nil {
+		return false
+	}
+	title, _ := response["title"].(string)
+	activePage := "plugin"
+	if ap, ok := response["active_page"].(string); ok {
+		activePage = ap
+	}
+	renderer.HTML(c, http.StatusOK, tmpl, pongo2.Context{
+		"PluginTitle": title,
+		"ActivePage":  activePage,
+		"User":        getUserMapForTemplate(c),
+	})
+	return true
+}
+
 // MountDynamicEngine installs a unified dynamic engine that serves both YAML routes
 // and plugin routes. The engine is atomically swappable — rebuilt when YAML files
 // change or plugins are loaded/reloaded. Static API routes registered directly on
@@ -161,6 +187,9 @@ func RebuildDynamicEngine() {
 								}
 							}
 						}
+					}
+					if tryRenderPluginTemplate(c, response) {
+						return
 					}
 					if html, ok := response["html"].(string); ok {
 						if raw, ok := response["raw"].(bool); ok && raw {

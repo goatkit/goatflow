@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- **Calendar page redesigned on the templating layer:** the inline HTML/JS moved to a pongo2 template with a searchable, pinned, team-grouped, scrollable calendar list (All/None, persisted selection), a grouped appointment calendar picker, and a structured share editor; the dynamic router now renders plugin `template` responses.
+
 ### Security
 - **OIDC sign-in requires a verified email** and group claims can no longer grant the `admin` group (allow-list only); SAML provisioning requires a real company ID. Group membership is now synced authoritatively, so IdP-side demotion propagates.
 - **API tokens are scope-checked on `/api/v1/*`** and re-validate the owner's `valid_id` on every use; admin access is derived from current group membership rather than the JWT claim. Customer logout now kills token-bound sessions, and 2FA completion re-checks account validity.

@@ -117,6 +117,7 @@ var AllPageTemplates = map[string]bool{
 	"pages/admin/process_sla.pongo2":                   true,
 	"pages/admin/process_templates.pongo2":             true,
 	"pages/plugin_wrapper.pongo2":                      true,
+	"pages/calendar/index.pongo2":                      true,
 
 	// Agent templates
 	"pages/agent/queues.pongo2":  true,

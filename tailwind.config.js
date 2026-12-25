@@ -4,6 +4,11 @@ module.exports = {
   content: [
     "./templates/**/*.{html,js,pongo2}",
     "./static/js/**/*.js",
+    // Plugin-generated HTML lives in Go source strings (WASM plugins have no
+    // templates/ dir); without this scan, plugin-only classes (e.g.
+    // lg:grid-cols-12, lg:col-span-7) are missing from output.css and the
+    // pages fall back to unstyled block layout.
+    "./plugins/**/*.go",
   ],
   theme: {
     // Fluid container - expands to fill available space
