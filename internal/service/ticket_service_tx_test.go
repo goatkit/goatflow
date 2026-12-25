@@ -38,6 +38,13 @@ func expectTicketCreateFlow(mock sqlmock.Sqlmock, queueID, stateID int) {
 	mock.ExpectQuery("SELECT EXISTS").
 		WithArgs(queueID).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	// Priority (default 3) and user (7) existence/validity checks.
+	mock.ExpectQuery("SELECT valid_id FROM ticket_priority").
+		WithArgs(3).
+		WillReturnRows(sqlmock.NewRows([]string{"valid_id"}).AddRow(1))
+	mock.ExpectQuery("SELECT valid_id FROM users").
+		WithArgs(7).
+		WillReturnRows(sqlmock.NewRows([]string{"valid_id"}).AddRow(1))
 	mock.ExpectQuery("SELECT id, name, type_id, valid_id").
 		WithArgs(stateID).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "type_id", "valid_id", "create_time", "create_by", "change_time", "change_by"}).

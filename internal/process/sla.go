@@ -395,6 +395,7 @@ func (s *Service) reapplyEnrolledStepSLAs(ctx context.Context, def *ProcessDefin
 		return closeErr
 	}
 
+	var errs []error
 	for _, item := range items {
 		if item.ticketID <= 0 {
 			continue
@@ -404,17 +405,22 @@ func (s *Service) reapplyEnrolledStepSLAs(ctx context.Context, def *ProcessDefin
 			if errors.Is(tErr, sql.ErrNoRows) {
 				continue
 			}
-			return tErr
+			errs = append(errs, fmt.Errorf("reapply step SLA for ticket %d: %w", item.ticketID, tErr))
+			continue
 		}
-		prev, _ := s.repo.GetTicketStepSLAFields(ctx, item.ticketID)
+		prev, prevErr := s.repo.GetTicketStepSLAFields(ctx, item.ticketID)
+		if prevErr != nil {
+			errs = append(errs, fmt.Errorf("reapply step SLA for ticket %d: load previous SLA fields: %w", item.ticketID, prevErr))
+			continue
+		}
 		enteredAt := time.Now().UTC()
 		if prev.EnteredAtUnix > 0 {
 			enteredAt = time.Unix(prev.EnteredAtUnix, 0).UTC()
 		}
 		isTerminal := len(def.Process.Config.Path[item.activityID]) == 0
 		if err := s.applyStepSLA(ctx, tkt, def, item.activityID, isTerminal, enteredAt, userID); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("reapply step SLA for ticket %d: %w", item.ticketID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

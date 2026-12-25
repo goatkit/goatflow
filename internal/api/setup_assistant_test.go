@@ -150,8 +150,8 @@ func TestSetupAssistant_ExecuteWizard(t *testing.T) {
 
 	res := svc.ExecuteWizard(ctx, service.WizardRequest{
 		Groups: []service.GroupInput{{Name: team}},
-		// group_id: 1 is a 1-based index into the just-created groups → resolves to the team above.
-		Queues: []service.QueueInput{{Name: queue, GroupID: 1}},
+		// group_id: -1 refers to the first just-created group → the team above.
+		Queues: []service.QueueInput{{Name: queue, GroupID: -1}},
 	})
 	require.True(t, res.Success, "wizard should succeed, got error: %v", res.Error)
 	require.NotEmpty(t, res.Created)

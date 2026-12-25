@@ -1384,3 +1384,12 @@ func TestValidateValues_FieldOp_SkipsRequired(t *testing.T) {
 		t.Errorf("expected no errors, got %v", errs)
 	}
 }
+
+func TestValidateURL_DefaultSchemes(t *testing.T) {
+	if err := validateURL(&FieldConfig{}, "https://example.com/x"); err != nil {
+		t.Fatalf("https should pass by default: %v", err)
+	}
+	if err := validateURL(&FieldConfig{}, "javascript:alert(1)"); err == nil {
+		t.Fatal("non-http scheme must be rejected by default")
+	}
+}

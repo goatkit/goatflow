@@ -1150,8 +1150,12 @@ func (m *Manager) ReplacePlugin(ctx context.Context, oldName string, newPlugin P
 		return err
 	}
 
-	// Initialize new plugin with existing policy and settings
+	// Initialize new plugin with existing policy and settings. Take m.mu
+	// around getOrCreatePolicy: it reads and writes m.policies and
+	// m.declaredPolicy, which other manager paths access under the lock.
+	m.mu.Lock()
 	policy := m.getOrCreatePolicy(newManifest.Name, newManifest.Resources)
+	m.mu.Unlock()
 	sandbox := NewSandboxedHostAPI(m.host, newManifest.Name, *policy)
 
 	// Re-register pre-Init side effects (custom fields) so the new
@@ -1301,16 +1305,19 @@ func (m *Manager) Enable(name string) error {
 		return fmt.Errorf("plugin %q not found", name)
 	}
 
-	// Persist first, then flip. On persistence failure the in-memory state
-	// still flips (so a broken/unreachable DB does not take the plugin
-	// offline), but the error is returned so callers learn the switch did
-	// not survive a restart.
-	saveErr := m.savePluginEnabled(context.Background(), name, true)
+	// Persist and flip under one lock, so a concurrent Enable/Disable
+	// cannot interleave its persist with this flip and leave the
+	// in-memory state contradicting the persisted one. On persistence
+	// failure the in-memory state still flips (so a broken/unreachable DB
+	// does not take the plugin offline), but the error is returned so
+	// callers learn the switch did not survive a restart.
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if rp, ok := m.plugins[name]; ok {
-		rp.enabled = true
+	if _, ok := m.plugins[name]; !ok {
+		return fmt.Errorf("plugin %q not found", name)
 	}
+	saveErr := m.savePluginEnabled(context.Background(), name, true)
+	m.plugins[name].enabled = true
 	if saveErr != nil {
 		return fmt.Errorf("failed to save plugin state: %w", saveErr)
 	}
@@ -1325,13 +1332,14 @@ func (m *Manager) Disable(name string) error {
 	if !exists {
 		return fmt.Errorf("plugin %q not found", name)
 	}
-	// Persist first, then flip (see Enable).
-	saveErr := m.savePluginEnabled(context.Background(), name, false)
+	// Persist and flip under one lock (see Enable).
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if rp, ok := m.plugins[name]; ok {
-		rp.enabled = false
+	if _, ok := m.plugins[name]; !ok {
+		return fmt.Errorf("plugin %q not found", name)
 	}
+	saveErr := m.savePluginEnabled(context.Background(), name, false)
+	m.plugins[name].enabled = false
 	if saveErr != nil {
 		return fmt.Errorf("failed to save plugin state: %w", saveErr)
 	}

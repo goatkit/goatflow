@@ -31,6 +31,13 @@ func pluginCommand(execPath, pluginName string, policy plugin.ResourcePolicy) (*
 	if !safePluginName(pluginName) {
 		return nil, nil, fmt.Errorf("plugin name %q is not usable as a path component", pluginName)
 	}
+	// The plugin's only writable directory must exist before start: a
+	// fallback to the shared pluginTmpBase would let every plugin write
+	// into one directory, defeating per-plugin isolation.
+	writeDir, err := pluginTmpDir(pluginName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create plugin write dir for %q: %w", pluginName, err)
+	}
 	launcher, err := launcherPath()
 	if err != nil {
 		return nil, nil, err
@@ -38,7 +45,7 @@ func pluginCommand(execPath, pluginName string, policy plugin.ResourcePolicy) (*
 	limits := policy.Launch()
 
 	// #nosec G204 -- launcher and plugin binary are chosen by the host, not by request input
-	cmd := exec.Command(launcher, launcherArgs(limits, pluginTmpDir(pluginName), execPath)...)
+	cmd := exec.Command(launcher, launcherArgs(limits, writeDir, execPath)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL} // the plugin dies with the host
 	cmd.Env = buildPluginEnv(policy, pluginName)
 
@@ -116,17 +123,19 @@ func safePluginName(name string) bool {
 // pluginTmpBase is the writable app temp dir. /tmp is not writable in the
 // alpine runtime image (mode 0755, root-owned), so go-plugin could not create
 // its unix socket there; /app/tmp is created and chowned to appuser in the
-// Dockerfile runtime-base stage.
-const pluginTmpBase = "/app/tmp"
+// Dockerfile runtime-base stage. A var (not const) so tests can point it
+// at an unwritable location.
+var pluginTmpBase = "/app/tmp"
 
 // pluginTmpDir is the plugin's own HOME and TMPDIR, the only directory its
-// sandbox may write. It falls back to pluginTmpBase when it can't be created.
-func pluginTmpDir(pluginName string) string {
+// sandbox may write. It reports an error when the directory cannot be
+// created instead of falling back to the shared pluginTmpBase.
+func pluginTmpDir(pluginName string) (string, error) {
 	dir := filepath.Join(pluginTmpBase, "goatflow-plugin-"+pluginName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return pluginTmpBase
+		return "", err
 	}
-	return dir
+	return dir, nil
 }
 
 // buildPluginEnv creates a minimal, restricted environment for the plugin process.
@@ -137,7 +146,12 @@ func buildPluginEnv(policy plugin.ResourcePolicy, pluginName string) []string {
 		"PATH=/usr/local/bin:/usr/bin:/bin", // Basic PATH
 	}
 
-	tmpDir := pluginTmpDir(pluginName)
+	tmpDir, err := pluginTmpDir(pluginName)
+	if err != nil {
+		// pluginCommand already failed the start on this error; only
+		// best-effort env building for tests reaches here.
+		tmpDir = pluginTmpBase
+	}
 	env = append(env, "HOME="+tmpDir, "TMPDIR="+tmpDir)
 
 	// Add timezone for time-aware plugins

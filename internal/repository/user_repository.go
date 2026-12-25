@@ -3,7 +3,6 @@ package repository
 import (
 	"database/sql"
 	"fmt"
-	"log"
 	"log/slog"
 	"time"
 
@@ -454,10 +453,7 @@ func (r *UserRepository) SyncGroups(userID uint, groupNames []string) error {
 		}
 		seen[name] = true
 		if _, err := addUserToGroup(tx, userID, name); err != nil {
-			// Unknown/inactive groups are skipped by the INSERT ... SELECT;
-			// a real failure is logged but does not abort the sync, matching
-			// the previous per-group behaviour.
-			log.Printf("WARN: failed to add user %d to group %s: %v", userID, name, err)
+			return fmt.Errorf("add user %d to group %s: %w", userID, name, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {

@@ -376,17 +376,19 @@ func validateURL(cfg *FieldConfig, val any) error {
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("invalid URL")
 	}
-	if len(cfg.AllowedSchemes) > 0 {
-		allowed := false
-		for _, scheme := range cfg.AllowedSchemes {
-			if u.Scheme == scheme {
-				allowed = true
-				break
-			}
+	schemes := cfg.AllowedSchemes
+	if len(schemes) == 0 {
+		schemes = []string{"http", "https"}
+	}
+	allowed := false
+	for _, scheme := range schemes {
+		if u.Scheme == scheme {
+			allowed = true
+			break
 		}
-		if !allowed {
-			return fmt.Errorf("URL scheme must be one of: %v", cfg.AllowedSchemes)
-		}
+	}
+	if !allowed {
+		return fmt.Errorf("URL scheme must be one of: %v", schemes)
 	}
 	return nil
 }

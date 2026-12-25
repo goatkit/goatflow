@@ -228,6 +228,7 @@ func (s *QueueAccessService) IsAdmin(ctx context.Context, userID uint) (bool, er
 		WHERE gu.user_id = ?
 		  AND g.name = 'admin'
 		  AND g.valid_id = 1
+		  AND gu.permission_key = 'rw'
 	`)
 
 	var count int

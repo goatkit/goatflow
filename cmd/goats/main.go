@@ -84,6 +84,22 @@ import (
 
 var valkeyCache *cache.RedisCache
 
+// guardMySQL8 rejects DB_DRIVER=mysql against a MySQL 8.0 server: the
+// migrations are written for MariaDB. Use DB_DRIVER=mariadb with MariaDB.
+func guardMySQL8(db *sql.DB) error {
+	if !strings.EqualFold(os.Getenv("DB_DRIVER"), "mysql") {
+		return nil
+	}
+	var version string
+	if err := db.QueryRow(database.ConvertPlaceholders("SELECT VERSION()")).Scan(&version); err != nil {
+		return fmt.Errorf("cannot determine server version: %w", err)
+	}
+	if strings.Contains(version, "MariaDB") {
+		return nil
+	}
+	return fmt.Errorf("DB_DRIVER=mysql detected MySQL %s; goatflow migrations require MariaDB — set DB_DRIVER=mariadb and point at a MariaDB server", version)
+}
+
 func main() {
 	// Configure structured logging from LOG_FORMAT/LOG_LEVEL/LOG_OUTPUT so
 	// both slog and legacy stdlib log call sites behave consistently.
@@ -195,6 +211,9 @@ func main() {
 			log.Printf("Warning: DB stats collector registration failed: %v", err)
 		}
 		log.Println("Running database migrations...")
+		if err := guardMySQL8(db); err != nil {
+			log.Fatalf("Database guard: %v", err)
+		}
 		applied, err := database.RunMigrations(db)
 		if err != nil {
 			log.Printf("⚠️  Migration warning: %v", err)
@@ -825,8 +844,12 @@ func main() {
 		if metricsPort == "" {
 			metricsPort = "9090"
 		}
+		bind := os.Getenv("METRICS_BIND")
+		if bind == "" {
+			bind = "127.0.0.1"
+		}
 		metricsSrv = &http.Server{
-			Addr:              ":" + metricsPort,
+			Addr:              bind + ":" + metricsPort,
 			Handler:           promhttp.Handler(),
 			ReadHeaderTimeout: serverReadHeaderTimeout,
 			IdleTimeout:       120 * time.Second,

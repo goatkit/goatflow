@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/goatkit/goatflow/internal/platform/auth"
+	"github.com/goatkit/goatflow/internal/platform/database"
 	platformmodels "github.com/goatkit/goatflow/internal/platform/models"
 
 	_ "github.com/mattn/go-sqlite3"

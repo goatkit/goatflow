@@ -157,6 +157,14 @@ func handleAdminNewCustomerCompany(db *sql.DB) gin.HandlerFunc {
 }
 
 // handleAdminCreateCustomerCompany creates a new customer company.
+func validCompanyURL(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+}
+
 func handleAdminCreateCustomerCompany(db *sql.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		customerID := strings.TrimSpace(c.PostForm("customer_id"))
@@ -179,6 +187,10 @@ func handleAdminCreateCustomerCompany(db *sql.DB) gin.HandlerFunc {
 
 		if customerID == "" || name == "" {
 			rejectCustomerCompanyCreate(c, http.StatusBadRequest, "Customer ID and Name are required")
+			return
+		}
+		if !validCompanyURL(url) {
+			rejectCustomerCompanyCreate(c, http.StatusBadRequest, "URL must be an http or https URL")
 			return
 		}
 		actorID, ok := auditUserID(c)
@@ -391,6 +403,10 @@ func handleAdminUpdateCustomerCompany(db *sql.DB) gin.HandlerFunc {
 		comments := c.PostForm("comments")
 		validID := c.PostForm("valid_id")
 
+		if !validCompanyURL(url) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "URL must be an http or https URL"})
+			return
+		}
 		if name == "" {
 			if c.GetHeader("HX-Request") == "true" {
 				errHTML := `<div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded" ` +

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/goatkit/goatflow/internal/platform/organisation"
+	"github.com/goatkit/goatflow/internal/platform/sqllex"
 	plugin "github.com/goatkit/goatflow/pkg/plugin"
 )
 
@@ -187,7 +188,45 @@ func (s *SandboxedHostAPI) hasPermission(permType, access string) bool {
 // statement writes need a write grant (also through DBQuery); every other
 // table needs a read grant. information_schema is readable with any read
 // grant: plugin migrations probe it for existing columns.
+// privilegedFileFunctions are SQL functions/clauses that read or write
+// files outside the database. They are refused in checkDBTableAccess
+// regardless of the plugin's table scope: a readwrite grant on "*" must
+// not turn a plugin into an arbitrary file-read/write primitive
+// (LOAD_FILE, pg_read_file, INTO OUTFILE, ...).
+var privilegedFileFunctions = map[string]bool{
+	"LOAD_FILE": true,
+	"PG_READ_FILE": true, "PG_READ_BINARY_FILE": true,
+	"PG_LS_DIR": true, "PG_LS_TREE": true, "PG_STAT_FILE": true,
+	"PG_STAT_FILE_INFO": true, "PG_LOGDIR_LS": true,
+	"PG_LS_ARCHIVE_STATUS_DIR": true, "PG_LS_WALDIR": true,
+	"PG_LS_TMPDIR": true, "PG_LS_LOGDIR": true,
+	"LO_IMPORT": true, "LO_EXPORT": true, "LO_FROM_BYTEA": true,
+}
+
+// checkPrivilegedFileAccess rejects file-access functions and clauses
+// (INTO OUTFILE/DUMPFILE, LOAD DATA ... INFILE) lexically, so occurrences
+// inside string literals or comments do not count.
+func (s *SandboxedHostAPI) checkPrivilegedFileAccess(query string) error {
+	toks := sqllex.Tokenize(query)
+	for _, tok := range toks {
+		if tok.Kind != 'w' {
+			continue
+		}
+		if tok.Text == "OUTFILE" || tok.Text == "DUMPFILE" || tok.Text == "INFILE" {
+			return fmt.Errorf("plugin %q: file-access clause %s not permitted", s.pluginName, tok.Text)
+		}
+		if privilegedFileFunctions[tok.Text] {
+			return fmt.Errorf("plugin %q: file-access function %s not permitted", s.pluginName, tok.Text)
+		}
+	}
+	return nil
+}
+
 func (s *SandboxedHostAPI) checkDBTableAccess(query string) error {
+	// Fail closed on file-access primitives before any table-scope check.
+	if err := s.checkPrivilegedFileAccess(query); err != nil {
+		return err
+	}
 	upper := strings.ToUpper(strings.TrimSpace(query))
 
 	// Block dangerous DDL statements unless plugin has write access

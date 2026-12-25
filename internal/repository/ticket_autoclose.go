@@ -3,8 +3,11 @@ package repository
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/goatkit/goatflow/internal/models"
 
 	"github.com/goatkit/goatflow/internal/platform/database"
 )
@@ -30,7 +33,9 @@ func (r *TicketRepository) AutoClosePendingTickets(
 
 	names := make([]string, 0, len(transitions)*2)
 	nameSet := make(map[string]struct{})
+	ordered := make([]string, 0, len(transitions))
 	for from, to := range transitions {
+		ordered = append(ordered, from)
 		if _, ok := nameSet[from]; !ok {
 			nameSet[from] = struct{}{}
 			names = append(names, from)
@@ -40,6 +45,8 @@ func (r *TicketRepository) AutoClosePendingTickets(
 			names = append(names, to)
 		}
 	}
+	sort.Strings(ordered)
+	sort.Strings(names)
 
 	placeholders := make([]string, len(names))
 	args := make([]any, len(names))
@@ -76,8 +83,8 @@ func (r *TicketRepository) AutoClosePendingTickets(
 	}
 
 	result := &AutoCloseResult{Transitions: make(map[string]int64)}
-
-	for from, to := range transitions {
+	for _, from := range ordered {
+		to := transitions[from]
 		sourceID, ok := stateIDs[from]
 		if !ok {
 			return nil, fmt.Errorf("ticket state %q not found", from)
@@ -86,41 +93,47 @@ func (r *TicketRepository) AutoClosePendingTickets(
 		if !ok {
 			return nil, fmt.Errorf("ticket state %q not found", to)
 		}
-
-		// Include tickets with:
-		// 1. A set deadline that has passed (until_time > 0 AND until_time <= now)
-		// 2. No deadline set (until_time = 0) - legacy/migrated data
-		update := `
-			UPDATE ticket
-			SET ticket_state_id = ?,
-			    until_time = 0,
-			    change_time = CURRENT_TIMESTAMP,
-			    change_by = ?
-			WHERE ticket_state_id = ?
-			  AND ((until_time > 0 AND until_time <= ?) OR until_time = 0)
-			  AND archive_flag = 0
-		`
-
-		res, err := r.db.ExecContext(
-			ctx,
-			database.ConvertPlaceholders(update),
-			targetID,
-			systemUserID,
-			sourceID,
-			now.Unix(),
-		)
+		rows, err := r.db.QueryContext(ctx, database.ConvertPlaceholders(
+			`SELECT id FROM ticket WHERE ticket_state_id = ? AND ((until_time > 0 AND until_time <= ?) OR until_time = 0) AND archive_flag = 0 ORDER BY id`), sourceID, now.Unix())
 		if err != nil {
-			return nil, fmt.Errorf("auto-close transition %s -> %s: %w", from, to, err)
+			return nil, fmt.Errorf("auto-close lookup %s -> %s: %w", from, to, err)
 		}
-
-		affected, err := res.RowsAffected()
+		var ids []int
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan auto-close ticket: %w", err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("iterate auto-close tickets: %w", err)
+		}
+		rows.Close()
+		tx, err := r.db.BeginTx(ctx, nil)
 		if err != nil {
-			return nil, fmt.Errorf("rows affected for transition %s -> %s: %w", from, to, err)
+			return nil, fmt.Errorf("begin auto-close transaction: %w", err)
 		}
-
-		result.Transitions[from] = affected
-		result.Total += affected
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(
+				`UPDATE ticket SET ticket_state_id = ?, until_time = 0, change_time = CURRENT_TIMESTAMP, change_by = ? WHERE id = ? AND ticket_state_id = ?`), targetID, systemUserID, id, sourceID); err != nil {
+				_ = tx.Rollback()
+				return nil, fmt.Errorf("auto-close transition %s -> %s: %w", from, to, err)
+			}
+			if err := r.AddTicketHistoryEntry(ctx, tx, models.TicketHistoryInsert{
+				TicketID: id, StateID: targetID, CreatedBy: systemUserID, HistoryType: "StateUpdate", Name: fmt.Sprintf("Auto-close: %s -> %s", from, to), CreatedAt: now,
+			}); err != nil {
+				_ = tx.Rollback()
+				return nil, fmt.Errorf("record auto-close history for ticket %d: %w", id, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit auto-close %s -> %s: %w", from, to, err)
+		}
+		result.Transitions[from] = int64(len(ids))
+		result.Total += int64(len(ids))
 	}
-
 	return result, nil
 }

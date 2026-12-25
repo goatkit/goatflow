@@ -68,10 +68,17 @@ func updateExistingOrInsert(insert func() error, lookup func() (int, bool, error
 // match their placeholders. On a duplicate-key insert failure it retries as
 // an update of the now-existing row instead of surfacing a raw conflict.
 func (r *Repository) upsertEntity(ctx context.Context, selectQuery, insertQuery, updateQuery string, entityID string, insertArgs []any, updateArgs func(id int) []any, setID func(int)) error {
+	return r.upsertEntityWith(ctx, r.db, selectQuery, insertQuery, updateQuery, entityID, insertArgs, updateArgs, setID)
+}
+
+func (r *Repository) upsertEntityWith(ctx context.Context, q processQuerier, selectQuery, insertQuery, updateQuery string, entityID string, insertArgs []any, updateArgs func(id int) []any, setID func(int)) error {
+	if q == nil {
+		q = r.db
+	}
 	// Callers pass ?-placeholder queries; convert exactly once here.
 	lookup := func() (int, bool, error) {
 		var id int
-		err := r.db.QueryRowContext(ctx, database.ConvertPlaceholders(selectQuery), entityID).Scan(&id)
+		err := q.QueryRowContext(ctx, database.ConvertPlaceholders(selectQuery), entityID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, false, nil
 		}
@@ -81,7 +88,7 @@ func (r *Repository) upsertEntity(ctx context.Context, selectQuery, insertQuery,
 		return id, true, nil
 	}
 	doUpdate := func(id int) error {
-		if _, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(updateQuery), updateArgs(id)...); err != nil {
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(updateQuery), updateArgs(id)...); err != nil {
 			return err
 		}
 		setID(id)
@@ -95,7 +102,7 @@ func (r *Repository) upsertEntity(ctx context.Context, selectQuery, insertQuery,
 		return doUpdate(existingID)
 	}
 	insert := func() error {
-		if _, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(insertQuery), insertArgs...); err != nil {
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(insertQuery), insertArgs...); err != nil {
 			return err
 		}
 		id, found, err := lookup()
@@ -510,9 +517,16 @@ func setProcessPreferenceWith(ctx context.Context, q processQuerier, processEnti
 
 // UpsertProcess inserts or updates a pm_process row using canonical YAML for layout and config.
 func (r *Repository) UpsertProcess(ctx context.Context, p *Process, userID int) error {
+	return r.UpsertProcessWith(ctx, r.db, p, userID)
+}
+
+func (r *Repository) UpsertProcessWith(ctx context.Context, q processQuerier, p *Process, userID int) error {
 	ctx, defaultUser, err := r.ensureReady(ctx)
 	if err != nil {
 		return err
+	}
+	if q == nil {
+		q = r.db
 	}
 	if userID <= 0 {
 		userID = defaultUser
@@ -530,7 +544,7 @@ func (r *Repository) UpsertProcess(ctx context.Context, p *Process, userID int) 
 
 	lookup := func() (int, bool, error) {
 		var id int
-		err := r.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 			SELECT id FROM pm_process WHERE entity_id = ?
 		`), p.EntityID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -542,7 +556,7 @@ func (r *Repository) UpsertProcess(ctx context.Context, p *Process, userID int) 
 		return id, true, nil
 	}
 	doUpdate := func(id int) error {
-		_, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		_, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE pm_process
 			SET name = ?, state_entity_id = ?, layout = ?, config = ?, change_time = ?, change_by = ?
 			WHERE id = ?
@@ -560,7 +574,7 @@ func (r *Repository) UpsertProcess(ctx context.Context, p *Process, userID int) 
 		return doUpdate(existingID)
 	}
 	insert := func() error {
-		if _, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO pm_process (entity_id, name, state_entity_id, layout, config, create_time, create_by, change_time, change_by)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`), p.EntityID, p.Name, p.StateEntityID, layoutYAML, configYAML, now, userID, now, userID); err != nil {
@@ -581,6 +595,10 @@ func (r *Repository) UpsertProcess(ctx context.Context, p *Process, userID int) 
 
 // UpsertActivity inserts or updates a pm_activity row with canonical YAML config.
 func (r *Repository) UpsertActivity(ctx context.Context, a *Activity, userID int) error {
+	return r.UpsertActivityWith(ctx, r.db, a, userID)
+}
+
+func (r *Repository) UpsertActivityWith(ctx context.Context, q processQuerier, a *Activity, userID int) error {
 	ctx, defaultUser, err := r.ensureReady(ctx)
 	if err != nil {
 		return err
@@ -595,7 +613,7 @@ func (r *Repository) UpsertActivity(ctx context.Context, a *Activity, userID int
 	}
 	now := time.Now().UTC()
 
-	return r.upsertEntity(ctx,
+	return r.upsertEntityWith(ctx, q,
 		`SELECT id FROM pm_activity WHERE entity_id = ?`,
 		`INSERT INTO pm_activity (entity_id, name, config, create_time, create_by, change_time, change_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		`UPDATE pm_activity SET name = ?, config = ?, change_time = ?, change_by = ? WHERE id = ?`,
@@ -607,6 +625,10 @@ func (r *Repository) UpsertActivity(ctx context.Context, a *Activity, userID int
 
 // UpsertActivityDialog inserts or updates a pm_activity_dialog row with canonical YAML config.
 func (r *Repository) UpsertActivityDialog(ctx context.Context, d *ActivityDialog, userID int) error {
+	return r.UpsertActivityDialogWith(ctx, r.db, d, userID)
+}
+
+func (r *Repository) UpsertActivityDialogWith(ctx context.Context, q processQuerier, d *ActivityDialog, userID int) error {
 	ctx, defaultUser, err := r.ensureReady(ctx)
 	if err != nil {
 		return err
@@ -621,7 +643,7 @@ func (r *Repository) UpsertActivityDialog(ctx context.Context, d *ActivityDialog
 	}
 	now := time.Now().UTC()
 
-	return r.upsertEntity(ctx,
+	return r.upsertEntityWith(ctx, q,
 		`SELECT id FROM pm_activity_dialog WHERE entity_id = ?`,
 		`INSERT INTO pm_activity_dialog (entity_id, name, config, create_time, create_by, change_time, change_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		`UPDATE pm_activity_dialog SET name = ?, config = ?, change_time = ?, change_by = ? WHERE id = ?`,
@@ -633,6 +655,10 @@ func (r *Repository) UpsertActivityDialog(ctx context.Context, d *ActivityDialog
 
 // UpsertTransition inserts or updates a pm_transition row with canonical YAML config.
 func (r *Repository) UpsertTransition(ctx context.Context, tr *Transition, userID int) error {
+	return r.UpsertTransitionWith(ctx, r.db, tr, userID)
+}
+
+func (r *Repository) UpsertTransitionWith(ctx context.Context, q processQuerier, tr *Transition, userID int) error {
 	ctx, defaultUser, err := r.ensureReady(ctx)
 	if err != nil {
 		return err
@@ -647,7 +673,7 @@ func (r *Repository) UpsertTransition(ctx context.Context, tr *Transition, userI
 	}
 	now := time.Now().UTC()
 
-	return r.upsertEntity(ctx,
+	return r.upsertEntityWith(ctx, q,
 		`SELECT id FROM pm_transition WHERE entity_id = ?`,
 		`INSERT INTO pm_transition (entity_id, name, config, create_time, create_by, change_time, change_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		`UPDATE pm_transition SET name = ?, config = ?, change_time = ?, change_by = ? WHERE id = ?`,
@@ -659,6 +685,10 @@ func (r *Repository) UpsertTransition(ctx context.Context, tr *Transition, userI
 
 // UpsertTransitionAction inserts or updates a pm_transition_action row with canonical YAML config.
 func (r *Repository) UpsertTransitionAction(ctx context.Context, ta *TransitionAction, userID int) error {
+	return r.UpsertTransitionActionWith(ctx, r.db, ta, userID)
+}
+
+func (r *Repository) UpsertTransitionActionWith(ctx context.Context, q processQuerier, ta *TransitionAction, userID int) error {
 	ctx, defaultUser, err := r.ensureReady(ctx)
 	if err != nil {
 		return err
@@ -673,7 +703,7 @@ func (r *Repository) UpsertTransitionAction(ctx context.Context, ta *TransitionA
 	}
 	now := time.Now().UTC()
 
-	return r.upsertEntity(ctx,
+	return r.upsertEntityWith(ctx, q,
 		`SELECT id FROM pm_transition_action WHERE entity_id = ?`,
 		`INSERT INTO pm_transition_action (entity_id, name, config, create_time, create_by, change_time, change_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		`UPDATE pm_transition_action SET name = ?, config = ?, change_time = ?, change_by = ? WHERE id = ?`,
@@ -685,14 +715,21 @@ func (r *Repository) UpsertTransitionAction(ctx context.Context, ta *TransitionA
 
 // SetEntitySync records sync state in pm_entity_sync.
 func (r *Repository) SetEntitySync(ctx context.Context, entityType, entityID, syncState string) error {
+	return r.SetEntitySyncWith(ctx, r.db, entityType, entityID, syncState)
+}
+
+func (r *Repository) SetEntitySyncWith(ctx context.Context, q processQuerier, entityType, entityID, syncState string) error {
 	ctx, _, err := r.ensureReady(ctx)
 	if err != nil {
 		return err
 	}
+	if q == nil {
+		q = r.db
+	}
 	now := time.Now().UTC()
 
 	doUpdate := func() error {
-		_, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		_, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE pm_entity_sync SET sync_state = ?, change_time = ?
 			WHERE entity_type = ? AND entity_id = ?
 		`), syncState, now, entityType, entityID)
@@ -702,7 +739,7 @@ func (r *Repository) SetEntitySync(ctx context.Context, entityType, entityID, sy
 		return nil
 	}
 	var count int
-	if err := r.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+	if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 		SELECT COUNT(*) FROM pm_entity_sync WHERE entity_type = ? AND entity_id = ?
 	`), entityType, entityID).Scan(&count); err != nil {
 		return fmt.Errorf("check pm_entity_sync: %w", err)
@@ -711,7 +748,7 @@ func (r *Repository) SetEntitySync(ctx context.Context, entityType, entityID, sy
 		return doUpdate()
 	}
 	insert := func() error {
-		if _, err := r.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO pm_entity_sync (entity_type, entity_id, sync_state, create_time, change_time)
 			VALUES (?, ?, ?, ?, ?)
 		`), entityType, entityID, syncState, now, now); err != nil {
@@ -721,7 +758,7 @@ func (r *Repository) SetEntitySync(ctx context.Context, entityType, entityID, sy
 	}
 	lookup := func() (int, bool, error) {
 		var n int
-		if err := r.db.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
 			SELECT COUNT(*) FROM pm_entity_sync WHERE entity_type = ? AND entity_id = ?
 		`), entityType, entityID).Scan(&n); err != nil {
 			return 0, false, err
@@ -767,6 +804,9 @@ func (r *Repository) DeleteProcess(ctx context.Context, entityID string) error {
 	`), EntityTypeProcess, entityID); err != nil {
 		return fmt.Errorf("delete process entity sync: %w", err)
 	}
+	if err := deleteProcessReferencedEntities(ctx, tx, entityID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 		DELETE FROM pm_process WHERE entity_id = ?
 	`), entityID)
@@ -778,6 +818,105 @@ func (r *Repository) DeleteProcess(ctx context.Context, entityID string) error {
 		return ErrProcessNotFound
 	}
 	return tx.Commit()
+}
+
+// deleteProcessReferencedEntities removes the pm_activity, pm_transition,
+// pm_transition_action and pm_activity_dialog rows referenced by the
+// process's config (Path / StartActivity / activity dialog lists) in the
+// same transaction, along with their pm_entity_sync rows. It returns
+// ErrProcessNotFound when the process row does not exist, so a stray
+// entity is never deleted for a non-existent process.
+func deleteProcessReferencedEntities(ctx context.Context, q processQuerier, entityID string) error {
+	var cfgRaw []byte
+	err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
+		SELECT config FROM pm_process WHERE entity_id = ?
+	`), entityID).Scan(&cfgRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrProcessNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load process %s for delete: %w", entityID, err)
+	}
+	var cfg ProcessConfig
+	if err := UnmarshalConfig(cfgRaw, &cfg); err != nil {
+		return fmt.Errorf("decode process %s config for delete: %w", entityID, err)
+	}
+	actIDs := make(map[string]struct{})
+	if cfg.StartActivity != "" {
+		actIDs[cfg.StartActivity] = struct{}{}
+	}
+	dialogIDs := make(map[string]struct{})
+	if cfg.StartActivityDialog != "" {
+		dialogIDs[cfg.StartActivityDialog] = struct{}{}
+	}
+	transIDs := make(map[string]struct{})
+	actionIDs := make(map[string]struct{})
+	for srcAct, stepMap := range cfg.Path {
+		if srcAct != "" {
+			actIDs[srcAct] = struct{}{}
+		}
+		for transID, step := range stepMap {
+			if transID != "" {
+				transIDs[transID] = struct{}{}
+			}
+			if step.ActivityEntityID != "" {
+				actIDs[step.ActivityEntityID] = struct{}{}
+			}
+			for _, aid := range step.TransitionAction {
+				if aid != "" {
+					actionIDs[aid] = struct{}{}
+				}
+			}
+		}
+	}
+	// Dialogs hang off activity configs, not the process config.
+	for _, aid := range sortedKeys(actIDs) {
+		var actCfgRaw []byte
+		if err := q.QueryRowContext(ctx, database.ConvertPlaceholders(`
+			SELECT config FROM pm_activity WHERE entity_id = ?
+		`), aid).Scan(&actCfgRaw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return fmt.Errorf("load activity %s for delete: %w", aid, err)
+		}
+		var actCfg ActivityConfig
+		if err := UnmarshalConfig(actCfgRaw, &actCfg); err != nil {
+			return fmt.Errorf("decode activity %s config for delete: %w", aid, err)
+		}
+		for _, did := range actCfg.ActivityDialog {
+			if did != "" {
+				dialogIDs[did] = struct{}{}
+			}
+		}
+	}
+	deleteByIDs := func(table, entityType string, ids map[string]struct{}) error {
+		for _, id := range sortedKeys(ids) {
+			if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(
+				"DELETE FROM "+table+" WHERE entity_id = ?"), id); err != nil {
+				return fmt.Errorf("delete %s %s: %w", table, id, err)
+			}
+			if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
+				DELETE FROM pm_entity_sync WHERE entity_type = ? AND entity_id = ?
+			`), entityType, id); err != nil {
+				return fmt.Errorf("delete %s entity sync %s: %w", entityType, id, err)
+			}
+		}
+		return nil
+	}
+	if err := deleteByIDs("pm_transition_action", EntityTypeTransitionAction, actionIDs); err != nil {
+		return err
+	}
+	if err := deleteByIDs("pm_transition", EntityTypeTransition, transIDs); err != nil {
+		return err
+	}
+	if err := deleteByIDs("pm_activity_dialog", EntityTypeActivityDialog, dialogIDs); err != nil {
+		return err
+	}
+	if err := deleteByIDs("pm_activity", EntityTypeActivity, actIDs); err != nil {
+		return err
+	}
+	return nil
 }
 
 // clearEnrolledTicketProcessFields deletes all ProcessManagement* dynamic
@@ -953,6 +1092,7 @@ func (r *Repository) getTicketProcessFieldsWith(ctx context.Context, q processQu
 		FROM dynamic_field_value dfv
 		INNER JOIN dynamic_field df ON df.id = dfv.field_id
 		WHERE dfv.object_id = ?
+		  AND df.object_type = 'Ticket'
 		  AND df.name IN ('ProcessManagementProcessID', 'ProcessManagementActivityID')
 	`), ticketID)
 	if err != nil {

@@ -125,3 +125,14 @@ func TestRESTExecuteBearerHeaderSent(t *testing.T) {
 		t.Errorf("server saw Authorization %q, want Bearer tok123", gotAuth)
 	}
 }
+
+func TestApplySimpleMapping_KeyMapConfiguredEmptyResult(t *testing.T) {
+	s := &Service{}
+	out, err := s.applySimpleMapping(models.MappingConfig{Type: "Simple", Config: map[string]interface{}{"KeyMap": map[string]interface{}{"missing": "target"}}}, map[string]interface{}{"other": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 0 {
+		t.Fatalf("expected empty mapped result, got %v", out)
+	}
+}

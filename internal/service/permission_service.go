@@ -271,7 +271,7 @@ func (s *PermissionService) ValidatePermissions(userID, groupID uint, requiredPe
 		return false, fmt.Errorf("failed to get permissions: %w", err)
 	}
 
-	// Check if user has all required permissions
+	perms = s.applyPermissionRules(perms)
 	for _, reqPerm := range requiredPerms {
 		if !perms[reqPerm] {
 			return false, nil

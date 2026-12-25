@@ -431,10 +431,11 @@ func (s *Service) applySimpleMapping(mapping models.MappingConfig, data map[stri
 		}
 	}
 
-	// If no mappings were applied, return original data
+	if _, hasKeyMap := mapping.Config["KeyMap"]; hasKeyMap {
+		return result, nil
+	}
 	if len(result) == 0 {
 		return data, nil
 	}
-
 	return result, nil
 }

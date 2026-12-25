@@ -117,6 +117,11 @@ var processSQLiteDDL = []string{
 		create_time DATETIME, create_by INTEGER, change_time DATETIME, change_by INTEGER)`,
 	`CREATE TABLE gk_custom_field_value (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, field_id INTEGER, object_id INTEGER, val_text TEXT)`,
+	`CREATE TABLE gk_custom_field_def (
+		id INTEGER PRIMARY KEY, name TEXT, label TEXT, entity_type TEXT,
+		field_type TEXT, owner_type TEXT, owner_name TEXT, migrated_from INTEGER, section TEXT,
+		field_order INTEGER, description TEXT, placeholder TEXT, required INTEGER, config TEXT,
+		valid_id INTEGER, create_time DATETIME, create_by INTEGER, change_time DATETIME, change_by INTEGER)`,
 	`CREATE TABLE service (id INTEGER PRIMARY KEY, name TEXT, valid_id INTEGER DEFAULT 1)`,
 	`CREATE TABLE sla (id INTEGER PRIMARY KEY, name TEXT, valid_id INTEGER DEFAULT 1, calendar_name TEXT DEFAULT '')`,
 }

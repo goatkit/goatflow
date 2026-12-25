@@ -947,6 +947,17 @@ func (s *SetupAssistantService) provisionMailAccountOn(ctx context.Context, exec
 // CreateQueueName is set. Returns (queueID, createdQueueID, error).
 func (s *SetupAssistantService) resolveMailQueueOn(ctx context.Context, exec setupExecutor, m *MailAccountInput, fallbackGroupIDs []int, newTeamID, createBy int) (int, int, error) {
 	if m.QueueID > 0 {
+		var validID int
+		err := exec.QueryRowContext(ctx, database.ConvertPlaceholders("SELECT valid_id FROM queue WHERE id = ?"), m.QueueID).Scan(&validID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, fmt.Errorf("queue %d not found", m.QueueID)
+		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("look up queue %d: %w", m.QueueID, err)
+		}
+		if validID != 1 {
+			return 0, 0, fmt.Errorf("queue %d is not valid", m.QueueID)
+		}
 		return m.QueueID, 0, nil
 	}
 	name := strings.TrimSpace(m.CreateQueueName)
@@ -964,6 +975,9 @@ func (s *SetupAssistantService) resolveMailQueueOn(ctx context.Context, exec set
 	}
 	if gid <= 0 {
 		return 0, 0, errors.New("creating a queue requires an owning team")
+	}
+	if err := requireValidGroupOn(ctx, exec, gid); err != nil {
+		return 0, 0, err
 	}
 	id, err := s.createQueueOn(ctx, exec, name, gid, "", createBy)
 	if err != nil {
@@ -1114,7 +1128,11 @@ func (s *SetupAssistantService) CreateCannedResponses(ctx context.Context, templ
 	if len(templates) == 0 {
 		return nil // skippable - nothing to do
 	}
-
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin canned responses transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	for _, t := range templates {
 		cr := &models.CannedResponse{
 			Name: strings.TrimSpace(t.Name), Shortcut: strings.TrimSpace(t.Shortcut), Category: strings.TrimSpace(t.Category),
@@ -1131,12 +1149,12 @@ func (s *SetupAssistantService) CreateCannedResponses(ctx context.Context, templ
 
 		query := database.ConvertPlaceholders(`INSERT INTO canned_response (name, category, content, content_type, tags, scope, owner_id, valid_id, create_time, create_by, change_time, change_by) VALUES (?, ?, ?, ?, ?, 'personal', ?, 1, NOW(), ?, NOW(), ?)`)
 		tagsJSON, _ := json.Marshal(cr.Tags)
-		_, err := s.db.ExecContext(ctx, query, cr.Name, cr.Category, cr.Content, cr.ContentType, string(tagsJSON), cr.OwnerID, createBy, createBy)
+		_, err := tx.ExecContext(ctx, query, cr.Name, cr.Category, cr.Content, cr.ContentType, string(tagsJSON), cr.OwnerID, createBy, createBy)
 		if err != nil {
 			return fmt.Errorf("creating response %q: %w", cr.Name, err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // CreateEmailTransport configures outbound SMTP settings via sysconfig.
@@ -1518,6 +1536,9 @@ func (s *SetupAssistantService) assignGroupsToCustomerOn(ctx context.Context, ex
 		if gid <= 0 {
 			continue
 		}
+		if err := requireValidGroupOn(ctx, exec, gid); err != nil {
+			return err
+		}
 		_, err := exec.ExecContext(ctx, database.ConvertPlaceholders(`
 			INSERT INTO group_customer (customer_id, group_id, permission_key, permission_value, permission_context, create_time, create_by, change_time, change_by)
 			VALUES (?, ?, 'rw', 1, 'Ticket', NOW(), ?, NOW(), ?)`),
@@ -1639,8 +1660,9 @@ func (s *SetupAssistantService) ExecuteWizard(ctx context.Context, req WizardReq
 		createBy = 1
 	}
 
-	// 1. Groups. Track created IDs in submission order so queues/agents can
-	// reference them by 1-based index.
+	// 1. Groups. Track created IDs in submission order. Wizard group refs are
+	// namespaced: negative values are indices into just-created groups
+	// (-1 = first), positive values are literal existing DB group IDs.
 	createdGroupIDs := make([]int, 0, len(req.Groups))
 	for _, g := range req.Groups {
 		id, err := s.CreateGroup(ctx, g.Name, g.Comments, createBy)
@@ -1651,14 +1673,11 @@ func (s *SetupAssistantService) ExecuteWizard(ctx context.Context, req WizardReq
 		createdGroupIDs = append(createdGroupIDs, id)
 		res.Created = append(res.Created, CreatedEntity{Kind: "group", Name: g.Name, ID: id})
 	}
-	// resolveGroups maps wizard group references to real DB IDs. A reference in
-	// [1, len(createdGroupIDs)] is a 1-based index into the just-created groups;
-	// any other positive value is treated as a literal existing DB group ID.
 	resolveGroups := func(refs []int) []int {
 		out := make([]int, 0, len(refs))
 		for _, r := range refs {
-			if r >= 1 && r <= len(createdGroupIDs) {
-				out = append(out, createdGroupIDs[r-1])
+			if r < 0 && -r >= 1 && -r <= len(createdGroupIDs) {
+				out = append(out, createdGroupIDs[-r-1])
 			} else if r > 0 {
 				out = append(out, r)
 			}

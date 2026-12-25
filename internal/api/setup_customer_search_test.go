@@ -262,9 +262,9 @@ func TestSetupAssistant_Wizard_WithBusinessHours(t *testing.T) {
 		Groups: []service.GroupInput{
 			{Name: "BH Team " + sfx},
 		},
-		// GroupID 1 references the first team created by this wizard run.
+		// GroupID -1 references the first team created by this wizard run.
 		BusinessHours: []service.BusinessHoursInput{
-			{Name: "BH Wizard " + sfx, Timezone: "Australia/Sydney", GroupID: 1},
+			{Name: "BH Wizard " + sfx, Timezone: "Australia/Sydney", GroupID: -1},
 		},
 	})
 	require.True(t, res.Success, "wizard should succeed, got: %v", res.Error)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -45,6 +46,32 @@ func TestUniqueRuleIDDedupesAndTruncates(t *testing.T) {
 	}
 	if got := uniqueRuleID("", seen); got == "" {
 		t.Fatal("empty id should fall back to a non-empty id")
+	}
+}
+
+func TestGenerateSaltTokenIs32RandomBytesHex(t *testing.T) {
+	tok := generateSaltToken("calendar:1")
+	raw, err := hex.DecodeString(tok)
+	if err != nil {
+		t.Fatalf("token is not hex: %v", err)
+	}
+	if len(raw) != 32 {
+		t.Fatalf("token decodes to %d bytes, want 32", len(raw))
+	}
+	if generateSaltToken("calendar:1") == tok {
+		t.Fatal("two tokens for the same prefix are identical")
+	}
+}
+
+func TestICSEscapeLoneCR(t *testing.T) {
+	if got := icsEscape("a\rb"); got != `a\nb` {
+		t.Fatalf("lone CR: got %q, want %q", got, `a\nb`)
+	}
+	if got := icsEscape("a\r\nb\nc"); got != `a\nb\nc` {
+		t.Fatalf("mixed breaks: got %q", got)
+	}
+	if got := icsEscape(`x;y,z\w`); got != `x\;y\,z\\w` {
+		t.Fatalf("separators: got %q", got)
 	}
 }
 

@@ -1,10 +1,38 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 )
+
+// generateSaltToken returns 32 bytes of crypto/rand randomness as hex.
+// The prefix only labels the call site; it is not part of the entropy.
+// (Previously a SHA-256 of prefix|timestamp|counter, which leaked the
+// generation order and was predictable from the timestamp.)
+func generateSaltToken(_ string) string {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand failure is not recoverable for a security token;
+		// panic rather than fall back to a predictable seed.
+		panic(fmt.Sprintf("calendar: crypto/rand: %v", err))
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// icsEscape escapes a TEXT value per RFC 5545 §3.3.11: backslash first,
+// then line breaks (CRLF, lone CR and lone LF all become \n), then ; and ,.
+func icsEscape(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	s = strings.ReplaceAll(s, "\r\n", "\\n")
+	s = strings.ReplaceAll(s, "\r", "\\n")
+	s = strings.ReplaceAll(s, "\n", "\\n")
+	s = strings.ReplaceAll(s, ";", "\\;")
+	s = strings.ReplaceAll(s, ",", "\\,")
+	return s
+}
 
 // truncateRune truncates s to at most maxRunes runes, never splitting a
 // multi-byte UTF-8 rune (unlike a byte-slice cut).

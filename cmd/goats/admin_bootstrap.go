@@ -37,6 +37,7 @@ import (
 
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/sysconfig"
 )
 
 // bootstrapAdminLogin is the system admin account seeded by migration 000002
@@ -91,6 +92,15 @@ func bootstrapAdminFromEnv(db *sql.DB) {
 		return
 	}
 
+	if policy, err := sysconfig.LoadAgentPasswordPolicy(db); err != nil {
+		if len(adminPassword) < 8 {
+			log.Printf("⚠️  Admin bootstrap skipped: password too short")
+			return
+		}
+	} else if verr := policy.ValidatePassword(adminPassword); verr != nil {
+		log.Printf("⚠️  Admin bootstrap skipped: password does not meet policy: %s", verr.Code)
+		return
+	}
 	// 3. Apply. The WHERE clause repeats the guard so the check-then-act cannot
 	// race: only a still-disabled admin row is ever updated.
 	hashed, err := auth.NewPasswordHasher().HashPassword(adminPassword)
@@ -120,7 +130,11 @@ func bootstrapAdminFromEnv(db *sql.DB) {
 	// fatal: on the next boot the valid_id guard (step 2) makes the bootstrap a
 	// no-op anyway, and the repeated log line is visible.
 	if err := setAdminBootstrapMarker(db); err != nil {
-		log.Printf("⚠️  Admin bootstrap applied but marker write failed (will be a no-op on next start): %v", err)
+		// Without the marker a later boot could re-enable an admin the
+		// operator disabled in the UI. Revert to the factory-disabled
+		// state so the bootstrap retries cleanly instead.
+		_, _ = db.Exec(database.ConvertPlaceholders("UPDATE users SET valid_id = 2 WHERE login = ? AND valid_id = 1"), bootstrapAdminLogin)
+		log.Printf("⚠️  Admin bootstrap applied but marker write failed; reverted admin to disabled: %v", err)
 		return
 	}
 

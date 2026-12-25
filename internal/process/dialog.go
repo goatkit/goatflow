@@ -53,12 +53,12 @@ type otrsRegExRule struct {
 }
 
 type pendingArticleInsert struct {
-	Subject    string
-	Body       string
-	SenderID   int
-	ChannelID  int
+	Subject     string
+	Body        string
+	SenderID    int
+	ChannelID   int
 	CustomerVis int
-	FromAddr   string
+	FromAddr    string
 }
 
 type preparedDynamicFieldWrite struct {
@@ -297,7 +297,16 @@ func (s *Service) SubmitActivityDialog(ctx context.Context, req DialogSubmitRequ
 		return nil, &DialogValidationError{FieldErrors: fieldErrors}
 	}
 
-	articleID, err := s.applyPreparedDialogUpdates(ctx, ticket, cfRepo, updates, userID)
+	// Field/article/history/step writes share one transaction: a failure
+	// anywhere (including a rejected transition action in the step) rolls
+	// the whole submission back instead of leaving partial updates behind.
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	articleID, err := s.applyPreparedDialogUpdates(ctx, tx, ticket, cfRepo, updates, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +314,7 @@ func (s *Service) SubmitActivityDialog(ctx context.Context, req DialogSubmitRequ
 	now := time.Now().UTC()
 	for _, df := range updates.DynamicFields {
 		if df.RawText != df.OldText {
-			if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
+			if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
 				formatDynamicFieldHistoryName(df.Field.Name, df.RawText, df.OldText)); err != nil {
 				return nil, fmt.Errorf("record dynamic field history: %w", err)
 			}
@@ -316,14 +325,13 @@ func (s *Service) SubmitActivityDialog(ctx context.Context, req DialogSubmitRequ
 	if len(updates.UpdatedKeys) > 0 {
 		msg = fmt.Sprintf("%s (%s)", msg, strings.Join(updates.UpdatedKeys, ", "))
 	}
-	if err := s.recordHistory(ctx, ticket, userID, now, HistoryTypeDialogSubmit, msg); err != nil {
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeDialogSubmit, msg); err != nil {
 		return nil, fmt.Errorf("record dialog submit history: %w", err)
 	}
 
 	stepped := false
-	var nextStatus *TicketProcessStatus
 	if chosenTransID == "" && (req.Advance == nil || *req.Advance) {
-		evaluated, evalErr := buildEvaluatedTransitions(ctx, s, def, actID, ticket)
+		evaluated, evalErr := buildEvaluatedTransitionsWith(ctx, s, def, actID, ticket, tx)
 		if evalErr != nil {
 			return nil, evalErr
 		}
@@ -338,22 +346,22 @@ func (s *Service) SubmitActivityDialog(ctx context.Context, req DialogSubmitRequ
 		}
 	}
 	if chosenTransID != "" {
-		nextStatus, _, err = s.stepProcessInternal(ctx, ticket, def, actID, chosenTransID, userID)
-		if err != nil {
+		if _, err := s.stepProcessInTx(ctx, tx, ticket, def, actID, chosenTransID, userID); err != nil {
 			return nil, err
-		}
-		if iface == InterfaceCustomer {
-			nextStatus, err = s.GetTicketProcessForInterface(ctx, ticket.ID, iface)
-			if err != nil {
-				return nil, err
-			}
 		}
 		stepped = true
-	} else {
-		nextStatus, err = s.GetTicketProcessForInterface(ctx, ticket.ID, iface)
-		if err != nil {
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if stepped {
+		if err := s.rebuildStepEscalationIndex(ctx, ticket, userID); err != nil {
 			return nil, err
 		}
+	}
+	nextStatus, err := s.GetTicketProcessForInterface(ctx, ticket.ID, iface)
+	if err != nil {
+		return nil, err
 	}
 
 	return &DialogSubmitResult{
@@ -1014,8 +1022,12 @@ func (s *Service) validateAndPrepareField(
 	}
 }
 
+// applyPreparedDialogUpdates applies validated dialog writes through tx so
+// the whole submission (including history and any following step) commits
+// or rolls back as one unit.
 func (s *Service) applyPreparedDialogUpdates(
 	ctx context.Context,
+	tx *sql.Tx,
 	ticket *models.Ticket,
 	cfRepo *customfields.Repository,
 	u *preparedTicketUpdates,
@@ -1024,7 +1036,7 @@ func (s *Service) applyPreparedDialogUpdates(
 	now := time.Now().UTC()
 
 	if u.Title != nil {
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET title = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), *u.Title, now, userID, ticket.ID); err != nil {
 			return 0, fmt.Errorf("update ticket title: %w", err)
@@ -1032,25 +1044,25 @@ func (s *Service) applyPreparedDialogUpdates(
 		ticket.Title = *u.Title
 	}
 	if u.QueueID != nil {
-		if err := s.ticketRepo.UpdateQueue(uint(ticket.ID), uint(*u.QueueID), uint(userID)); err != nil {
+		if err := s.ticketRepo.UpdateQueueWith(ctx, tx, uint(ticket.ID), uint(*u.QueueID), uint(userID)); err != nil {
 			return 0, fmt.Errorf("update ticket queue: %w", err)
 		}
 		ticket.QueueID = *u.QueueID
 	}
 	if u.StateID != nil {
-		if err := s.ticketRepo.UpdateStatus(uint(ticket.ID), uint(*u.StateID), uint(userID)); err != nil {
+		if err := s.ticketRepo.UpdateStatusWith(ctx, tx, uint(ticket.ID), uint(*u.StateID), uint(userID)); err != nil {
 			return 0, fmt.Errorf("update ticket state: %w", err)
 		}
 		ticket.TicketStateID = *u.StateID
 	}
 	if u.PriorityID != nil {
-		if err := s.ticketRepo.UpdatePriority(uint(ticket.ID), uint(*u.PriorityID), uint(userID)); err != nil {
+		if err := s.ticketRepo.UpdatePriorityWith(ctx, tx, uint(ticket.ID), uint(*u.PriorityID), uint(userID)); err != nil {
 			return 0, fmt.Errorf("update ticket priority: %w", err)
 		}
 		ticket.TicketPriorityID = *u.PriorityID
 	}
 	if u.TypeID != nil {
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET type_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), *u.TypeID, now, userID, ticket.ID); err != nil {
 			return 0, fmt.Errorf("update ticket type: %w", err)
@@ -1058,7 +1070,7 @@ func (s *Service) applyPreparedDialogUpdates(
 		ticket.TypeID = u.TypeID
 	}
 	if u.ServiceID != nil {
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET service_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), *u.ServiceID, now, userID, ticket.ID); err != nil {
 			return 0, fmt.Errorf("update ticket service: %w", err)
@@ -1066,7 +1078,7 @@ func (s *Service) applyPreparedDialogUpdates(
 		ticket.ServiceID = u.ServiceID
 	}
 	if u.SLAID != nil {
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET sla_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), *u.SLAID, now, userID, ticket.ID); err != nil {
 			return 0, fmt.Errorf("update ticket sla: %w", err)
@@ -1074,7 +1086,7 @@ func (s *Service) applyPreparedDialogUpdates(
 		ticket.SLAID = u.SLAID
 	}
 	if u.OwnerID != nil {
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET user_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), *u.OwnerID, now, userID, ticket.ID); err != nil {
 			return 0, fmt.Errorf("update ticket owner: %w", err)
@@ -1082,7 +1094,7 @@ func (s *Service) applyPreparedDialogUpdates(
 		ticket.UserID = u.OwnerID
 	}
 	if u.ResponsibleID != nil {
-		if _, err := s.repo.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
 			UPDATE ticket SET responsible_user_id = ?, change_time = ?, change_by = ? WHERE id = ?
 		`), *u.ResponsibleID, now, userID, ticket.ID); err != nil {
 			return 0, fmt.Errorf("update ticket responsible: %w", err)
@@ -1092,7 +1104,7 @@ func (s *Service) applyPreparedDialogUpdates(
 
 	articleID := 0
 	if u.Article != nil {
-		aid, err := s.insertDialogArticle(ctx, s.repo.db, ticket.ID, u.Article, userID, now)
+		aid, err := s.insertDialogArticle(ctx, tx, ticket.ID, u.Article, userID, now)
 		if err != nil {
 			return 0, err
 		}
@@ -1100,13 +1112,13 @@ func (s *Service) applyPreparedDialogUpdates(
 	}
 
 	for _, df := range u.DynamicFields {
-		if err := s.writeOTRSDynamicFieldValue(ctx, s.repo.db, ticket.ID, df); err != nil {
+		if err := s.writeOTRSDynamicFieldValue(ctx, tx, ticket.ID, df); err != nil {
 			return articleID, err
 		}
 	}
 
 	if len(u.CustomFields) > 0 {
-		if err := cfRepo.SetValues(customfields.EntityTicket, int64(ticket.ID), u.CustomFields); err != nil {
+		if err := cfRepo.SetValuesWith(ctx, tx, customfields.EntityTicket, int64(ticket.ID), u.CustomFields); err != nil {
 			return articleID, fmt.Errorf("save custom fields: %w", err)
 		}
 	}

@@ -3,6 +3,10 @@
  * Fixes: Add Note button functionality with existing modal system
  */
 
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
 // Global state
 let currentTicketId = null;
 let isComposing = false;
@@ -247,7 +251,7 @@ function changeStatus() {
                 data.data.forEach(status => {
                     const currentStatusId = getCurrentStatusId();
                     const selected = status.id == currentStatusId ? 'selected' : '';
-                    select.innerHTML += `<option value="${status.id}" ${selected}>${status.name}</option>`;
+                    select.innerHTML += `<option value="${escapeHtml(status.id)}" ${selected}>${escapeHtml(status.name)}</option>`;
                 });
                 console.log(`Loaded ${data.data.length} statuses`);
             } else {
@@ -308,7 +312,7 @@ function assignAgent() {
             select.innerHTML = '<option value="">Select agent...</option>';
             if (data.success && data.agents) {
                 data.agents.forEach(agent => {
-                    select.innerHTML += `<option value="${agent.id}">${agent.name}</option>`;
+                    select.innerHTML += `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.name)}</option>`;
                 });
                 console.log('Populated select with', data.agents.length, 'agents');
             } else {
@@ -353,7 +357,7 @@ function changePriority() {
                 data.data.forEach(priority => {
                     const currentPriorityId = getCurrentPriorityId();
                     const selected = priority.id == currentPriorityId ? 'selected' : '';
-                    select.innerHTML += `<option value="${priority.id}" ${selected}>${priority.name}</option>`;
+                    select.innerHTML += `<option value="${escapeHtml(priority.id)}" ${selected}>${escapeHtml(priority.name)}</option>`;
                 });
                 console.log(`Loaded ${data.data.length} priorities`);
             } else {
@@ -389,7 +393,7 @@ function moveQueue() {
                 data.data.forEach(queue => {
                     const currentQueueId = getCurrentQueueId();
                     const selected = queue.id == currentQueueId ? 'selected' : '';
-                    select.innerHTML += `<option value="${queue.id}" ${selected}>${queue.name}</option>`;
+                    select.innerHTML += `<option value="${escapeHtml(queue.id)}" ${selected}>${escapeHtml(queue.name)}</option>`;
                 });
                 console.log(`Loaded ${data.data.length} queues`);
             } else {

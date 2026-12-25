@@ -320,67 +320,8 @@ func (s *Service) stepProcessInternal(
 		return nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := lockTicketRow(ctx, tx, s.repo.db, ticket.ID); err != nil {
-		return nil, nil, err
-	}
-	procID, actualCurrentID, err := s.repo.getTicketProcessFieldsWith(ctx, tx, ticket.ID)
+	executed, err := s.stepProcessInTx(ctx, tx, ticket, def, currentActivityID, transitionEntityID, userID)
 	if err != nil {
-		return nil, nil, err
-	}
-	if procID == "" {
-		return nil, nil, ErrTicketNotInProcess
-	}
-	if procID != def.Process.EntityID {
-		return nil, nil, fmt.Errorf("%w: ticket is enrolled in %s, not %s", ErrInvalidTransition, procID, def.Process.EntityID)
-	}
-	if actualCurrentID == "" {
-		actualCurrentID = def.Process.Config.StartActivity
-	}
-	currentActivityID = actualCurrentID
-
-	stepMap, ok := def.Process.Config.Path[currentActivityID]
-	if !ok {
-		return nil, nil, fmt.Errorf("%w: activity %s has no outgoing transitions", ErrInvalidTransition, currentActivityID)
-	}
-	step, ok := stepMap[transitionEntityID]
-	if !ok {
-		return nil, nil, fmt.Errorf("%w: %s from activity %s", ErrInvalidTransition, transitionEntityID, currentActivityID)
-	}
-	nextActivityID := strings.TrimSpace(step.ActivityEntityID)
-	if nextActivityID == "" {
-		return nil, nil, fmt.Errorf("%w: transition %s has empty target activity", ErrInvalidTransition, transitionEntityID)
-	}
-	if tr := def.Transitions[transitionEntityID]; tr != nil && len(tr.Config.Condition) > 0 {
-		snap, snapErr := s.loadTicketSnapshot(ctx, tx, ticket)
-		if snapErr != nil {
-			return nil, nil, snapErr
-		}
-		if hasCond, matched := evaluateTransition(tr, snap); hasCond && !matched {
-			return nil, nil, fmt.Errorf("%w: transition %s from %s", ErrTransitionConditionNotMet, transitionEntityID, currentActivityID)
-		}
-	}
-
-	if err := s.repo.setTicketProcessFieldsWith(ctx, tx, ticket.ID, def.Process.EntityID, nextActivityID, userID); err != nil {
-		return nil, nil, err
-	}
-	prevActivityName := activityDisplayName(def, currentActivityID)
-	nextActivityName := activityDisplayName(def, nextActivityID)
-	transitionName := transitionDisplayName(def, transitionEntityID)
-	now := time.Now().UTC()
-	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
-		formatDynamicFieldHistoryName(FieldActivityID, nextActivityID, currentActivityID)); err != nil {
-		return nil, nil, fmt.Errorf("record activity field history: %w", err)
-	}
-	stepMsg := fmt.Sprintf("Process %q: %s -> %s (via %s)", def.Process.Name, prevActivityName, nextActivityName, transitionName)
-	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeProcessStep, stepMsg); err != nil {
-		return nil, nil, fmt.Errorf("record process step history: %w", err)
-	}
-	executed, err := s.executeTransitionActions(ctx, tx, ticket, def, step.TransitionAction, userID)
-	if err != nil {
-		return nil, executed, err
-	}
-	isTerminalNext := len(def.Process.Config.Path[nextActivityID]) == 0
-	if err := s.applyStepSLAFields(ctx, tx, ticket, def, nextActivityID, isTerminalNext, now, userID); err != nil {
 		return nil, executed, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -391,6 +332,86 @@ func (s *Service) stepProcessInternal(
 	}
 	status, err := s.GetTicketProcessForInterface(ctx, ticket.ID, InterfaceAgent)
 	return status, executed, err
+}
+
+// stepProcessInTx performs the read-validate-write of a step on an
+// existing transaction (locking the ticket row, re-reading enrolment,
+// validating the transition, writing process fields/history/actions/SLA).
+// The caller owns commit/rollback, so SubmitActivityDialog can fold the
+// step into the same transaction as its field/article/history writes.
+func (s *Service) stepProcessInTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	ticket *models.Ticket,
+	def *ProcessDefinition,
+	currentActivityID string,
+	transitionEntityID string,
+	userID int,
+) ([]string, error) {
+	if err := lockTicketRow(ctx, tx, s.repo.db, ticket.ID); err != nil {
+		return nil, err
+	}
+	procID, actualCurrentID, err := s.repo.getTicketProcessFieldsWith(ctx, tx, ticket.ID)
+	if err != nil {
+		return nil, err
+	}
+	if procID == "" {
+		return nil, ErrTicketNotInProcess
+	}
+	if procID != def.Process.EntityID {
+		return nil, fmt.Errorf("%w: ticket is enrolled in %s, not %s", ErrInvalidTransition, procID, def.Process.EntityID)
+	}
+	if actualCurrentID == "" {
+		actualCurrentID = def.Process.Config.StartActivity
+	}
+	currentActivityID = actualCurrentID
+
+	stepMap, ok := def.Process.Config.Path[currentActivityID]
+	if !ok {
+		return nil, fmt.Errorf("%w: activity %s has no outgoing transitions", ErrInvalidTransition, currentActivityID)
+	}
+	step, ok := stepMap[transitionEntityID]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s from activity %s", ErrInvalidTransition, transitionEntityID, currentActivityID)
+	}
+	nextActivityID := strings.TrimSpace(step.ActivityEntityID)
+	if nextActivityID == "" {
+		return nil, fmt.Errorf("%w: transition %s has empty target activity", ErrInvalidTransition, transitionEntityID)
+	}
+	if tr := def.Transitions[transitionEntityID]; tr != nil && len(tr.Config.Condition) > 0 {
+		snap, snapErr := s.loadTicketSnapshot(ctx, tx, ticket)
+		if snapErr != nil {
+			return nil, snapErr
+		}
+		if hasCond, matched := evaluateTransition(tr, snap); hasCond && !matched {
+			return nil, fmt.Errorf("%w: transition %s from %s", ErrTransitionConditionNotMet, transitionEntityID, currentActivityID)
+		}
+	}
+
+	if err := s.repo.setTicketProcessFieldsWith(ctx, tx, ticket.ID, def.Process.EntityID, nextActivityID, userID); err != nil {
+		return nil, err
+	}
+	prevActivityName := activityDisplayName(def, currentActivityID)
+	nextActivityName := activityDisplayName(def, nextActivityID)
+	transitionName := transitionDisplayName(def, transitionEntityID)
+	now := time.Now().UTC()
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeDynamicFieldUpdate,
+		formatDynamicFieldHistoryName(FieldActivityID, nextActivityID, currentActivityID)); err != nil {
+		return nil, fmt.Errorf("record activity field history: %w", err)
+	}
+	stepMsg := fmt.Sprintf("Process %q: %s -> %s (via %s)", def.Process.Name, prevActivityName, nextActivityName, transitionName)
+	if err := s.recordHistoryWith(ctx, tx, ticket, userID, now, HistoryTypeProcessStep, stepMsg); err != nil {
+		return nil, fmt.Errorf("record process step history: %w", err)
+	}
+	executed, err := s.executeTransitionActions(ctx, tx, ticket, def, step.TransitionAction, userID)
+	if err != nil {
+		return executed, err
+	}
+	isTerminalNext := len(def.Process.Config.Path[nextActivityID]) == 0
+	if err := s.applyStepSLAFields(ctx, tx, ticket, def, nextActivityID, isTerminalNext, now, userID); err != nil {
+		return executed, err
+	}
+	return executed, nil
 }
 
 func (s *Service) recordHistory(

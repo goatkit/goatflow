@@ -129,52 +129,62 @@ func (s *Service) loadTicketSnapshot(ctx context.Context, q processQuerier, tick
 		INNER JOIN dynamic_field df ON df.id = dfv.field_id
 		WHERE dfv.object_id = ? AND df.object_type = 'Ticket'
 	`), ticket.ID)
-	if dfErr == nil {
-		defer dfRows.Close()
-		for dfRows.Next() {
-			var (
-				name, ftype string
-				vt          sql.NullString
-				vd          sql.NullTime
-				vi          sql.NullInt64
-			)
-			if scanErr := dfRows.Scan(&name, &ftype, &vt, &vd, &vi); scanErr != nil {
-				continue
-			}
-			var val string
-			switch {
-			case ftype == "Checkbox" && vi.Valid:
-				val = strconv.FormatInt(vi.Int64, 10)
-			case (ftype == "Date" || ftype == "DateTime") && vd.Valid:
-				if ftype == "Date" {
-					val = vd.Time.Format("2006-01-02")
-				} else {
-					val = vd.Time.Format("2006-01-02 15:04:05")
-				}
-			case vt.Valid:
-				val = vt.String
-			}
-			if val != "" {
-				snap.add("DynamicField_"+name, val)
-				snap.add(name, val)
-			}
+	if dfErr != nil {
+		return nil, fmt.Errorf("load dynamic field values for ticket %d: %w", ticket.ID, dfErr)
+	}
+	defer dfRows.Close()
+	for dfRows.Next() {
+		var (
+			name, ftype string
+			vt          sql.NullString
+			vd          sql.NullTime
+			vi          sql.NullInt64
+		)
+		if scanErr := dfRows.Scan(&name, &ftype, &vt, &vd, &vi); scanErr != nil {
+			return nil, fmt.Errorf("scan dynamic field value for ticket %d: %w", ticket.ID, scanErr)
 		}
+		var val string
+		switch {
+		case ftype == "Checkbox" && vi.Valid:
+			val = strconv.FormatInt(vi.Int64, 10)
+		case (ftype == "Date" || ftype == "DateTime") && vd.Valid:
+			if ftype == "Date" {
+				val = vd.Time.Format("2006-01-02")
+			} else {
+				val = vd.Time.Format("2006-01-02 15:04:05")
+			}
+		case vt.Valid:
+			val = vt.String
+		}
+		if val != "" {
+			snap.add("DynamicField_"+name, val)
+			snap.add(name, val)
+		}
+	}
+	if err := dfRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate dynamic field values for ticket %d: %w", ticket.ID, err)
 	}
 
 	// Load GoatKit custom field values through q so writes made earlier
 	// in the same transaction are visible to the next action.
 	cfRepo := customfields.NewRepositoryWithDB(s.repo.db)
-	if defs, err := cfRepo.ListDefsWith(ctx, q, customfields.EntityTicket, "", "", true); err == nil && len(defs) > 0 {
+	defs, err := cfRepo.ListDefsWith(ctx, q, customfields.EntityTicket, "", "", true)
+	if err != nil {
+		return nil, fmt.Errorf("load custom field defs for ticket %d: %w", ticket.ID, err)
+	}
+	if len(defs) > 0 {
 		names := make([]string, 0, len(defs))
 		for _, d := range defs {
 			names = append(names, d.Name)
 		}
-		if vals, err := cfRepo.GetValuesWith(ctx, q, customfields.EntityTicket, int64(ticket.ID), names); err == nil {
-			for k, v := range vals {
-				if v != nil {
-					str := scalarString(v)
-					snap.add("CustomField_"+k, str)
-				}
+		vals, err := cfRepo.GetValuesWith(ctx, q, customfields.EntityTicket, int64(ticket.ID), names)
+		if err != nil {
+			return nil, fmt.Errorf("load custom field values for ticket %d: %w", ticket.ID, err)
+		}
+		for k, v := range vals {
+			if v != nil {
+				str := scalarString(v)
+				snap.add("CustomField_"+k, str)
 			}
 		}
 	}
@@ -225,6 +235,17 @@ func buildEvaluatedTransitions(
 	activityID string,
 	ticket *models.Ticket,
 ) ([]AvailableTransition, error) {
+	return buildEvaluatedTransitionsWith(ctx, s, def, activityID, ticket, nil)
+}
+
+func buildEvaluatedTransitionsWith(
+	ctx context.Context,
+	s *Service,
+	def *ProcessDefinition,
+	activityID string,
+	ticket *models.Ticket,
+	q processQuerier,
+) ([]AvailableTransition, error) {
 	transitions := buildAvailableTransitions(def, activityID)
 	if len(transitions) == 0 {
 		return transitions, nil
@@ -245,7 +266,10 @@ func buildEvaluatedTransitions(
 
 		if snap == nil && ticket != nil && s != nil && s.repo != nil {
 			var err error
-			snap, err = s.loadTicketSnapshot(ctx, s.repo.db, ticket)
+			if q == nil {
+				q = s.repo.db
+			}
+			snap, err = s.loadTicketSnapshot(ctx, q, ticket)
 			if err != nil {
 				return nil, err
 			}
@@ -307,11 +331,11 @@ func evaluateConditionGroup(grp map[string]any, snap *ticketSnapshot) bool {
 	}
 	fieldsRaw, ok := lookupMapCI(grp, "Fields")
 	if !ok {
-		return true
+		return false
 	}
 	fieldsMap, ok := fieldsRaw.(map[string]any)
 	if !ok || len(fieldsMap) == 0 {
-		return true
+		return false
 	}
 
 	fieldKeys := make([]string, 0, len(fieldsMap))
@@ -373,6 +397,9 @@ func evaluateFieldMatcher(fieldKey string, matcher map[string]any, snap *ticketS
 		return false
 	case "contains":
 		needle := strings.ToLower(expected)
+		if needle == "" {
+			return false
+		}
 		for _, c := range candidates {
 			if strings.Contains(strings.ToLower(c), needle) {
 				return true
@@ -421,12 +448,15 @@ func evaluateFieldMatcher(fieldKey string, matcher map[string]any, snap *ticketS
 		}
 		return false
 	default: // "string" or OTRS default exact match
+		// Absent (no candidate values) is not the same as a present empty
+		// value: a String matcher never matches an absent field, even when
+		// the expected value is empty. Use the "empty" operator for that.
 		for _, c := range candidates {
 			if strings.EqualFold(c, expected) {
 				return true
 			}
 		}
-		return len(candidates) == 0 && expected == ""
+		return false
 	}
 }
 

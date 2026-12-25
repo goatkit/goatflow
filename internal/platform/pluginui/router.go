@@ -153,7 +153,9 @@ func registerOneUI(eng *gin.Engine, ui PluginUI, repo *Repository, caller Plugin
 		case "PATCH":
 			group.PATCH(path, handler)
 		default:
-			group.GET(path, handler)
+			// Never silently downgrade an unknown method to GET: the
+			// handler would serve state-changing routes as reads.
+			return fmt.Errorf("unsupported route method %q for plugin UI %q", method, ui.FullID)
 		}
 	}
 

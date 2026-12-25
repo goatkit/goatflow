@@ -6,9 +6,7 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -22,8 +20,6 @@ import (
 const pluginVersion = "1.0.0"
 
 func main() {}
-
-var tokenSeq int64
 
 var manifestJSON = `{
   "name": "calendar",
@@ -622,14 +618,6 @@ func ensureNotifySentColumn() {
 	_, _ = dbExec("ALTER TABLE calendar_appointment ADD COLUMN notify_sent SMALLINT NOT NULL DEFAULT 0")
 }
 
-func generateSaltToken(prefix string) string {
-	tokenSeq++
-	now := hostNow()
-	seed := fmt.Sprintf("%s|%s|%d", prefix, now.Format(time.RFC3339Nano), tokenSeq)
-	sum := sha256.Sum256([]byte(seed))
-	return hex.EncodeToString(sum[:])[:32]
-}
-
 func constTimeEqual(a, b string) bool {
 	if len(a) == 0 || len(a) != len(b) {
 		return false
@@ -846,7 +834,32 @@ func handleAPIOptions(args map[string]any) string {
 	if err != nil {
 		return errJSON(500, err.Error())
 	}
-	users, err := dbQuery("SELECT id, login, first_name, last_name FROM users WHERE valid_id = 1 ORDER BY login")
+	// Resolve the caller's groups once for a non-admin: queues, users and
+	// tickets below are all scoped to them. (Previously the user list was
+	// returned unfiltered, leaking every agent's login and names.)
+	var perms map[int64]string
+	if !isAdmin {
+		perms, err = loadUserGroupPerms(userID)
+		if err != nil {
+			return errJSON(500, err.Error())
+		}
+	}
+	var users []map[string]any
+	if isAdmin {
+		users, err = dbQuery("SELECT id, login, first_name, last_name FROM users WHERE valid_id = 1 ORDER BY login")
+	} else if len(perms) > 0 {
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(perms)), ",")
+		var groupArgs []any
+		for gid := range perms {
+			groupArgs = append(groupArgs, gid)
+		}
+		users, err = dbQuery(`SELECT u.id, u.login, u.first_name, u.last_name
+			FROM users u JOIN group_user gu ON gu.user_id = u.id
+			WHERE u.valid_id = 1 AND gu.group_id IN (`+ph+`)
+			GROUP BY u.id, u.login, u.first_name, u.last_name ORDER BY u.login`, groupArgs...)
+	} else {
+		users = []map[string]any{}
+	}
 	if err != nil {
 		return errJSON(500, err.Error())
 	}
@@ -858,10 +871,6 @@ func handleAPIOptions(args map[string]any) string {
 	// limit first starved agents whose queues hold no recent tickets.
 	var visibleGroupIDs []any
 	if !isAdmin {
-		perms, err := loadUserGroupPerms(userID)
-		if err != nil {
-			return errJSON(500, err.Error())
-		}
 		var visibleQueues []map[string]any
 		for _, q := range queues {
 			gid := asInt64(q["group_id"])
@@ -2329,15 +2338,6 @@ func syncCalendarEscalations(rec calendarRecord, actingUserID int64) (int, int, 
 }
 
 // --- RFC 5545 iCal Export & Subscription ---
-
-func icsEscape(s string) string {
-	s = strings.ReplaceAll(s, "\\", "\\\\")
-	s = strings.ReplaceAll(s, "\r\n", "\\n")
-	s = strings.ReplaceAll(s, "\n", "\\n")
-	s = strings.ReplaceAll(s, ";", "\\;")
-	s = strings.ReplaceAll(s, ",", "\\,")
-	return s
-}
 
 func writeICSLine(b *strings.Builder, line string) {
 	// Fold at 75 octets per RFC 5545 §3.1, on rune boundaries.

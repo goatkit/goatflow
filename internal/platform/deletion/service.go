@@ -181,6 +181,9 @@ func (s *Service) SetRetention(entityType string, days int) {
 // recycle-bin insert) rolls the entity back instead of leaving it
 // anonymised but restorable-free.
 func (s *Service) SoftDelete(ctx context.Context, entityType string, entityID int64, userID int, reason string) error {
+	if existing, err := s.repo.GetRecycleBinEntry(entityType, entityID, organisation.OrgIDFromContext(ctx)); err == nil && existing != nil {
+		return nil // already soft-deleted; idempotent
+	}
 	db, err := s.serviceDB()
 	if err != nil {
 		return err
@@ -563,10 +566,7 @@ func (s *Service) hardDeleteEntity(ctx context.Context, entityType string, entit
 		return execInTx(ctx, db, entityID, "DELETE FROM customer_user WHERE id = ?")
 
 	case EntityAgent:
-		return execInTx(ctx, db, entityID,
-			"DELETE FROM group_user WHERE user_id = ?",
-			"DELETE FROM users WHERE id = ?",
-		)
+		return hardDeleteAgent(ctx, db, entityID)
 
 	case EntityQueue:
 		return hardDeleteQueue(ctx, db, entityID)
@@ -594,6 +594,33 @@ func execInTx(ctx context.Context, db *sql.DB, entityID int64, stmts ...string) 
 		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(stmt), entityID); err != nil {
 			return err
 		}
+	}
+	return tx.Commit()
+}
+
+func hardDeleteAgent(ctx context.Context, db *sql.DB, entityID int64) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var systemID int64
+	if err := tx.QueryRowContext(ctx, database.ConvertPlaceholders("SELECT id FROM users WHERE login = ? LIMIT 1"), "system").Scan(&systemID); err != nil {
+		systemID = 1
+	}
+	if systemID == entityID {
+		return fmt.Errorf("refusing to hard-delete the system user")
+	}
+	for _, tbl := range []string{"ticket", "article"} {
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders("UPDATE "+tbl+" SET create_by = ?, change_by = ? WHERE create_by = ? OR change_by = ?"), systemID, systemID, entityID, entityID); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders("DELETE FROM group_user WHERE user_id = ?"), entityID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders("DELETE FROM users WHERE id = ?"), entityID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

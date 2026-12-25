@@ -11,8 +11,15 @@ import (
 	"github.com/goatkit/goatflow/internal/history"
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/constants"
+	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/lookups"
 	"github.com/goatkit/goatflow/internal/repository"
+)
+
+var (
+	ErrInvalidPriority = errors.New("invalid ticket priority")
+	ErrInvalidType     = errors.New("invalid ticket type")
+	ErrInvalidUser     = errors.New("invalid user")
 )
 
 type TicketService interface {
@@ -65,6 +72,17 @@ type CreateTicketInput struct {
 	CustomerUserID                string
 }
 
+func lookupValidID(ctx context.Context, db interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, table string, id int) error {
+	var validID int
+	err := db.QueryRowContext(ctx, database.ConvertPlaceholders("SELECT valid_id FROM "+table+" WHERE id = ?"), id).Scan(&validID)
+	if err != nil || validID != 1 {
+		return fmt.Errorf("%s %d not found or invalid", table, id)
+	}
+	return nil
+}
+
 func (s *ticketService) Create(ctx context.Context, in CreateTicketInput) (*models.Ticket, error) {
 	if in.Title == "" {
 		return nil, errors.New("title required")
@@ -94,6 +112,19 @@ func (s *ticketService) Create(ctx context.Context, in CreateTicketInput) (*mode
 		return nil, err
 	} else if !ok {
 		return nil, errors.New("invalid queue")
+	}
+	if err := lookupValidID(ctx, s.repo.GetDB(), "ticket_priority", in.PriorityID); err != nil {
+		return nil, fmt.Errorf("%w %d", ErrInvalidPriority, in.PriorityID)
+	}
+	if in.TypeID > 0 {
+		if err := lookupValidID(ctx, s.repo.GetDB(), "ticket_type", in.TypeID); err != nil {
+			return nil, fmt.Errorf("%w %d", ErrInvalidType, in.TypeID)
+		}
+	}
+	if in.UserID > 0 {
+		if err := lookupValidID(ctx, s.repo.GetDB(), "users", in.UserID); err != nil {
+			return nil, fmt.Errorf("%w %d", ErrInvalidUser, in.UserID)
+		}
 	}
 
 	stateTypeName := ""

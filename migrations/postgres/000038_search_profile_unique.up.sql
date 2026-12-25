@@ -5,7 +5,7 @@
 -- Drop exact duplicates first (keeping the first row per key) so the key
 -- can be added on existing data.
 DELETE FROM search_profile a USING search_profile b
-WHERE a.ctid < b.ctid
+WHERE a.ctid > b.ctid
   AND a.login IS NOT DISTINCT FROM b.login
   AND a.profile_name IS NOT DISTINCT FROM b.profile_name
   AND a.profile_key IS NOT DISTINCT FROM b.profile_key

@@ -271,16 +271,21 @@ func archivedFilter(includeArchived bool) string {
 }
 
 // isUniqueTNError detects a unique constraint violation on the ticket number.
+// Driver messages vary in case and wording: MySQL reports Error 1062
+// ("Duplicate entry ... for key 'ticket.tn'"), SQLite reports
+// "UNIQUE constraint failed: ticket.tn", and PostgreSQL reports SQLSTATE
+// 23505 ("duplicate key value violates unique constraint ...tn..."). Match
+// case-insensitively on the driver code or on unique/duplicate + tn.
 func isUniqueTNError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, sql.ErrNoRows) {
 		return false
 	}
-	msg := err.Error()
-	if strings.Contains(msg, "unique") && strings.Contains(msg, "tn") {
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "1062") || strings.Contains(msg, "23505") {
 		return true
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return false
+	if strings.Contains(msg, "tn") && (strings.Contains(msg, "unique") || strings.Contains(msg, "duplicate")) {
+		return true
 	}
 	return false
 }
@@ -327,8 +332,8 @@ func (r *TicketRepository) GetByID(id uint) (*models.Ticket, error) {
 		&ticket.ChangeBy,
 	)
 
-	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("ticket not found")
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("ticket not found: %w", err)
 	}
 
 	return &ticket, err
@@ -376,8 +381,8 @@ func (r *TicketRepository) GetByTN(tn string) (*models.Ticket, error) {
 		&ticket.ChangeBy,
 	)
 
-	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("ticket not found")
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("ticket not found: %w", err)
 	}
 
 	return &ticket, err
@@ -1104,8 +1109,8 @@ func (r *TicketRepository) GetByTicketNumber(ticketNumber string) (*models.Ticke
 		&ticket.ChangeBy,
 	)
 
-	if err == sql.ErrNoRows {
-		return nil, fmt.Errorf("ticket not found")
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("ticket not found: %w", err)
 	}
 
 	return &ticket, err
@@ -1268,7 +1273,36 @@ func historyTypeIDWith(ctx context.Context, q historyQuerier, name string) (int,
 		return 0, fmt.Errorf("history type lookup: %w", err)
 	}
 	now := time.Now().UTC()
-	if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
+	// On a transaction, guard the insert with a savepoint: a duplicate-key
+	// failure aborts the whole transaction on PostgreSQL, so roll back to
+	// the savepoint before re-selecting the concurrently-created row,
+	// leaving the caller's transaction usable.
+	const savepoint = "history_type_insert"
+	if _, ok := q.(*sql.Tx); ok {
+		// sql-converted: savepoint name is an internal constant, not user input
+		if _, spErr := q.ExecContext(ctx, "SAVEPOINT "+savepoint); spErr != nil {
+			return 0, fmt.Errorf("history type %q savepoint: %w", name, spErr)
+		}
+		if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
+			INSERT INTO ticket_history_type (name, valid_id, create_time, create_by, change_time, change_by)
+			VALUES (?, 1, ?, 1, ?, 1)`), name, now, now); err != nil {
+			// sql-converted: savepoint name is an internal constant, not user input
+			_, _ = q.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savepoint)
+			if err2 := q.QueryRowContext(ctx, database.ConvertPlaceholders(
+				`SELECT id FROM ticket_history_type WHERE LOWER(name) = LOWER(?)`), name).Scan(&id); err2 == nil && id > 0 {
+				// sql-converted: savepoint name is an internal constant, not user input
+				_, _ = q.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint)
+				return id, nil
+			}
+			// sql-converted: savepoint name is an internal constant, not user input
+			_, _ = q.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint)
+			return 0, fmt.Errorf("create history type %q: %w", name, err)
+		}
+		// sql-converted: savepoint name is an internal constant, not user input
+		if _, relErr := q.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint); relErr != nil {
+			return 0, fmt.Errorf("history type %q release savepoint: %w", name, relErr)
+		}
+	} else if _, err := q.ExecContext(ctx, database.ConvertPlaceholders(`
 		INSERT INTO ticket_history_type (name, valid_id, create_time, create_by, change_time, change_by)
 		VALUES (?, 1, ?, 1, ?, 1)`), name, now, now); err != nil {
 		// Race with a concurrent create: fall back to re-selecting.

@@ -2,7 +2,11 @@ package loader
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -616,16 +620,86 @@ func (l *Loader) startPlugin(ctx context.Context, name string, declared *plugin.
 	return start(ctx, resolved)
 }
 
+// verifyBytes checks data — the exact bytes read from path — against
+// path+".sig" when signatures are required. Verifying the in-memory bytes
+// rather than re-reading path closes the TOCTOU window between a Check
+// and the subsequent load/exec of a possibly replaced file.
+func (l *Loader) verifyBytes(path string, data []byte) error {
+	if !l.verifier.Required {
+		return nil
+	}
+	sigData, err := os.ReadFile(signing.DefaultSignaturePath(path)) // #nosec G304 -- .sig path is the plugin file + ".sig"
+	if err != nil {
+		return fmt.Errorf("%w: %s is not signed (no %s) and plugin signatures are required; "+
+			"set GOATFLOW_REQUIRE_SIGNATURES=0 only on a development system", signing.ErrUntrusted, filepath.Base(path), filepath.Base(signing.DefaultSignaturePath(path)))
+	}
+	signature, err := hex.DecodeString(strings.TrimSpace(string(sigData)))
+	if err != nil {
+		return fmt.Errorf("invalid signature format: %w", err)
+	}
+	if len(signature) != ed25519.SignatureSize {
+		return fmt.Errorf("invalid signature length: expected %d, got %d", ed25519.SignatureSize, len(signature))
+	}
+	hash := sha256.Sum256(data)
+	for _, key := range l.verifier.Keys {
+		if ed25519.Verify(key, hash[:], signature) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: no matching trusted key", signing.ErrUntrusted)
+}
+
+// readVerified reads path once and verifies the signature over those
+// exact bytes, so the caller loads only verified content.
+func (l *Loader) readVerified(path string) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- plugin path discovered under the host-configured plugin dir
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := l.verifyBytes(path, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // startGRPC starts a gRPC plugin process under its resolved limits. The
-// binary's signature is checked before every start (boot, upload, hot reload
-// and health-check restart all come through here).
+// binary's signature is checked over the exact bytes loaded, before every
+// start (boot, upload, hot reload and health-check restart all come
+// through here).
 func (l *Loader) startGRPC(ctx context.Context, binaryPath string, manifest *PluginManifest) (plugin.Plugin, error) {
 	return l.startPlugin(ctx, manifest.Name, manifest.Resources, plugin.ResourcePolicy.Launch,
 		func(_ context.Context, policy plugin.ResourcePolicy) (plugin.Plugin, error) {
-			if err := l.verifier.Check(binaryPath); err != nil {
+			data, err := l.readVerified(binaryPath)
+			if err != nil {
 				return nil, fmt.Errorf("signature check failed for %s: %w", manifest.Name, err)
 			}
-			gp, err := grpc.LoadGRPCPlugin(binaryPath, manifest.Name, policy)
+			// The plugin is exec'd by path, so materialise the verified
+			// bytes to a private temp file and exec that; the original
+			// path is never re-read after verification. The temp file is
+			// removed once the process has spawned (Linux keeps the
+			// unlinked image alive for the running process).
+			tmp, err := os.CreateTemp("", "goatflow-plugin-*")
+			if err != nil {
+				return nil, fmt.Errorf("stage verified plugin binary: %w", err)
+			}
+			defer func() { _ = os.Remove(tmp.Name()) }()
+			if _, err := tmp.Write(data); err != nil {
+				_ = tmp.Close()
+				return nil, fmt.Errorf("stage verified plugin binary: %w", err)
+			}
+			if err := tmp.Chmod(0o700); err != nil {
+				_ = tmp.Close()
+				return nil, fmt.Errorf("stage verified plugin binary: %w", err)
+			}
+			if err := tmp.Close(); err != nil {
+				return nil, fmt.Errorf("stage verified plugin binary: %w", err)
+			}
+			gp, err := grpc.LoadGRPCPlugin(tmp.Name(), manifest.Name, policy)
 			if err != nil {
 				return nil, err
 			}
@@ -648,15 +722,16 @@ func wasmLaunchLimits(policy plugin.ResourcePolicy) plugin.LaunchLimits {
 }
 
 // startWASM loads a WASM module under its resolved limits, checking its
-// signature before every load. name is what the loader knows the plugin as
-// before the module reports its own.
+// signature over the exact bytes loaded. name is what the loader knows
+// the plugin as before the module reports its own.
 func (l *Loader) startWASM(ctx context.Context, name, path string) (plugin.Plugin, error) {
 	return l.startPlugin(ctx, name, nil, wasmLaunchLimits,
 		func(ctx context.Context, policy plugin.ResourcePolicy) (plugin.Plugin, error) {
-			if err := l.verifier.Check(path); err != nil {
+			data, err := l.readVerified(path)
+			if err != nil {
 				return nil, fmt.Errorf("signature check failed for WASM plugin %s: %w", filepath.Base(path), err)
 			}
-			wp, err := wasm.LoadFromFile(ctx, path,
+			wp, err := wasm.Load(ctx, data,
 				wasm.WithMemoryLimitMB(policy.Launch().MemoryMB),
 				wasm.WithCallTimeout(plugin.LimitDuration(policy.CallTimeout, plugin.DefaultCallTimeout)))
 			if err != nil {

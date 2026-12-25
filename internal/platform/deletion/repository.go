@@ -165,7 +165,7 @@ func (r *Repository) RemoveFromRecycleBinCtx(ctx context.Context, q querier, ent
 	if err != nil {
 		return fmt.Errorf("remove from recycle bin: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
+	if n, _ := res.RowsAffected(); n < 1 {
 		return fmt.Errorf("remove from recycle bin: entry %s/%d not found or already removed", entityType, entityID)
 	}
 	return nil

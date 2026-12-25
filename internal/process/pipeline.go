@@ -399,30 +399,38 @@ func (s *Service) CreatePipeline(ctx context.Context, req PipelineCreateRequest,
 		}
 	}
 
+	// All upserts in one transaction: a failure mid-way must not leave a
+	// half-built pipeline (orphan activities/transitions without the
+	// process row, or vice versa).
+	tx, err := s.repo.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	for i := range activities {
 		act := activities[i]
-		if err := s.repo.UpsertActivity(ctx, &act, userID); err != nil {
+		if err := s.repo.UpsertActivityWith(ctx, tx, &act, userID); err != nil {
 			return nil, fmt.Errorf("upsert pipeline stage %s: %w", act.EntityID, err)
 		}
-		if err := s.repo.SetEntitySync(ctx, EntityTypeActivity, act.EntityID, "active"); err != nil {
+		if err := s.repo.SetEntitySyncWith(ctx, tx, EntityTypeActivity, act.EntityID, "active"); err != nil {
 			return nil, err
 		}
 	}
 	for i := range transitions {
 		tr := transitions[i]
-		if err := s.repo.UpsertTransition(ctx, &tr, userID); err != nil {
+		if err := s.repo.UpsertTransitionWith(ctx, tx, &tr, userID); err != nil {
 			return nil, fmt.Errorf("upsert pipeline transition %s: %w", tr.EntityID, err)
 		}
-		if err := s.repo.SetEntitySync(ctx, EntityTypeTransition, tr.EntityID, "active"); err != nil {
+		if err := s.repo.SetEntitySyncWith(ctx, tx, EntityTypeTransition, tr.EntityID, "active"); err != nil {
 			return nil, err
 		}
 	}
 	for i := range actions {
 		ta := actions[i]
-		if err := s.repo.UpsertTransitionAction(ctx, &ta, userID); err != nil {
+		if err := s.repo.UpsertTransitionActionWith(ctx, tx, &ta, userID); err != nil {
 			return nil, fmt.Errorf("upsert pipeline action %s: %w", ta.EntityID, err)
 		}
-		if err := s.repo.SetEntitySync(ctx, EntityTypeTransitionAction, ta.EntityID, "active"); err != nil {
+		if err := s.repo.SetEntitySyncWith(ctx, tx, EntityTypeTransitionAction, ta.EntityID, "active"); err != nil {
 			return nil, err
 		}
 	}
@@ -438,17 +446,20 @@ func (s *Service) CreatePipeline(ctx context.Context, req PipelineCreateRequest,
 			Path:          path,
 		},
 	}
-	if err := s.repo.UpsertProcess(ctx, &proc, userID); err != nil {
+	if err := s.repo.UpsertProcessWith(ctx, tx, &proc, userID); err != nil {
 		return nil, fmt.Errorf("upsert pipeline process %s: %w", procID, err)
 	}
-	if err := s.repo.SetEntitySync(ctx, EntityTypeProcess, procID, "active"); err != nil {
+	if err := s.repo.SetEntitySyncWith(ctx, tx, EntityTypeProcess, procID, "active"); err != nil {
 		return nil, err
 	}
-	if err := s.repo.SetProcessPreference(ctx, procID, PrefPipelineMode, "true"); err != nil {
+	if err := setProcessPreferenceWith(ctx, tx, procID, PrefPipelineMode, "true"); err != nil {
 		return nil, err
 	}
-	if err := s.repo.SetProcessPreference(ctx, procID, PrefPipelineStageOrder, strings.Join(stageIDs, ",")); err != nil {
+	if err := setProcessPreferenceWith(ctx, tx, procID, PrefPipelineStageOrder, strings.Join(stageIDs, ",")); err != nil {
 		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit pipeline %s: %w", procID, err)
 	}
 
 	return &ImportResult{

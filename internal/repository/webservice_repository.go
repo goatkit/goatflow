@@ -339,19 +339,21 @@ func (r *WebserviceRepository) RestoreFromHistory(ctx context.Context, historyID
 		return fmt.Errorf("failed to get history entry: %w", err)
 	}
 
-	// Update the current config with the historical config
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin restore transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	now := time.Now()
 	query := database.ConvertPlaceholders(`
 		UPDATE gi_webservice_config
 		SET config = ?, change_time = ?, change_by = ?
 		WHERE id = ?
 	`)
-
-	result, err := r.db.ExecContext(ctx, query, history.Config, now, userID, history.ConfigID)
+	result, err := tx.ExecContext(ctx, query, history.Config, now, userID, history.ConfigID)
 	if err != nil {
 		return err
 	}
-
 	affected, err := result.RowsAffected()
 	if err != nil {
 		return err
@@ -359,13 +361,10 @@ func (r *WebserviceRepository) RestoreFromHistory(ctx context.Context, historyID
 	if affected == 0 {
 		return sql.ErrNoRows
 	}
-
-	// Create new history entry for the restore action
-	if err := r.createHistoryEntry(ctx, history.ConfigID, history.Config, userID); err != nil {
-		_ = err
+	if err := r.createHistoryEntryWith(ctx, tx, history.ConfigID, history.Config, userID); err != nil {
+		return fmt.Errorf("record restore history: %w", err)
 	}
-
-	return nil
+	return tx.Commit()
 }
 
 // parseConfig parses the raw YAML config into structured data.
