@@ -34,6 +34,7 @@ type fakeHost struct {
 	permRows     map[int64][]map[string]any // userID -> group_user/group_role rows
 	tickets      []map[string]any
 	users        []map[string]any
+	userEmails   map[int64]string // userID -> UserEmail preference
 	groups       []map[string]any
 	queues       []map[string]any
 
@@ -48,6 +49,7 @@ func newFakeHost() *fakeHost {
 	return &fakeHost{
 		now:        fakeNow,
 		permRows:   map[int64][]map[string]any{},
+		userEmails: map[int64]string{},
 		failEmail:  map[string]bool{},
 		nextCalID:  100,
 		nextApptID: 1000,
@@ -102,6 +104,12 @@ func (f *fakeHost) seedAppointment(id int64, calID int64, start, end string) {
 
 func (f *fakeHost) seedUser(id int64, login string) {
 	f.users = append(f.users, map[string]any{"id": id, "login": login, "first_name": "First", "last_name": "Last", "valid_id": int64(1)})
+}
+
+// seedUserEmail records the user's UserEmail preference, the address the
+// reminder job resolves when the login is not itself an email address.
+func (f *fakeHost) seedUserEmail(id int64, email string) {
+	f.userEmails[id] = email
 }
 
 func (f *fakeHost) seedTicket(id int64, queueID int64, esc map[string]int64) {
@@ -271,6 +279,16 @@ func (f *fakeHost) Query(query string, args ...any) ([]map[string]any, error) {
 				continue
 			}
 			out = append(out, copyRow(tk))
+		}
+		return out, nil
+	case strings.Contains(q, "SELECT user_id, preferences_value FROM user_preferences"):
+		var out []map[string]any
+		for _, u := range f.users {
+			if intInArgs(asInt64(u["id"]), args) && asInt64(u["valid_id"]) == 1 {
+				if email, ok := f.userEmails[asInt64(u["id"])]; ok {
+					out = append(out, map[string]any{"user_id": u["id"], "preferences_value": email})
+				}
+			}
 		}
 		return out, nil
 	case strings.Contains(q, "SELECT id, login FROM users"):

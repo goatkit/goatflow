@@ -67,9 +67,35 @@ type fixture struct {
 	queue   string
 }
 
+// purgeStaleRules removes notification rules left by earlier runs of this
+// package whose cleanup never ran (killed process, failed cleanup). loadRules
+// reads every valid rule, so a leftover rule would fire on this test's
+// tickets. Fixture rules are named uniq("Rule "): "Rule" followed by digits
+// only, which no other package's rules use.
+func purgeStaleRules(t *testing.T, db *sql.DB) {
+	t.Helper()
+	rows, err := db.Query(database.ConvertPlaceholders(
+		`SELECT id FROM notification_event WHERE name LIKE ? AND name NOT LIKE ?`), "Rule%", "% %")
+	require.NoError(t, err)
+	var ids []int
+	for rows.Next() {
+		var id int
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	for _, id := range ids {
+		exec(t, db, `DELETE FROM notification_event_message WHERE notification_id = ?`, id)
+		exec(t, db, `DELETE FROM notification_event_item WHERE notification_id = ?`, id)
+		exec(t, db, `DELETE FROM notification_event WHERE id = ?`, id)
+	}
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	db := testDB(t)
+	purgeStaleRules(t, db)
 	now := time.Now()
 	f := &fixture{db: db, queue: uniq("NEQueue")}
 	f.groupID = mustID(t)(database.GetAdapter().InsertWithReturning(db, database.ConvertPlaceholders(`
@@ -203,6 +229,10 @@ func (f *fixture) article(t *testing.T, ticketID int64, senderTypeID, createBy i
 		INSERT INTO article (ticket_id, article_sender_type_id, communication_channel_id,
 		is_visible_for_customer, create_time, create_by, change_time, change_by)
 		VALUES (?, ?, 1, 1, ?, ?, ?, ?) RETURNING id`), ticketID, senderTypeID, now, createBy, now, createBy))
+	t.Cleanup(func() {
+		exec(t, f.db, `DELETE FROM article_data_mime WHERE article_id = ?`, id)
+		exec(t, f.db, `DELETE FROM article WHERE id = ?`, id)
+	})
 	exec(t, f.db, `INSERT INTO article_data_mime (article_id, a_from, a_subject, a_body, a_content_type, incoming_time,
 		create_time, create_by, change_time, change_by) VALUES (?, 'someone@example.com', ?, ?, 'text/plain', 0, ?, 1, ?, 1)`,
 		id, subject, []byte(body), now, now)
@@ -281,8 +311,12 @@ func settle(t *testing.T, svc *Service) int {
 // caughtUp returns a service that has evaluated every row present now. The
 // cursors persist in gk_notification_event_cursor, so rows written by
 // earlier tests would otherwise be evaluated against this test's rules.
+// Drop them first: the first RunOnce re-initialises each cursor to the
+// current maximum, so pre-existing rows are never replayed, however stale
+// the cursor was.
 func caughtUp(t *testing.T, db *sql.DB) *Service {
 	t.Helper()
+	exec(t, db, `DELETE FROM gk_notification_event_cursor`)
 	svc := NewService(db, quietLogger())
 	settle(t, svc)
 	return svc
@@ -303,12 +337,16 @@ func TestTicketCreateNotifiesOwnerCustomerAndAddressesInTheirLanguage(t *testing
 	owner := f.agent(t, "Olga", "de", "rw")
 	creator := f.agent(t, "Carl", "", "rw")
 	custLogin, custEmail := f.customer(t, "Jane")
+	// Unique per run: a hardcoded address would match mail_queue rows
+	// left by earlier runs whose cleanup never ran.
+	leads := uniq("Leads") + "@example.com"
+	oncall := uniq("oncall") + "@example.com"
 	f.rule(t, ruleSpec{
 		items: map[string][]string{
 			"Events":         {"TicketCreate"},
 			"QueueID":        {fmt.Sprint(f.queueID)},
 			"Recipients":     {"AgentOwner", "Customer"},
-			"RecipientEmail": {"Leads@Example.com, oncall@example.com"},
+			"RecipientEmail": {leads + ", " + oncall},
 		},
 		messages: map[string][2]string{
 			"en": {"[<OTRS_TICKET_TicketNumber>] New: <OTRS_TICKET_Title>",
@@ -321,7 +359,7 @@ func TestTicketCreateNotifiesOwnerCustomerAndAddressesInTheirLanguage(t *testing
 	f.article(t, ticketID, 3, 1, "Help", "first line\nsecond line")
 	assert.Equal(t, 4, settle(t, svc))
 
-	got := f.mails(t, owner.email, custEmail, "Leads@Example.com", "oncall@example.com")
+	got := f.mails(t, owner.email, custEmail, leads, oncall)
 	require.Len(t, got, 4)
 	byTo := map[string]sent{}
 	for _, s := range got {
@@ -340,16 +378,16 @@ func TestTicketCreateNotifiesOwnerCustomerAndAddressesInTheirLanguage(t *testing
 	assert.Equal(t, "["+tn+"] New: Printer on fire", en.subject)
 	assert.Equal(t, "Hello Jane,\nqueue "+f.queue+", customer Jane, by Carl.\nfirst line\n-", en.body)
 
-	extra := byTo["Leads@Example.com"]
+	extra := byTo[leads]
 	assert.True(t, strings.HasPrefix(extra.body, "Hello ,"), "plain addresses have no name: %q", extra.body)
-	assert.Contains(t, byTo, "oncall@example.com")
+	assert.Contains(t, byTo, oncall)
 
 	assert.Equal(t, 3, historyCount(t, f.db, ticketID, "SendAgentNotification"), "owner and the two addresses")
 	assert.Equal(t, 1, historyCount(t, f.db, ticketID, "SendCustomerNotification"))
 
 	// Exactly once: later cycles queue nothing for the same rows.
 	assert.Equal(t, 0, settle(t, svc))
-	assert.Len(t, f.mails(t, owner.email, custEmail, "Leads@Example.com", "oncall@example.com"), 4)
+	assert.Len(t, f.mails(t, owner.email, custEmail, leads, oncall), 4)
 }
 
 func TestFiltersValidityActorAndPermissionsLimitRecipients(t *testing.T) {
@@ -378,7 +416,7 @@ func TestFiltersValidityActorAndPermissionsLimitRecipients(t *testing.T) {
 	}, messages: en})
 	// Owner caused the event: not notified about their own action.
 	f.rule(t, ruleSpec{items: map[string][]string{
-		"Events": {"TicketCreate"}, "Recipients": {"AgentOwner"},
+		"Events": {"TicketCreate"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentOwner"},
 	}, messages: en})
 
 	f.ticket(t, "Filtered", owner.id, "", owner.id)
@@ -401,13 +439,13 @@ func TestHistoryEventsAndGroupRecipients(t *testing.T) {
 	en := func(s string) map[string][2]string { return map[string][2]string{"en": {s, "<OTRS_TICKET_State>"}} }
 
 	f.rule(t, ruleSpec{items: map[string][]string{
-		"Events": {"TicketStateUpdate"}, "Recipients": {"AgentWritePermissions"},
+		"Events": {"TicketStateUpdate"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentWritePermissions"},
 	}, messages: en("state")})
 	f.rule(t, ruleSpec{items: map[string][]string{
-		"Events": {"NotificationMove"}, "Recipients": {"AgentMyQueues"},
+		"Events": {"NotificationMove"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentMyQueues"},
 	}, messages: en("moved")})
 	f.rule(t, ruleSpec{items: map[string][]string{
-		"Events": {"TicketOwnerUpdate"}, "RecipientGroups": {fmt.Sprint(f.groupID)},
+		"Events": {"TicketOwnerUpdate"}, "QueueID": {fmt.Sprint(f.queueID)}, "RecipientGroups": {fmt.Sprint(f.groupID)},
 	}, messages: en("owner")})
 
 	ticketID := f.ticket(t, "History", owner.id, "", 1)
@@ -437,10 +475,10 @@ func TestEscalationMetaEventFiresOncePerCheck(t *testing.T) {
 	svc := caughtUp(t, f.db)
 	owner := f.agent(t, "Owner", "", "rw")
 	f.rule(t, ruleSpec{items: map[string][]string{
-		"Events": {"NotificationEscalation"}, "Recipients": {"AgentOwner"},
+		"Events": {"NotificationEscalation"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentOwner"},
 	}, messages: map[string][2]string{"en": {"escalated <OTRS_EVENT>", "-"}}})
 	f.rule(t, ruleSpec{items: map[string][]string{
-		"Events": {"EscalationSolutionTimeStart"}, "Recipients": {"AgentOwner"},
+		"Events": {"EscalationSolutionTimeStart"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentOwner"},
 	}, messages: map[string][2]string{"en": {"solution <OTRS_EVENT>", "-"}}})
 
 	ticketID := f.ticket(t, "Late", owner.id, "", 1)
@@ -463,7 +501,7 @@ func TestArticleFiltersAndHTMLEscaping(t *testing.T) {
 	owner := f.agent(t, "Owner", "", "rw")
 	f.rule(t, ruleSpec{
 		items: map[string][]string{
-			"Events": {"ArticleCreate"}, "ArticleSenderTypeID": {"3"}, "ArticleSubjectMatch": {"URGENT"},
+			"Events": {"ArticleCreate"}, "QueueID": {fmt.Sprint(f.queueID)}, "ArticleSenderTypeID": {"3"}, "ArticleSubjectMatch": {"URGENT"},
 			"Recipients": {"AgentOwner"},
 		},
 		messages:    map[string][2]string{"en": {"Re: <OTRS_CUSTOMER_SUBJECT>", "<p><OTRS_TICKET_Title></p>&lt;OTRS_CUSTOMER_BODY&gt;"}},
@@ -488,7 +526,7 @@ func TestSubjectCannotInjectHeaders(t *testing.T) {
 	f := newFixture(t)
 	svc := caughtUp(t, f.db)
 	owner := f.agent(t, "Owner", "", "rw")
-	f.rule(t, ruleSpec{items: map[string][]string{"Events": {"ArticleCreate"}, "Recipients": {"AgentOwner"}},
+	f.rule(t, ruleSpec{items: map[string][]string{"Events": {"ArticleCreate"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentOwner"}},
 		messages: map[string][2]string{"en": {"<OTRS_CUSTOMER_SUBJECT>", "x"}}})
 	ticketID := f.ticket(t, "T", owner.id, "", 1)
 	settle(t, svc)
@@ -506,7 +544,7 @@ func TestOncePerDay(t *testing.T) {
 	svc := caughtUp(t, f.db)
 	owner := f.agent(t, "Owner", "", "rw")
 	f.rule(t, ruleSpec{items: map[string][]string{
-		"Events": {"TicketStateUpdate"}, "Recipients": {"AgentOwner"}, "OncePerDay": {"1"},
+		"Events": {"TicketStateUpdate"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentOwner"}, "OncePerDay": {"1"},
 	}, messages: map[string][2]string{"en": {"s", "b"}}})
 	ticketID := f.ticket(t, "Daily", owner.id, "", 1)
 	settle(t, svc)
@@ -522,7 +560,7 @@ func TestConcurrentServicesQueueEachNotificationOnce(t *testing.T) {
 	f := newFixture(t)
 	caughtUp(t, f.db)
 	owner := f.agent(t, "Owner", "", "rw")
-	f.rule(t, ruleSpec{items: map[string][]string{"Events": {"TicketCreate"}, "Recipients": {"AgentOwner"}},
+	f.rule(t, ruleSpec{items: map[string][]string{"Events": {"TicketCreate"}, "QueueID": {fmt.Sprint(f.queueID)}, "Recipients": {"AgentOwner"}},
 		messages: map[string][2]string{"en": {"s", "b"}}})
 	svcs := []*Service{NewService(f.db, quietLogger()), NewService(f.db, quietLogger()), NewService(f.db, quietLogger())}
 	for _, s := range svcs {

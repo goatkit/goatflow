@@ -194,6 +194,33 @@ func TestRemindersJobKeepsFailedDeliveryRetryable(t *testing.T) {
 	}
 }
 
+// Regression: most agents' logins are not email addresses (e.g. "nigel");
+// their address lives in the UserEmail preference. Resolving recipients
+// from users.login alone sent no reminder and left notify_sent unset
+// forever, even though the scheduler ran the job on time.
+func TestRemindersJobResolvesUserEmailPreference(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Support", 1, 7, "")
+	f.seedUser(7, "nigel")
+	f.seedUserEmail(7, "nigel@gotrs.demo.example")
+	f.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f.appointments[0]["create_by"] = int64(7)
+	f.appointments[0]["title"] = "Merry Xmas!"
+	installFake(t, f)
+
+	got := decodeJSONMap(t, runRemindersJob())
+	if got["processed"] != float64(1) || got["sent"] != float64(1) {
+		t.Fatalf("reminders run: %v, want processed=1 sent=1", got)
+	}
+	if len(f.emails) != 1 || f.emails[0].to != "nigel@gotrs.demo.example" {
+		t.Fatalf("reminder not sent to UserEmail preference address: %+v", f.emails)
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("due appointment not marked sent")
+	}
+}
+
 func TestEscalationSyncCreatesUpdatesAndRemoves(t *testing.T) {
 	f := newFakeHost()
 	epoch := time.Date(2026, 1, 20, 9, 0, 0, 0, time.UTC).Unix()

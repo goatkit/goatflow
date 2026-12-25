@@ -105,6 +105,11 @@ func runRemindersJob() string {
 	return jsonString(map[string]any{"processed": len(rows), "sent": sentCount})
 }
 
+// lookupUserEmails resolves each valid user's email address. The address
+// lives in the UserEmail user preference; users.login is only a fallback
+// when it is itself an email address (most logins, e.g. "nigel", are not).
+// Resolving from login alone silently dropped every reminder for such
+// users: zero recipients, notify_sent left unset, no email ever sent.
 func lookupUserEmails(idSet map[int64]bool) []string {
 	if len(idSet) == 0 {
 		return nil
@@ -123,10 +128,21 @@ func lookupUserEmails(idSet map[int64]bool) []string {
 	if err != nil {
 		return nil
 	}
+	prefByID := map[int64]string{}
+	if prefRows, err := dbQuery("SELECT user_id, preferences_value FROM user_preferences WHERE preferences_key = ? AND user_id IN ("+ph+")", append([]any{"UserEmail"}, ids...)...); err == nil {
+		for _, r := range prefRows {
+			if v := strings.TrimSpace(asString(r["preferences_value"])); v != "" {
+				prefByID[asInt64(r["user_id"])] = v
+			}
+		}
+	}
 	var out []string
 	seen := map[string]bool{}
 	for _, r := range rows {
-		email := strings.TrimSpace(asString(r["login"]))
+		email := prefByID[asInt64(r["id"])]
+		if email == "" {
+			email = strings.TrimSpace(asString(r["login"]))
+		}
 		if email != "" && strings.Contains(email, "@") && !seen[email] {
 			seen[email] = true
 			out = append(out, email)
