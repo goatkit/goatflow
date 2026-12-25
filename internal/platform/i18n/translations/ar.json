@@ -4151,6 +4151,8 @@
     "expand": "توسيع",
     "pin": "تثبيت التقويم",
     "unpin": "إلغاء تثبيت التقويم",
+    "showInGrid": "إظهار في الشبكة",
+    "detailsButton": "عرض تفاصيل التقويم",
     "readOnly": "(للقراءة فقط)",
     "accessLabel": "الوصول",
     "exportIcs": "تصدير .ics",

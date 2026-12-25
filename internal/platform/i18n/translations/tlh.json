@@ -4151,6 +4151,8 @@
     "expand": "cha' boQ",
     "pin": "pagh taQ",
     "unpin": "pagh taQ naQ",
+    "showInGrid": "yoD pagh wIHar",
+    "detailsButton": "yoD pagh Qoylhommey",
     "readOnly": "(qaStaHbe')",
     "accessLabel": "yotlh",
     "exportIcs": ".ics yIqon",

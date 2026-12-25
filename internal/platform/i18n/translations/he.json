@@ -4187,6 +4187,8 @@
     "expand": "הרחב",
     "pin": "סמן לוח שנה",
     "unpin": "הסר סימון",
+    "showInGrid": "הצג ברשת",
+    "detailsButton": "הצג פרטי לוח שנה",
     "readOnly": "(קריאה בלבד)",
     "accessLabel": "גישה",
     "exportIcs": "ייצוא .ics",

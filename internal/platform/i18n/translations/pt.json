@@ -4703,6 +4703,8 @@
     "expand": "expandir",
     "pin": "Fixar calendário",
     "unpin": "Desafixar calendário",
+    "showInGrid": "Mostrar na grade",
+    "detailsButton": "Mostrar detalhes do calendário",
     "readOnly": "(somente leitura)",
     "accessLabel": "Acesso",
     "exportIcs": "Exportar .ics",

@@ -4157,6 +4157,8 @@
     "expand": "ausklappen",
     "pin": "Kalender anheften",
     "unpin": "Kalender loslösen",
+    "showInGrid": "Im Raster anzeigen",
+    "detailsButton": "Kalenderdetails anzeigen",
     "readOnly": "(schreibgeschützt)",
     "accessLabel": "Zugriff",
     "exportIcs": "Export .ics",

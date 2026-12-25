@@ -4133,6 +4133,8 @@
     "expand": "展開",
     "pin": "カレンダーをピン留め",
     "unpin": "ピンを外す",
+    "showInGrid": "グリッドに表示",
+    "detailsButton": "カレンダーの詳細を表示",
     "readOnly": "(読み取り専用)",
     "accessLabel": "アクセス",
     "exportIcs": ".ics をエクスポート",

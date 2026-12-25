@@ -4747,6 +4747,8 @@
     "expand": "expand",
     "pin": "Pin calendar",
     "unpin": "Unpin calendar",
+    "showInGrid": "Show in grid",
+    "detailsButton": "Show calendar details",
     "readOnly": "(read-only)",
     "accessLabel": "Access",
     "exportIcs": "Export .ics",

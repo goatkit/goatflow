@@ -4133,6 +4133,8 @@
     "expand": "展开",
     "pin": "置顶日历",
     "unpin": "取消置顶",
+    "showInGrid": "在网格中显示",
+    "detailsButton": "显示日历详情",
     "readOnly": "(只读)",
     "accessLabel": "访问权限",
     "exportIcs": "导出 .ics",

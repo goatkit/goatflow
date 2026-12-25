@@ -4132,6 +4132,8 @@
     "expand": "expandir",
     "pin": "Fijar calendario",
     "unpin": "Desfijar calendario",
+    "showInGrid": "Mostrar en la cuadrícula",
+    "detailsButton": "Mostrar detalles del calendario",
     "readOnly": "(solo lectura)",
     "accessLabel": "Acceso",
     "exportIcs": "Exportar .ics",

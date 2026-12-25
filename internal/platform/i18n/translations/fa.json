@@ -4234,6 +4234,8 @@
     "expand": "باز",
     "pin": "سنجاق کردن تقویم",
     "unpin": "برداشتن سنجاق",
+    "showInGrid": "نمایش در شبکه",
+    "detailsButton": "نمایش جزئیات تقویم",
     "readOnly": "(فقط‌خواندنی)",
     "accessLabel": "دسترسی",
     "exportIcs": "خروجی .ics",

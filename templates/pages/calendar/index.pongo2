@@ -32,6 +32,7 @@
         <div id="calendarList" class="space-y-2 text-sm" role="listbox" aria-label="{{ t("calendar.calendars") }}" style="max-height: 320px; overflow-y: auto;">
           <p style="color: var(--gk-text-muted);">{{ t("calendar.loadingCalendars") }}</p>
         </div>
+        <p id="selCalHint" class="text-xs mt-2 hidden" style="color: var(--gk-text-muted);">{{ t("calendar.selectCalendarHint") }}</p>
       </div>
 
       <div id="selectedCalCard" class="hidden gk-card-glow rounded-lg p-4 space-y-3 text-sm">
@@ -248,6 +249,8 @@
     "expand": "{{ t("calendar.expand") }}",
     "pin": "{{ t("calendar.pin") }}",
     "unpin": "{{ t("calendar.unpin") }}",
+    "showInGrid": "{{ t("calendar.showInGrid") }}",
+    "detailsButton": "{{ t("calendar.detailsButton") }}",
     "readOnly": "{{ t("calendar.readOnly") }}",
     "accessLabel": "{{ t("calendar.accessLabel") }}",
     "exportIcs": "{{ t("calendar.exportIcs") }}",
@@ -409,25 +412,30 @@
       row.setAttribute('aria-selected', state.activeCalID === cal.id ? 'true' : 'false');
       row.dataset.calId = cal.id;
       if (state.activeCalID === cal.id) row.style.background = 'var(--gk-bg-surface)';
-      const left = document.createElement('label');
-      left.className = 'flex items-center gap-2 cursor-pointer flex-1 min-w-0';
+      // Visibility (checkbox) and details (gear) are separate controls:
+      // clicking the name/dot must not toggle visibility or open details.
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = state.selectedCalIDs.has(cal.id);
       cb.style.accentColor = cal.color || '#3b82f6';
+      cb.setAttribute('aria-label', ci18n('showInGrid') + ' — ' + cal.name);
       cb.addEventListener('change', () => { cb.checked ? state.selectedCalIDs.add(cal.id) : state.selectedCalIDs.delete(cal.id); lsSave(); document.getElementById('calVisCount').textContent = state.selectedCalIDs.size; loadAppointments(); });
+      const identity = document.createElement('div');
+      identity.className = 'flex items-center gap-2 flex-1 min-w-0';
       const dot = document.createElement('span'); dot.className = 'w-2.5 h-2.5 rounded-full flex-shrink-0'; dot.style.background = cal.color || '#3b82f6';
       const name = document.createElement('span'); name.className = 'truncate font-medium'; name.style.color = 'var(--gk-text-primary)'; name.textContent = cal.name; name.title = cal.name;
-      left.append(cb, dot, name);
+      identity.append(dot, name);
       const star = document.createElement('button'); star.type = 'button'; star.className = 'text-sm';
       star.style.color = 'var(--gk-warning)'; star.textContent = state.pinnedCalIDs.has(cal.id) ? '\u2605' : '\u2606';
       star.title = state.pinnedCalIDs.has(cal.id) ? ci18n('unpin') : ci18n('pin'); star.setAttribute('aria-label', star.title);
       star.addEventListener('click', (e) => { e.stopPropagation(); state.pinnedCalIDs.has(cal.id) ? state.pinnedCalIDs.delete(cal.id) : state.pinnedCalIDs.add(cal.id); lsSave(); renderCalendarSidebar(); });
       const badge = document.createElement('span'); badge.className = 'text-[10px] px-1.5 py-0.5 rounded';
       badge.style.background = 'var(--gk-bg-tertiary)'; badge.style.color = 'var(--gk-text-muted)'; badge.textContent = cal.access.toUpperCase();
-      row.append(left, star, badge);
-      row.addEventListener('click', (e) => { if (e.target.closest('input,button')) return; selectCalendar(cal); });
+      const details = document.createElement('button'); details.type = 'button'; details.className = 'text-sm px-1';
+      details.textContent = '\u2699'; details.title = ci18n('detailsButton') + ' — ' + cal.name;
+      details.setAttribute('aria-label', details.title);
+      details.addEventListener('click', (e) => { e.stopPropagation(); selectCalendar(cal); });
+      row.append(cb, identity, star, badge, details);
       row.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const rows = Array.from(list.querySelectorAll('[role="option"]')); const i = rows.indexOf(row); const next = rows[e.key === 'ArrowDown' ? Math.min(i + 1, rows.length - 1) : Math.max(i - 1, 0)]; if (next) next.focus(); }
-        else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); selectCalendar(cal); }
       });
       return row;
     };
@@ -453,14 +461,22 @@
       if (!state.collapsedGroups.has(g)) visible.filter(c => !state.pinnedCalIDs.has(c.id) && (c.group_name || '') === g).sort((a, b) => a.name.localeCompare(b.name)).forEach(c => list.appendChild(rowsFor(c)));
     });
     if (!visible.length) list.innerHTML = '<p class="text-xs" style="color: var(--gk-text-muted);">' + ci18n('noMatch') + ' \u201c' + escapeHTML(state.searchQuery) + '\u201d.</p>';
-    const active = state.calendars.find(c => c.id === state.activeCalID) || state.calendars[0];
+    // Only a persisted (or just-created / just-clicked) active calendar
+    // shows its details: never default to the alphabetically-first one.
+    const active = state.calendars.find(c => c.id === state.activeCalID);
     if (active) selectCalendar(active);
+    else {
+      state.activeCalID = 0;
+      document.getElementById('selectedCalCard').classList.add('hidden');
+      document.getElementById('selCalHint').classList.remove('hidden');
+    }
   }
 
   function selectCalendar(cal) {
     state.activeCalID = cal.id; lsSave();
     const card = document.getElementById('selectedCalCard');
     card.classList.remove('hidden');
+    document.getElementById('selCalHint').classList.add('hidden');
     document.getElementById('selCalTitle').textContent = cal.name + ' (' + cal.access.toUpperCase() + ')';
     document.getElementById('selCalExport').href = '/api/plugins/calendar/calendars/' + cal.id + '/export.ics';
     document.getElementById('selCalSubURL').value = window.location.origin + cal.subscribe_path;

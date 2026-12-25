@@ -4704,6 +4704,8 @@
     "expand": "rozwiń",
     "pin": "Przypnij kalendarz",
     "unpin": "Odepnij kalendarz",
+    "showInGrid": "Pokaż na siatce",
+    "detailsButton": "Pokaż szczegóły kalendarza",
     "readOnly": "(tylko do odczytu)",
     "accessLabel": "Dostęp",
     "exportIcs": "Eksport .ics",

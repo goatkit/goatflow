@@ -4133,6 +4133,8 @@
     "expand": "développer",
     "pin": "Épingler le calendrier",
     "unpin": "Détacher le calendrier",
+    "showInGrid": "Afficher dans la grille",
+    "detailsButton": "Afficher les détails du calendrier",
     "readOnly": "(lecture seule)",
     "accessLabel": "Accès",
     "exportIcs": "Exporter .ics",
