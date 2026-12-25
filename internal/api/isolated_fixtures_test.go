@@ -22,6 +22,13 @@ var (
 		`DELETE FROM group_user WHERE user_id = ?`,
 		`DELETE FROM role_user WHERE user_id = ?`,
 		`DELETE FROM user_preferences WHERE user_id = ?`,
+		// Settings handlers (e.g. SaveAuditSettings) stamp sysconfig rows
+		// with the acting agent's id; detach them so the user delete below
+		// does not trip the sysconfig_*_change_by_id / _create_by_id FKs.
+		`UPDATE sysconfig_default SET create_by = 1 WHERE create_by = ?`,
+		`UPDATE sysconfig_default SET change_by = 1 WHERE change_by = ?`,
+		`UPDATE sysconfig_modified SET create_by = 1 WHERE create_by = ?`,
+		`UPDATE sysconfig_modified SET change_by = 1 WHERE change_by = ?`,
 		// Handlers stamp change_by with the acting agent; a self-reference
 		// blocks the delete on MySQL (FK_users_change_by_id).
 		`UPDATE users SET create_by = 1, change_by = 1 WHERE id = ?`,

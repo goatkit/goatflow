@@ -8,28 +8,74 @@ import (
 	"database/sql"
 	"os"
 	"testing"
+	"time"
 
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/goatkit/goatflow/internal/models"
+	"github.com/goatkit/goatflow/internal/platform/database"
 )
+
+// aclFixtureName is the ACL inserted by TestACLIntegration: it blocks the
+// "closed successful" state (3) when the current state is "new" (1).
+const aclFixtureName = "TestACL-BlockClosedWhenNew"
+
+// insertACLFixture seeds the ACL the test asserts on, so the test does not
+// depend on whatever rows a previous run left in the shared test database.
+// The fixture is removed when the test finishes.
+func insertACLFixture(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.Exec(database.ConvertPlaceholders(`DELETE FROM acl WHERE name = ?`), aclFixtureName)
+	if err != nil {
+		t.Fatalf("Failed to clear stale %s fixture: %v", aclFixtureName, err)
+	}
+	now := time.Now().UTC()
+	_, err = db.Exec(database.ConvertPlaceholders(`
+		INSERT INTO acl (name, comments, description, valid_id, stop_after_match,
+			config_match, config_change, create_time, create_by, change_time, change_by)
+		VALUES (?, '', '', 1, 0, ?, ?, ?, 1, ?, 1)`),
+		aclFixtureName,
+		[]byte(`{"Properties":{"Ticket":{"StateID":["1"]}}}`),
+		[]byte(`{"PossibleNot":{"Ticket":{"State":["3"]}}}`),
+		now, now)
+	if err != nil {
+		t.Fatalf("Failed to insert %s fixture: %v", aclFixtureName, err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec(database.ConvertPlaceholders(`DELETE FROM acl WHERE name = ?`), aclFixtureName)
+	})
+}
 
 // TestACLIntegration tests ACL loading and evaluation against a real database.
 // Run with: go test -tags=integration -v ./internal/services/acl/...
 func TestACLIntegration(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "root:changeme@tcp(localhost:3306)/otrs?parseTime=true"
+	// Use the same test-database entry point as every other integration
+	// test: TEST_DB_* (falling back to DB_*) via database.InitTestDB.
+	// The previous hardcoded root:changeme@localhost:3306/otrs DSN hit the
+	// dev MariaDB instead of the migrated test database (otrs_test on
+	// 3308), whose schema the test-stack init applies.
+	var db *sql.DB
+	if dsn := os.Getenv("TEST_DATABASE_URL"); dsn != "" {
+		var err error
+		db, err = sql.Open("mysql", dsn)
+		if err != nil {
+			t.Fatalf("Failed to open TEST_DATABASE_URL: %v", err)
+		}
+		defer db.Close()
+	} else {
+		if err := database.InitTestDB(); err != nil {
+			t.Fatalf("Failed to initialize test database: %v", err)
+		}
+		var err error
+		db, err = database.GetDB()
+		if err != nil {
+			t.Fatalf("Failed to get test database: %v", err)
+		}
 	}
-
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Skipf("Skipping integration test: %v", err)
-	}
-	defer db.Close()
-
 	if err := db.Ping(); err != nil {
-		t.Skipf("Skipping integration test: cannot connect to database: %v", err)
+		t.Fatalf("Cannot connect to test database: %v", err)
 	}
+
+	insertACLFixture(t, db)
 
 	svc := NewService(db)
 	ctx := context.Background()
