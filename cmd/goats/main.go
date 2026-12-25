@@ -53,11 +53,9 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/logging"
 	"github.com/goatkit/goatflow/internal/platform/lookups"
 	"github.com/goatkit/goatflow/internal/platform/middleware"
-	"github.com/goatkit/goatflow/internal/platform/notifications"
 	"github.com/goatkit/goatflow/internal/platform/plugin"
 	"github.com/goatkit/goatflow/internal/platform/plugin/core"
 	pluginloader "github.com/goatkit/goatflow/internal/platform/plugin/loader"
-	"github.com/goatkit/goatflow/internal/platform/plugin/signing"
 	platformservice "github.com/goatkit/goatflow/internal/platform/service"
 	"github.com/goatkit/goatflow/internal/platform/services/adapter"
 	"github.com/goatkit/goatflow/internal/platform/services/k8s"
@@ -69,7 +67,6 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/yamlmgmt"
 	"github.com/goatkit/goatflow/internal/repository"
 	"github.com/goatkit/goatflow/internal/service"
-	"github.com/goatkit/goatflow/internal/services/scheduler"
 	"github.com/goatkit/goatflow/internal/storage"
 	"github.com/goatkit/goatflow/internal/ticketnumber"
 )
@@ -253,13 +250,7 @@ func run(args []string, deps startupDeps) int {
 	}
 
 	// Initialize email provider
-	if cfg := config.Get(); cfg != nil && cfg.Email.Enabled && cfg.Email.SMTP.Host != "" {
-		smtpProvider := notifications.NewSMTPProvider(&cfg.Email)
-		notifications.SetEmailProvider(smtpProvider)
-		log.Println("📧 Email provider initialized (SMTP)")
-	} else {
-		log.Println("⚠️  Email provider not configured - notifications disabled")
-	}
+	initEmailTransport(emailTransportDeps{})
 
 	// Ticket number generator wiring (prep refactor)
 	setup := ticketnumber.SetupFromConfig(configDir)
@@ -408,17 +399,11 @@ func run(args []string, deps startupDeps) int {
 	r.MaxMultipartMemory = 128 << 20 // 128MB
 
 	// Initialize template renderer
-	templateDir, err := resolveTemplateDir(deps.Getenv, os.Stat)
+	templateDir, _, err := loadTemplateRenderer(templateDeps{Getenv: deps.Getenv})
 	if err != nil {
 		log.Printf("FATAL: %v", err)
 		return 1
 	}
-	renderer, err := shared.NewTemplateRenderer(templateDir)
-	if err != nil {
-		log.Printf("FATAL: failed to initialize template renderer (dir=%s): %v", templateDir, err) // #nosec G706 -- TEMPLATES_DIR is operator config, not request input
-		return 1
-	}
-	shared.SetGlobalRenderer(renderer)
 	log.Printf("✅ Template renderer initialized (dir=%s)", templateDir) // #nosec G706 -- TEMPLATES_DIR is operator config, not request input
 
 	// Ticket hard deletes (recycle bin purge) remove article content through
@@ -541,82 +526,23 @@ func run(args []string, deps startupDeps) int {
 		log.Printf("✅ Plugin registered: %s v%s", dashboardPlugin.GKRegister().Name, dashboardPlugin.GKRegister().Version)
 	}
 
-	// Load WASM plugins from plugins directory
-	pluginDir := resolvePluginDir(os.Getenv, configDir)
-	// A plugin dir on a volume outlives the image: bring the bundled plugins
-	// in it up to this release's versions before loading anything.
-	bundledDir := resolveBundledPluginDir(os.Getenv)
-	bundledSync, err := pluginloader.SyncBundledPlugins(bundledDir, pluginDir)
-	if err != nil {
-		slog.Warn("bundled plugin sync failed", "error", err)
-	}
-	if len(bundledSync.Updated) > 0 {
-		slog.Info("installed bundled plugin files from this release", "files", bundledSync.Updated)
-	}
-	if len(bundledSync.Kept) > 0 {
-		slog.Warn("kept locally changed bundled plugin files; this release ships other versions (delete a file to get the bundled one)",
-			"plugin_dir", pluginDir, "files", bundledSync.Kept)
-	}
-	api.SetPluginDir(pluginDir) // Enable plugin uploads
-
-	// Plugin signatures: required unless GOATFLOW_REQUIRE_SIGNATURES=0.
-	verifier, err := signing.VerifierFromEnv()
+	// Load WASM plugins from plugins directory: bundled-plugin sync,
+	// signature verification, load, hot reload and health checking, in
+	// that order (see loadPlugins). A verifier error is fatal.
+	pluginLoad, err := loadPlugins(pluginMgr, configDir, pluginLoadDeps{
+		Getenv: deps.Getenv,
+		NewLoader: func(dir string, opts ...pluginloader.LoaderOption) pluginLoader {
+			return pluginloader.NewLoader(dir, pluginMgr, nil, opts...)
+		},
+	})
 	if err != nil {
 		log.Printf("plugin signatures: %v", err)
 		return 1
 	}
-	if !verifier.Required {
-		slog.Warn("plugin signatures are not required (GOATFLOW_REQUIRE_SIGNATURES=0): unsigned plugins will load; use this only on a development system")
+	if pluginLoad.HealthStop != nil {
+		defer pluginLoad.HealthStop()
 	}
-	api.SetPluginVerifier(verifier)
-	loaderOpts := []pluginloader.LoaderOption{pluginloader.WithVerifier(verifier)}
-	if pluginLazyLoadEnabled(os.Getenv) {
-		loaderOpts = append(loaderOpts, pluginloader.WithLazyLoading())
-	}
-
-	pluginLoader := pluginloader.NewLoader(pluginDir, pluginMgr, nil, loaderOpts...)
-	loadedCount, loadErrs := pluginLoader.LoadAll(context.Background())
-
-	// Wire lazy loader to manager for on-demand loading
-	pluginMgr.SetLazyLoader(pluginLoader)
-	api.SetPluginReloader(pluginLoader.LoadOrReload) // Enable load/reload on upload
-	api.SetPluginUnloader(pluginLoader.Unload)       // Enable stop before binary replacement
-
-	if pluginLazyLoadEnabled(os.Getenv) {
-		log.Printf("🔌 Discovered %d WASM plugin(s) (lazy loading enabled)", loadedCount) // #nosec G706 -- integer count, no log-injection surface
-	} else if loadedCount > 0 {
-		log.Printf("✅ Loaded %d WASM plugin(s) from %s", loadedCount, pluginDir) // #nosec G706 -- plugin dir is operator config, not request input
-	}
-	for _, err := range loadErrs {
-		log.Printf("⚠️  Plugin load error: %v", err)
-	}
-
-	// Enable hot reload for plugins in development mode
-	// Hot reload: enabled by default, disable with GOATFLOW_PLUGIN_HOT_RELOAD=false
-	if pluginHotReloadEnabled(os.Getenv) {
-		if err := pluginLoader.WatchDir(context.Background()); err != nil {
-			log.Printf("⚠️  Plugin hot reload disabled: %v", err)
-		}
-	}
-
-	// Plugin health checker: periodically probes every loaded plugin
-	// and marks it unhealthy after N consecutive failures. Surfaces
-	// silent zombie plugins (gRPC channel alive but process wedged)
-	// that otherwise only get noticed when user traffic hits them.
-	//
-	// Auto-recovery: with the loader wired as the Restarter, unhealthy
-	// plugins are auto-reloaded with exponential backoff (5s → 5min)
-	// and a crash-loop guard (>5 attempts in 10min → abandon, requires
-	// admin reset). Disable health checking entirely with
-	// GOATFLOW_PLUGIN_HEALTH_CHECK=false; disable just auto-restart with
-	// GOATFLOW_PLUGIN_AUTO_RESTART=false.
-	if pluginHealthCheckEnabled(os.Getenv) {
-		if pluginAutoRestartEnabled(os.Getenv) {
-			pluginMgr.SetRestarter(pluginLoader)
-		}
-		healthStop := pluginMgr.StartHealthChecker(0, 0) // defaults (60s interval, 5s probe)
-		defer healthStop()
-	}
+	pluginLoader := pluginLoad.Loader
 
 	// Register plugin-defined routes with the router
 	// (done later after router is created)
@@ -684,54 +610,7 @@ func run(args []string, deps startupDeps) int {
 	// row loss when a plugin uses `INSERT IGNORE` to dedupe composite keys.
 	// stopScheduler cancels the scheduler and waits until its running jobs
 	// have returned (bounded inside Service.Run). Nil when it never started.
-	var stopScheduler func()
-	switch {
-	case customerOnly:
-		log.Println("scheduler: disabled (CUSTOMER_FE_ONLY)")
-	case !schedulerEnabled(customerOnly, dbErr, db):
-		log.Printf("scheduler: disabled (database unavailable: %v)", dbErr)
-	default:
-		loc := time.UTC
-		cfg := config.Get()
-		if cfg != nil && cfg.App.Timezone != "" {
-			if tz, err := time.LoadLocation(cfg.App.Timezone); err != nil {
-				log.Printf("scheduler: invalid timezone %q, falling back to UTC: %v", cfg.App.Timezone, err)
-			} else {
-				loc = tz
-			}
-		}
-		options := []scheduler.Option{scheduler.WithLocation(loc)}
-		if emailHandler != nil {
-			options = append(options, scheduler.WithEmailHandler(emailHandler))
-		}
-		if valkeyCache != nil {
-			options = append(options, scheduler.WithCache(valkeyCache))
-		}
-		jobs := buildSchedulerJobsFromConfig(cfg)
-		if len(jobs) > 0 {
-			options = append(options, scheduler.WithJobs(jobs))
-		}
-		sched := scheduler.NewService(db, options...)
-
-		pluginAdapter := scheduler.NewPluginAdapter(sched)
-		if pluginJobCount := plugin.RegisterPluginJobs(pluginMgr, pluginAdapter); pluginJobCount > 0 {
-			log.Printf("✅ Registered %d plugin job(s) with scheduler", pluginJobCount)
-		}
-
-		ctx, cancel := context.WithCancel(context.Background())
-		schedDone := make(chan struct{})
-		go func() {
-			defer close(schedDone)
-			if err := sched.Run(ctx); err != nil {
-				log.Printf("scheduler: stopped: %v", err)
-			}
-		}()
-		stopScheduler = func() {
-			cancel()
-			<-schedDone
-		}
-		log.Println("scheduler: background job runner started")
-	}
+	stopScheduler := startScheduler(customerOnly, dbErr, db, emailHandler, valkeyCache, pluginMgr, schedulerDeps{})
 	// Main-engine API routes (i18n, plugin management, plugin SSE stream).
 	// /admin/debug/* now live in routes/admin.yaml behind auth+admin.
 	api.RegisterCoreRoutes(r, sseBroker)
