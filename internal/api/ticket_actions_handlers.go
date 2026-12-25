@@ -5,6 +5,7 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -634,7 +635,8 @@ func handleDeleteTicket(c *gin.Context) {
 	ticketRepo := repository.NewTicketRepository(db)
 	ticket, err := ticketRepo.GetByTicketNumber(ticketIDStr)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		// GetByTicketNumber wraps sql.ErrNoRows, so errors.Is is required.
+		if errors.Is(err, sql.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{
 				"success": false,
 				"error":   "Ticket not found",
@@ -975,7 +977,7 @@ func handleGetAvailableAgents(c *gin.Context) {
 		agents = append(agents, gin.H{
 			"id":    id,
 			"name":  fmt.Sprintf("%s %s", firstName.String, lastName.String),
-			"login": login,
+			"login": login.String,
 		})
 	}
 	if err := rows.Err(); err != nil {

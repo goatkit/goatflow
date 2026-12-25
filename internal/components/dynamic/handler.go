@@ -817,6 +817,10 @@ func (h *DynamicModuleHandler) handleExport(c *gin.Context, config *ModuleConfig
 		return
 	}
 
+	// Resolve @translation keys so CSV headers show display labels, not i18n keys.
+	lang := middleware.GetLanguage(c)
+	config = h.resolveConfigTranslations(config, lang)
+
 	// Build query with filters
 	columns := h.getSelectColumns(config)
 	query := fmt.Sprintf("SELECT %s FROM %s", columns, config.Module.Table) //nolint:gk-sql-sprintf // trusted schema identifier from validated field config; values bound via ?
@@ -880,51 +884,9 @@ func (h *DynamicModuleHandler) handleExport(c *gin.Context, config *ModuleConfig
 		return
 	}
 
-	// Generate CSV
-	var csvData bytes.Buffer
-	csvWriter := csv.NewWriter(&csvData)
-
-	// Write header row
-	var headers []string
-	for _, field := range config.Fields {
-		if field.ShowInList {
-			headers = append(headers, field.Label)
-		}
-	}
-	if err := csvWriter.Write(headers); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
-		return
-	}
-
-	// Write data rows
-	for _, item := range items {
-		var row []string
-		for _, field := range config.Fields {
-			if field.ShowInList {
-				value := ""
-				// Check for display value first
-				displayKey := field.Name + "_display"
-				if displayVal, ok := item[displayKey]; ok && displayVal != nil {
-					value = fmt.Sprintf("%v", displayVal)
-				} else if val, ok := item[field.Name]; ok && val != nil {
-					value = fmt.Sprintf("%v", val)
-				}
-				row = append(row, value)
-			}
-		}
-		if err := csvWriter.Write(row); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
-			return
-		}
-	}
-
-	csvWriter.Flush()
-
-	// Set headers for download
-	filename := fmt.Sprintf("%s_export_%s.csv", config.Module.Name, time.Now().Format("20060102_150405"))
-	c.Header("Content-Type", "text/csv")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
-	c.Data(http.StatusOK, "text/csv", csvData.Bytes())
+	// Use the shared CSV writer so the export matches the ids-filter path
+	// (computed-field columns, display formatting, download headers).
+	h.generateCSVResponse(c, config, items)
 }
 
 // handleGet handles getting a single record.
@@ -2093,8 +2055,11 @@ func (h *DynamicModuleHandler) handleDetails(c *gin.Context, config *ModuleConfi
 		return
 	}
 
-	// For other modules, use regular record lookup
-	query := fmt.Sprintf("SELECT * FROM %s WHERE id = ?", config.Module.Table) //nolint:gk-sql-sprintf // trusted schema identifier from validated field config; values bound via ?
+	// For other modules, use regular record lookup. Select the configured
+	// columns explicitly: SELECT * would scan positionally in config.Fields
+	// order and scramble values whenever the table column order differs.
+	columns := h.getSelectColumns(config)
+	query := fmt.Sprintf("SELECT %s FROM %s WHERE id = ?", columns, config.Module.Table) //nolint:gk-sql-sprintf // trusted schema identifier from validated field config; values bound via ?
 	row := h.queryRow(query, id)
 
 	item := h.scanRow(row, config)

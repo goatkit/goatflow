@@ -312,8 +312,13 @@ func HandleUpdateSystemAddressAPI(c *gin.Context) {
         WHERE id = ?
     `)
 
-	if _, err := db.Exec(update, payload.Email, payload.DisplayName, payload.QueueID, comments, payload.ValidID, userID, id); err != nil {
+	result, err := db.Exec(update, payload.Email, payload.DisplayName, payload.QueueID, comments, payload.ValidID, userID, id)
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to update system address"})
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "System address not found"})
 		return
 	}
 
@@ -672,11 +677,18 @@ func updateTextEntity(
         WHERE id = ?
     `)
 
-	if _, err := db.Exec(
+	result, err := db.Exec(
 		update, payload.Name, payload.Text, payload.ContentType, comments, payload.ValidID, userID, id,
-	); err != nil {
+	)
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false, "error": "Failed to update " + entityName,
+		})
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{
+			"success": false, "error": entityName + " not found",
 		})
 		return
 	}
