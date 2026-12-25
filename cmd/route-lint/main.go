@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -163,19 +164,46 @@ var lintRules = []LintRule{
 }
 
 func main() {
+	os.Exit(run(os.Args, os.Stdout, os.Stderr))
+}
+
+// run lints the routes directory named in args[1] (default ./routes).
+// It returns 1 when the directory cannot be scanned or any error-level
+// issue was found, 0 otherwise.
+func run(args []string, stdout, stderr io.Writer) int {
 	routesDir := "./routes"
-	if len(os.Args) > 1 {
-		routesDir = os.Args[1]
+	if len(args) > 1 {
+		routesDir = args[1]
 	}
 
-	fmt.Println("🔍 GoatFlow Route Linter")
-	fmt.Println("====================")
-	fmt.Printf("Scanning: %s\n\n", routesDir)
+	fmt.Fprintln(stdout, "🔍 GoatFlow Route Linter")
+	fmt.Fprintln(stdout, "====================")
+	fmt.Fprintf(stdout, "Scanning: %s\n\n", routesDir)
 
+	issues, fileCount, err := lintDir(routesDir)
+	if err != nil {
+		fmt.Fprintf(stdout, "Error scanning directory: %v\n", err)
+		return 1
+	}
+
+	// Display results
+	displayResults(issues, fileCount, stdout)
+
+	// Exit with error if there are error-level issues
+	for _, issue := range issues {
+		if issue.Severity == "error" {
+			return 1
+		}
+	}
+	return 0
+}
+
+// lintDir lints every .yaml/.yml file under routesDir and returns the
+// issues found plus the number of files scanned.
+func lintDir(routesDir string) ([]LintIssue, int, error) {
 	issues := []LintIssue{}
 	fileCount := 0
 
-	// Walk through route files
 	err := filepath.Walk(routesDir, func(path string, info os.FileInfo, err error) error { // #nosec G703 -- routes dir is the operator's CLI flag
 		if err != nil {
 			return err
@@ -191,21 +219,10 @@ func main() {
 
 		return nil
 	})
-
 	if err != nil {
-		fmt.Printf("Error scanning directory: %v\n", err)
-		os.Exit(1)
+		return nil, 0, err
 	}
-
-	// Display results
-	displayResults(issues, fileCount)
-
-	// Exit with error if there are error-level issues
-	for _, issue := range issues {
-		if issue.Severity == "error" {
-			os.Exit(1)
-		}
-	}
+	return issues, fileCount, nil
 }
 
 func lintFile(path string) []LintIssue {
@@ -549,7 +566,7 @@ func contains(slice []string, item string) bool {
 	return false
 }
 
-func displayResults(issues []LintIssue, fileCount int) {
+func displayResults(issues []LintIssue, fileCount int, w io.Writer) {
 	// Group issues by severity
 	errors := []LintIssue{}
 	warnings := []LintIssue{}
@@ -568,37 +585,37 @@ func displayResults(issues []LintIssue, fileCount int) {
 
 	// Display grouped issues
 	if len(errors) > 0 {
-		fmt.Printf("\n❌ Errors (%d):\n", len(errors))
-		displayIssueGroup(errors)
+		fmt.Fprintf(w, "\n❌ Errors (%d):\n", len(errors))
+		displayIssueGroup(errors, w)
 	}
 
 	if len(warnings) > 0 {
-		fmt.Printf("\n⚠️  Warnings (%d):\n", len(warnings))
-		displayIssueGroup(warnings)
+		fmt.Fprintf(w, "\n⚠️  Warnings (%d):\n", len(warnings))
+		displayIssueGroup(warnings, w)
 	}
 
 	if len(infos) > 0 {
-		fmt.Printf("\nℹ️  Info (%d):\n", len(infos))
-		displayIssueGroup(infos)
+		fmt.Fprintf(w, "\nℹ️  Info (%d):\n", len(infos))
+		displayIssueGroup(infos, w)
 	}
 
 	// Summary
-	fmt.Printf("\n📊 Summary:\n")
-	fmt.Printf("   Files scanned: %d\n", fileCount)
-	fmt.Printf("   Errors:        %d\n", len(errors))
-	fmt.Printf("   Warnings:      %d\n", len(warnings))
-	fmt.Printf("   Info:          %d\n", len(infos))
+	fmt.Fprintf(w, "\n📊 Summary:\n")
+	fmt.Fprintf(w, "   Files scanned: %d\n", fileCount)
+	fmt.Fprintf(w, "   Errors:        %d\n", len(errors))
+	fmt.Fprintf(w, "   Warnings:      %d\n", len(warnings))
+	fmt.Fprintf(w, "   Info:          %d\n", len(infos))
 
 	if len(issues) == 0 {
-		fmt.Printf("\n✅ All checks passed!\n")
+		fmt.Fprintf(w, "\n✅ All checks passed!\n")
 	} else if len(errors) == 0 {
-		fmt.Printf("\n✅ No errors found (warnings exist)\n")
+		fmt.Fprintf(w, "\n✅ No errors found (warnings exist)\n")
 	} else {
-		fmt.Printf("\n❌ Fix errors before proceeding\n")
+		fmt.Fprintf(w, "\n❌ Fix errors before proceeding\n")
 	}
 }
 
-func displayIssueGroup(issues []LintIssue) {
+func displayIssueGroup(issues []LintIssue, w io.Writer) {
 	// Group by file
 	byFile := make(map[string][]LintIssue)
 	for _, issue := range issues {
@@ -615,9 +632,9 @@ func displayIssueGroup(issues []LintIssue) {
 	// Display
 	for _, file := range files {
 		relFile, _ := filepath.Rel(".", file)
-		fmt.Printf("\n   %s:\n", relFile)
+		fmt.Fprintf(w, "\n   %s:\n", relFile)
 		for _, issue := range byFile[file] {
-			fmt.Printf("      [%s] %s\n", issue.Rule, issue.Message)
+			fmt.Fprintf(w, "      [%s] %s\n", issue.Rule, issue.Message)
 		}
 	}
 }

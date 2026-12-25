@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -80,6 +79,15 @@ type TestRunner struct {
 	results   []TestResult
 	authToken string
 	verbose   bool
+	out       io.Writer // progress output; defaults to os.Stdout when nil
+}
+
+func (tr *TestRunner) printf(format string, args ...any) {
+	w := tr.out
+	if w == nil {
+		w = os.Stdout
+	}
+	fmt.Fprintf(w, format, args...)
 }
 
 type TestResult struct {
@@ -99,25 +107,31 @@ type TestResult struct {
 }
 
 func main() {
-	if len(os.Args) < 3 {
-		fmt.Println("🧪 GoatFlow Route Testing Framework")
-		fmt.Println("")
-		fmt.Println("Usage: route-test <routes-dir> <base-url> [options]")
-		fmt.Println("")
-		fmt.Println("Examples:")
-		fmt.Println("  route-test ./routes http://localhost:8080")
-		fmt.Println("  route-test ./routes http://localhost:8080 --verbose")
-		fmt.Println("  route-test ./routes http://localhost:8080 --auth Bearer:token123")
-		fmt.Println("")
-		fmt.Println("Options:")
-		fmt.Println("  --verbose     Show detailed test output")
-		fmt.Println("  --auth TYPE:TOKEN  Authentication (e.g., Bearer:abc123)")
-		fmt.Println("  --output FILE      Save results to JSON file")
-		os.Exit(1)
+	os.Exit(run(os.Args, os.Stdout, os.Stderr))
+}
+
+// run tests the route groups under args[1] against the base URL in args[2].
+// It returns 1 on usage errors, route-load failures, or failed tests.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 3 {
+		fmt.Fprintln(stdout, "🧪 GoatFlow Route Testing Framework")
+		fmt.Fprintln(stdout, "")
+		fmt.Fprintln(stdout, "Usage: route-test <routes-dir> <base-url> [options]")
+		fmt.Fprintln(stdout, "")
+		fmt.Fprintln(stdout, "Examples:")
+		fmt.Fprintln(stdout, "  route-test ./routes http://localhost:8080")
+		fmt.Fprintln(stdout, "  route-test ./routes http://localhost:8080 --verbose")
+		fmt.Fprintln(stdout, "  route-test ./routes http://localhost:8080 --auth Bearer:token123")
+		fmt.Fprintln(stdout, "")
+		fmt.Fprintln(stdout, "Options:")
+		fmt.Fprintln(stdout, "  --verbose     Show detailed test output")
+		fmt.Fprintln(stdout, "  --auth TYPE:TOKEN  Authentication (e.g., Bearer:abc123)")
+		fmt.Fprintln(stdout, "  --output FILE      Save results to JSON file")
+		return 1
 	}
 
-	routesDir := os.Args[1]
-	baseURL := os.Args[2]
+	routesDir := args[1]
+	baseURL := args[2]
 
 	runner := &TestRunner{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
@@ -128,17 +142,18 @@ func main() {
 				return http.ErrUseLastResponse
 			},
 		},
+		out: stdout,
 	}
 
 	// Parse command line options
-	for i := 3; i < len(os.Args); i++ {
-		arg := os.Args[i]
+	for i := 3; i < len(args); i++ {
+		arg := args[i]
 		switch {
 		case arg == "--verbose":
 			runner.verbose = true
 		case strings.HasPrefix(arg, "--auth"):
-			if i+1 < len(os.Args) {
-				authParts := strings.SplitN(os.Args[i+1], ":", 2)
+			if i+1 < len(args) {
+				authParts := strings.SplitN(args[i+1], ":", 2)
 				if len(authParts) == 2 {
 					runner.authToken = fmt.Sprintf("%s %s", authParts[0], authParts[1])
 					i++ // Skip next arg
@@ -148,14 +163,15 @@ func main() {
 	}
 
 	if err := runner.LoadRoutes(routesDir); err != nil {
-		log.Fatalf("Failed to load routes: %v", err)
+		fmt.Fprintf(stderr, "Failed to load routes: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("🚀 Testing %d route groups against %s\n", len(runner.routes), baseURL)
+	fmt.Fprintf(stdout, "🚀 Testing %d route groups against %s\n", len(runner.routes), baseURL)
 	if runner.authToken != "" {
-		fmt.Printf("🔐 Using authentication: %s\n", strings.Split(runner.authToken, " ")[0])
+		fmt.Fprintf(stdout, "🔐 Using authentication: %s\n", strings.Split(runner.authToken, " ")[0])
 	}
-	fmt.Println()
+	fmt.Fprintln(stdout)
 
 	start := time.Now()
 	runner.RunTests()
@@ -178,19 +194,20 @@ func main() {
 		}
 	}
 
-	fmt.Printf("\n📊 Test Summary (completed in %s)\n", duration.Round(time.Millisecond))
-	fmt.Printf("✅ Passed: %d\n", passed)
+	fmt.Fprintf(stdout, "\n📊 Test Summary (completed in %s)\n", duration.Round(time.Millisecond))
+	fmt.Fprintf(stdout, "✅ Passed: %d\n", passed)
 	if failed > 0 {
-		fmt.Printf("❌ Failed: %d\n", failed)
+		fmt.Fprintf(stdout, "❌ Failed: %d\n", failed)
 	}
 	if skipped > 0 {
-		fmt.Printf("⏭️  Skipped: %d\n", skipped)
+		fmt.Fprintf(stdout, "⏭️  Skipped: %d\n", skipped)
 	}
-	fmt.Printf("📈 Total: %d tests\n", len(runner.results))
+	fmt.Fprintf(stdout, "📈 Total: %d tests\n", len(runner.results))
 
 	if failed > 0 {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func (tr *TestRunner) LoadRoutes(routesDir string) error {
@@ -222,7 +239,7 @@ func (tr *TestRunner) LoadRoutes(routesDir string) error {
 			// Skip disabled route groups
 			if !config.Metadata.Enabled {
 				if tr.verbose {
-					fmt.Printf("⏭️  Skipping disabled route group: %s\n", config.Metadata.Name)
+					tr.printf("⏭️  Skipping disabled route group: %s\n", config.Metadata.Name)
 				}
 				continue
 			}
@@ -234,7 +251,7 @@ func (tr *TestRunner) LoadRoutes(routesDir string) error {
 
 func (tr *TestRunner) RunTests() {
 	for _, routeGroup := range tr.routes {
-		fmt.Printf("🔍 Testing route group: %s (%s)\n",
+		tr.printf("🔍 Testing route group: %s (%s)\n",
 			routeGroup.Metadata.Name, routeGroup.Metadata.Namespace)
 
 		for _, route := range routeGroup.Spec.Routes {
@@ -263,7 +280,7 @@ func (tr *TestRunner) testRoute(routeGroup RouteConfig, route Route) {
 				SkipReason: testCase.SkipReason,
 			})
 			if tr.verbose {
-				fmt.Printf("  ⏭️  %s: %s (skipped: %s)\n",
+				tr.printf("  ⏭️  %s: %s (skipped: %s)\n",
 					route.Name, testCase.Name, testCase.SkipReason)
 			}
 			continue
@@ -434,11 +451,11 @@ func (tr *TestRunner) recordResult(routeGroup RouteConfig, route Route, testCase
 			status = "❌"
 		}
 
-		fmt.Printf("  %s %s %s %s -> %d (expected %d) [%s]\n",
+		tr.printf("  %s %s %s %s -> %d (expected %d) [%s]\n",
 			status, method, route.Name, testCase.Name, actual, expected, duration.Round(time.Millisecond))
 
 		if !passed && error != "" {
-			fmt.Printf("     Error: %s\n", error)
+			tr.printf("     Error: %s\n", error)
 		}
 	}
 }
@@ -448,8 +465,8 @@ func (tr *TestRunner) PrintResults() {
 		return
 	}
 
-	fmt.Println("\n📋 Detailed Results:")
-	fmt.Println("=" + strings.Repeat("=", 80))
+	tr.printf("\n📋 Detailed Results:\n")
+	tr.printf("%s\n", strings.Repeat("=", 80))
 
 	for _, result := range tr.results {
 		if result.Skipped {
@@ -461,19 +478,19 @@ func (tr *TestRunner) PrintResults() {
 			status = "❌ FAIL"
 		}
 
-		fmt.Printf("%s | %s | %s %s\n", status, result.RouteGroup, result.Method, result.RouteName)
-		fmt.Printf("     URL: %s\n", result.URL)
-		fmt.Printf("     Expected: %d, Got: %d, Duration: %s\n",
+		tr.printf("%s | %s | %s %s\n", status, result.RouteGroup, result.Method, result.RouteName)
+		tr.printf("     URL: %s\n", result.URL)
+		tr.printf("     Expected: %d, Got: %d, Duration: %s\n",
 			result.Expected, result.Actual, result.Duration.Round(time.Millisecond))
 
 		if result.Error != "" {
-			fmt.Printf("     Error: %s\n", result.Error)
+			tr.printf("     Error: %s\n", result.Error)
 		}
 
 		if !result.Passed && len(result.ResponseBody) > 0 && len(result.ResponseBody) < 200 {
-			fmt.Printf("     Response: %s\n", strings.TrimSpace(result.ResponseBody))
+			tr.printf("     Response: %s\n", strings.TrimSpace(result.ResponseBody))
 		}
 
-		fmt.Println()
+		tr.printf("\n")
 	}
 }

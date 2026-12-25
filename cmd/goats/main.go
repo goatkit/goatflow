@@ -25,7 +25,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"flag"
 	"fmt"
 	"log"
 	"log/slog"
@@ -87,17 +86,11 @@ var valkeyCache *cache.RedisCache
 // guardMySQL8 rejects DB_DRIVER=mysql against a MySQL 8.0 server: the
 // migrations are written for MariaDB. Use DB_DRIVER=mariadb with MariaDB.
 func guardMySQL8(db *sql.DB) error {
-	if !strings.EqualFold(os.Getenv("DB_DRIVER"), "mysql") {
-		return nil
-	}
-	var version string
-	if err := db.QueryRow(database.ConvertPlaceholders("SELECT VERSION()")).Scan(&version); err != nil {
-		return fmt.Errorf("cannot determine server version: %w", err)
-	}
-	if strings.Contains(version, "MariaDB") {
-		return nil
-	}
-	return fmt.Errorf("DB_DRIVER=mysql detected MySQL %s; goatflow migrations require MariaDB — set DB_DRIVER=mariadb and point at a MariaDB server", version)
+	return guardMySQL8With(os.Getenv("DB_DRIVER"), func() (string, error) {
+		var version string
+		err := db.QueryRow(database.ConvertPlaceholders("SELECT VERSION()")).Scan(&version)
+		return version, err
+	})
 }
 
 func main() {
@@ -115,12 +108,15 @@ func main() {
 	defer vips.Shutdown()
 
 	// Parse command line flags
-	var mode = flag.String("mode", "server", "Run mode: server (default) or runner")
-	flag.Parse()
+	mode, err := parseFlags(os.Args[1:])
+	if err != nil {
+		// Match flag.ExitOnError: usage already printed, exit code 2.
+		os.Exit(2)
+	}
 
 	// Initialize opt-in OpenTelemetry distributed tracing before DB/Valkey pools.
 	shutdownTracing, traceErr := tracing.Init(context.Background(), tracing.Options{
-		DefaultServiceName: defaultTraceServiceName(*mode),
+		DefaultServiceName: defaultTraceServiceName(mode),
 		Environment:        os.Getenv("APP_ENV"),
 	})
 	if traceErr != nil {
@@ -163,17 +159,14 @@ func main() {
 	}
 
 	// Load configuration
-	configDir := os.Getenv("CONFIG_DIR")
-	if configDir == "" {
-		configDir = "/app/config"
-	}
+	configDir := resolveConfigDir(os.Getenv)
 	if err := config.Load(configDir); err != nil {
 		log.Printf("Warning: Failed to load config: %v", err)
 		// Continue with defaults
 	}
 	// The server signs and verifies login tokens: refuse to start in production
 	// with a missing, placeholder or weak secret. The runner serves no HTTP.
-	if *mode != "runner" {
+	if shouldValidateSecrets(mode) {
 		if err := config.ValidateSecrets(config.Get()); err != nil {
 			log.Fatalf("FATAL: %v", err)
 		}
@@ -229,7 +222,7 @@ func main() {
 	}
 
 	// Handle runner mode
-	if *mode == "runner" {
+	if mode == "runner" {
 		runRunner(db)
 		return
 	}
@@ -244,21 +237,14 @@ func main() {
 	bootstrapAdminFromEnv(db)
 
 	// Set Gin mode
-	if config.IsProductionEnv(config.Get()) {
-		gin.SetMode(gin.ReleaseMode)
-	} else {
-		gin.SetMode(gin.DebugMode)
-	}
+	gin.SetMode(ginModeForConfig(cfg))
 
 	// Handlers are self-registered via init() into routing.GlobalHandlerMap.
 	// This happens automatically when api package is imported (ensureCoreHandlers runs).
 	// No manual handler registration needed here.
 
 	// Load configuration
-	configDir = os.Getenv("CONFIG_DIR")
-	if configDir == "" {
-		configDir = "/app/config"
-	}
+	configDir = resolveConfigDir(os.Getenv)
 	if err := config.Load(configDir); err != nil {
 		log.Printf("Warning: Failed to load config: %v", err)
 		// Continue with defaults
@@ -419,23 +405,9 @@ func main() {
 	r.MaxMultipartMemory = 128 << 20 // 128MB
 
 	// Initialize template renderer
-	templateDir := os.Getenv("TEMPLATES_DIR")
-	if templateDir == "" {
-		candidates := []string{
-			"./templates",
-			"./web/templates",
-			"/app/templates",
-			"/app/web/templates",
-		}
-		for _, candidate := range candidates {
-			if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
-				templateDir = candidate
-				break
-			}
-		}
-		if templateDir == "" {
-			log.Fatalf("FATAL: templates directory not found (checked %v); set TEMPLATES_DIR", candidates)
-		}
+	templateDir, err := resolveTemplateDir(os.Getenv, os.Stat)
+	if err != nil {
+		log.Fatalf("FATAL: %v", err)
 	}
 	renderer, err := shared.NewTemplateRenderer(templateDir)
 	if err != nil {
@@ -565,16 +537,10 @@ func main() {
 	}
 
 	// Load WASM plugins from plugins directory
-	pluginDir := os.Getenv("PLUGIN_DIR")
-	if pluginDir == "" {
-		pluginDir = filepath.Join(configDir, "plugins")
-	}
+	pluginDir := resolvePluginDir(os.Getenv, configDir)
 	// A plugin dir on a volume outlives the image: bring the bundled plugins
 	// in it up to this release's versions before loading anything.
-	bundledDir := os.Getenv(pluginloader.BundledPluginDirEnv)
-	if bundledDir == "" {
-		bundledDir = "bundled-plugins"
-	}
+	bundledDir := resolveBundledPluginDir(os.Getenv)
 	bundledSync, err := pluginloader.SyncBundledPlugins(bundledDir, pluginDir)
 	if err != nil {
 		slog.Warn("bundled plugin sync failed", "error", err)
@@ -598,7 +564,7 @@ func main() {
 	}
 	api.SetPluginVerifier(verifier)
 	loaderOpts := []pluginloader.LoaderOption{pluginloader.WithVerifier(verifier)}
-	if os.Getenv("GOATFLOW_PLUGIN_LAZY_LOAD") == "true" {
+	if pluginLazyLoadEnabled(os.Getenv) {
 		loaderOpts = append(loaderOpts, pluginloader.WithLazyLoading())
 	}
 
@@ -610,7 +576,7 @@ func main() {
 	api.SetPluginReloader(pluginLoader.LoadOrReload) // Enable load/reload on upload
 	api.SetPluginUnloader(pluginLoader.Unload)       // Enable stop before binary replacement
 
-	if os.Getenv("GOATFLOW_PLUGIN_LAZY_LOAD") == "true" {
+	if pluginLazyLoadEnabled(os.Getenv) {
 		log.Printf("🔌 Discovered %d WASM plugin(s) (lazy loading enabled)", loadedCount) // #nosec G706 -- integer count, no log-injection surface
 	} else if loadedCount > 0 {
 		log.Printf("✅ Loaded %d WASM plugin(s) from %s", loadedCount, pluginDir) // #nosec G706 -- plugin dir is operator config, not request input
@@ -621,7 +587,7 @@ func main() {
 
 	// Enable hot reload for plugins in development mode
 	// Hot reload: enabled by default, disable with GOATFLOW_PLUGIN_HOT_RELOAD=false
-	if os.Getenv("GOATFLOW_PLUGIN_HOT_RELOAD") != "false" {
+	if pluginHotReloadEnabled(os.Getenv) {
 		if err := pluginLoader.WatchDir(context.Background()); err != nil {
 			log.Printf("⚠️  Plugin hot reload disabled: %v", err)
 		}
@@ -638,8 +604,8 @@ func main() {
 	// admin reset). Disable health checking entirely with
 	// GOATFLOW_PLUGIN_HEALTH_CHECK=false; disable just auto-restart with
 	// GOATFLOW_PLUGIN_AUTO_RESTART=false.
-	if os.Getenv("GOATFLOW_PLUGIN_HEALTH_CHECK") != "false" {
-		if os.Getenv("GOATFLOW_PLUGIN_AUTO_RESTART") != "false" {
+	if pluginHealthCheckEnabled(os.Getenv) {
+		if pluginAutoRestartEnabled(os.Getenv) {
 			pluginMgr.SetRestarter(pluginLoader)
 		}
 		healthStop := pluginMgr.StartHealthChecker(0, 0) // defaults (60s interval, 5s probe)
@@ -650,10 +616,7 @@ func main() {
 	// (done later after router is created)
 
 	// Load YAML routes through the API-backed routing resolver.
-	routesDir := os.Getenv("ROUTES_DIR")
-	if routesDir == "" {
-		routesDir = "/app/routes"
-	}
+	routesDir := resolveRoutesDir(os.Getenv)
 
 	// Mount unified dynamic engine (YAML routes + plugin routes, hot-reloadable)
 	api.MountDynamicEngine(r, routesDir)
@@ -702,20 +665,7 @@ func main() {
 		if err != nil || len(settings) == 0 {
 			return
 		}
-		seen := make(map[string]bool)
-		dups := []string{}
-		for _, s := range settings {
-			name, _ := s["name"].(string)
-			if name == "" {
-				continue
-			}
-			if seen[name] {
-				dups = append(dups, name)
-				continue
-			}
-			seen[name] = true
-		}
-		if len(dups) > 0 {
+		if dups := duplicateSettingNames(settings); len(dups) > 0 {
 			log.Printf("⚠️  Duplicate config setting names detected (first occurrence wins): %v", dups)
 		}
 	}()
@@ -732,7 +682,7 @@ func main() {
 	switch {
 	case customerOnly:
 		log.Println("scheduler: disabled (CUSTOMER_FE_ONLY)")
-	case dbErr != nil || db == nil:
+	case !schedulerEnabled(customerOnly, dbErr, db):
 		log.Printf("scheduler: disabled (database unavailable: %v)", dbErr)
 	default:
 		loc := time.UTC
@@ -784,10 +734,7 @@ func main() {
 	_ = ticketNumGen
 
 	// Start server
-	port := os.Getenv("APP_PORT")
-	if port == "" {
-		port = "8080"
-	}
+	port := resolveAppPort(os.Getenv)
 
 	fmt.Printf("Starting GoatFlow HTMX server on port %s\n", port)
 	fmt.Println("Available routes:")
@@ -802,17 +749,12 @@ func main() {
 	// Worst-case stop time is max(DRAIN_TIMEOUT, scheduler stop 5s) +
 	// gracefulShutdownTimeout for plugins; the shipped compose files and
 	// Helm chart give the container a stop grace period above that.
-	srv := &http.Server{
-		Addr:    ":" + port,
-		Handler: r,
-		// Bound header reads so slow-header clients (Slowloris) cannot hold
-		// connections open; bodies stay unbounded for large uploads/SSE.
-		ReadHeaderTimeout: serverReadHeaderTimeout,
-		// IdleTimeout must exceed ReadTimeout (default 0) to avoid the
-		// "http: Server.ReadTimeout is shorter than KeepAlive" warning;
-		// we rely on the default idle behaviour and cap it conservatively.
-		IdleTimeout: 120 * time.Second,
-	}
+	// Bound header reads so slow-header clients (Slowloris) cannot hold
+	// connections open; bodies stay unbounded for large uploads/SSE.
+	// IdleTimeout must exceed ReadTimeout (default 0) to avoid the
+	// "http: Server.ReadTimeout is shorter than KeepAlive" warning;
+	// we rely on the default idle behaviour and cap it conservatively.
+	srv := buildHTTPServer(":"+port, r)
 
 	// Graceful shutdown on SIGTERM/SIGINT: stop accepting new connections,
 	// drain in-flight requests up to DrainTimeout, then shut down plugins.
@@ -839,21 +781,10 @@ func main() {
 	// metrics without routing through the app port. When disabled/unset the
 	// /metrics route on the app port is still available.
 	var metricsSrv *http.Server
-	if strings.EqualFold(os.Getenv("METRICS_ENABLED"), "true") || os.Getenv("METRICS_ENABLED") == "1" {
-		metricsPort := os.Getenv("METRICS_PORT")
-		if metricsPort == "" {
-			metricsPort = "9090"
-		}
-		bind := os.Getenv("METRICS_BIND")
-		if bind == "" {
-			bind = "127.0.0.1"
-		}
-		metricsSrv = &http.Server{
-			Addr:              bind + ":" + metricsPort,
-			Handler:           promhttp.Handler(),
-			ReadHeaderTimeout: serverReadHeaderTimeout,
-			IdleTimeout:       120 * time.Second,
-		}
+	metricsCfg := metricsConfigFromEnv(os.Getenv)
+	if metricsCfg.Enabled {
+		metricsPort := metricsCfg.Port
+		metricsSrv = buildHTTPServer(metricsCfg.Addr, promhttp.Handler())
 		go func() {
 			if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 				log.Printf("⚠️  metrics listener on %s stopped: %v", metricsPort, err) // #nosec G706 -- METRICS_PORT is operator config, not request input
@@ -972,32 +903,10 @@ func parseDrainTimeout(v string) (time.Duration, error) {
 }
 
 func initValkeyCache(cfg *config.Config) *cache.RedisCache {
-	if cfg == nil {
+	redisCfg, ok := valkeyCacheConfig(cfg)
+	if !ok {
 		return nil
 	}
-	vc := cfg.Valkey
-	if vc.Host == "" || vc.Port == 0 {
-		return nil
-	}
-	ttl := vc.Cache.TTL
-	if ttl == 0 {
-		ttl = time.Hour
-	}
-	redisCfg := &cache.CacheConfig{
-		RedisAddr:     []string{vc.GetValkeyAddr()},
-		RedisPassword: vc.Password,
-		RedisDB:       vc.DB,
-		ClusterMode:   false,
-		DefaultTTL:    ttl,
-		KeyPrefix:     vc.Cache.Prefix,
-		MaxRetries:    vc.MaxRetries,
-		PoolSize:      vc.PoolSize,
-		MinIdleConns:  vc.MinIdleConns,
-		DialTimeout:   5 * time.Second,
-		ReadTimeout:   5 * time.Second,
-		WriteTimeout:  5 * time.Second,
-	}
-
 	cacheClient, err := cache.NewRedisCache(redisCfg)
 	if err != nil {
 		log.Printf("valkey cache disabled: %v", err)

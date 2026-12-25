@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,67 +18,78 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
+	if code := run(os.Args[1:], os.Getenv); code != 0 {
+		os.Exit(code)
 	}
+}
 
-	// Get storage directory from env or use default
-	storageDir := os.Getenv("GOATFLOW_CONFIG_DIR")
-	if storageDir == "" {
-		storageDir = "./config"
+// run dispatches one command and returns the process exit code, so tests
+// can exercise dispatch and handlers without os.Exit terminating them.
+func run(args []string, getenv func(string) string) int {
+	if len(args) < 1 {
+		printUsage()
+		return 1
 	}
 
 	// Initialize managers
-	versionMgr := yamlmgmt.NewVersionManager(storageDir)
+	versionMgr := yamlmgmt.NewVersionManager(resolveStorageDir(getenv))
 	schemaRegistry := yamlmgmt.NewSchemaRegistry()
 	linter := yamlmgmt.NewUniversalLinter()
 
 	// Parse command
-	command := os.Args[1]
+	command := args[0]
 
 	switch command {
 	case "list", "ls":
-		handleList(versionMgr)
+		return handleList(args[1:], versionMgr)
 
 	case "show":
-		handleShow(versionMgr)
+		return handleShow(args[1:], versionMgr)
 
 	case "validate":
-		handleValidate(schemaRegistry, linter)
+		return handleValidate(args[1:], schemaRegistry, linter)
 
 	case "lint":
-		handleLint(linter)
+		return handleLint(args[1:], linter)
 
 	case "version":
-		handleVersion(versionMgr)
+		return handleVersion(args[1:], versionMgr)
 
 	case "rollback":
-		handleRollback(versionMgr)
+		return handleRollback(args[1:], versionMgr, os.Stdin)
 
 	case "diff":
-		handleDiff(versionMgr)
+		return handleDiff(args[1:], versionMgr)
 
 	case "apply":
-		handleApply(versionMgr, schemaRegistry, linter)
+		return handleApply(args[1:], versionMgr, schemaRegistry, linter)
 
 	case "watch":
-		handleWatch(versionMgr, schemaRegistry)
+		return handleWatch(versionMgr, schemaRegistry)
 
 	case "export":
-		handleExport(versionMgr)
+		return handleExport(args[1:], versionMgr)
 
 	case "import":
-		handleImport(versionMgr)
+		return handleImport(args[1:], versionMgr)
 
 	case "help", "--help", "-h":
 		printUsage()
+		return 0
 
 	default:
 		fmt.Printf("Unknown command: %s\n", command)
 		printUsage()
-		os.Exit(1)
+		return 1
 	}
+}
+
+// resolveStorageDir returns GOATFLOW_CONFIG_DIR, defaulting to ./config.
+func resolveStorageDir(getenv func(string) string) string {
+	if v := getenv("GOATFLOW_CONFIG_DIR"); v != "" {
+		return v
+	}
+	return "./config"
 }
 
 func printUsage() {
@@ -120,11 +132,11 @@ func printUsage() {
 	fmt.Println("  GOATFLOW_CONFIG_DIR    Base directory for configurations (default: ./config)")
 }
 
-func handleList(versionMgr *yamlmgmt.VersionManager) {
+func handleList(args []string, versionMgr *yamlmgmt.VersionManager) int {
 	var kind yamlmgmt.YAMLKind
 
-	if len(os.Args) > 2 {
-		kind = parseKind(os.Args[2])
+	if len(args) > 0 {
+		kind = parseKind(args[0])
 	}
 
 	fmt.Printf("📋 Configuration List")
@@ -165,10 +177,7 @@ func handleList(versionMgr *yamlmgmt.VersionManager) {
 					modified = doc.Metadata.Modified.Format("2006-01-02")
 				}
 
-				description := doc.Metadata.Description
-				if len(description) > 40 {
-					description = description[:37] + "..."
-				}
+				description := truncateWithEllipsis(doc.Metadata.Description, 40)
 
 				fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n",
 					doc.Metadata.Name,
@@ -178,7 +187,7 @@ func handleList(versionMgr *yamlmgmt.VersionManager) {
 			}
 			if err := w.Flush(); err != nil {
 				fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
-				os.Exit(1)
+				return 1
 			}
 			fmt.Println()
 
@@ -187,65 +196,66 @@ func handleList(versionMgr *yamlmgmt.VersionManager) {
 	}
 
 	fmt.Printf("Total: %d configurations\n", totalCount)
+	return 0
 }
 
-func handleShow(versionMgr *yamlmgmt.VersionManager) {
-	if len(os.Args) < 4 {
+func handleShow(args []string, versionMgr *yamlmgmt.VersionManager) int {
+	if len(args) < 2 {
 		fmt.Println("Error: kind and name required")
 		fmt.Println("Usage: goatflow-config show <kind> <name>")
-		os.Exit(1)
+		return 1
 	}
 
-	kind := parseKind(os.Args[2])
-	name := os.Args[3]
+	kind := parseKind(args[0])
+	name := args[1]
 
 	doc, err := versionMgr.GetCurrent(kind, name)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Output as YAML
 	data, err := yaml.Marshal(doc)
 	if err != nil {
 		fmt.Printf("Error marshaling document: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	fmt.Println(string(data))
+	return 0
 }
 
-func handleValidate(schemaRegistry *yamlmgmt.SchemaRegistry, linter *yamlmgmt.UniversalLinter) {
-	if len(os.Args) < 3 {
+func handleValidate(args []string, schemaRegistry *yamlmgmt.SchemaRegistry, linter *yamlmgmt.UniversalLinter) int {
+	if len(args) < 1 {
 		fmt.Println("Error: file path required")
 		fmt.Println("Usage: goatflow-config validate <file>")
-		os.Exit(1)
+		return 1
 	}
 
-	filename := os.Args[2]
+	filename := args[0]
 
 	// Load file
 	data, err := os.ReadFile(filename) // #nosec G304 G703 -- file named on the operator's own command line
 	if err != nil {
 		fmt.Printf("Error reading file: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
-	// Parse YAML
-	var doc yamlmgmt.YAMLDocument
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	doc, err := parseYAMLDocument(data)
+	if err != nil {
 		fmt.Printf("Error parsing YAML: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	fmt.Printf("🔍 Validating: %s\n", filename)
 	fmt.Println(strings.Repeat("-", 50))
 
 	// Schema validation
-	result, err := schemaRegistry.Validate(&doc)
+	result, err := schemaRegistry.Validate(doc)
 	if err != nil {
 		fmt.Printf("Validation error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	if result.Valid {
@@ -258,10 +268,10 @@ func handleValidate(schemaRegistry *yamlmgmt.SchemaRegistry, linter *yamlmgmt.Un
 	}
 
 	// Linting
-	issues, err := linter.Lint(&doc)
+	issues, err := linter.Lint(doc)
 	if err != nil {
 		fmt.Printf("Linting error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	if len(issues) == 0 {
@@ -280,44 +290,22 @@ func handleValidate(schemaRegistry *yamlmgmt.SchemaRegistry, linter *yamlmgmt.Un
 	}
 
 	if !result.Valid || hasErrors(issues) {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
-func handleLint(linter *yamlmgmt.UniversalLinter) {
-	if len(os.Args) < 3 {
+func handleLint(args []string, linter *yamlmgmt.UniversalLinter) int {
+	if len(args) < 1 {
 		fmt.Println("Error: file or directory required")
 		fmt.Println("Usage: goatflow-config lint <file|dir>")
-		os.Exit(1)
+		return 1
 	}
 
-	path := os.Args[2]
-	files := []string{}
-
-	// Check if path is file or directory
-	info, err := os.Stat(path) // #nosec G703 -- path named on the operator's own command line
+	files, err := collectLintFiles(args[0])
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
-	}
-
-	if info.IsDir() {
-		// Walk directory
-		walkErr := filepath.Walk(path, func(p string, i os.FileInfo, err error) error { // #nosec G703 -- directory named on the operator's own command line
-			if err != nil {
-				return nil //nolint:nilerr // continue walking on error
-			}
-			if !i.IsDir() && (strings.HasSuffix(p, ".yaml") || strings.HasSuffix(p, ".yml")) {
-				files = append(files, p)
-			}
-			return nil
-		})
-		if walkErr != nil {
-			fmt.Printf("Error: %v\n", walkErr)
-			os.Exit(1)
-		}
-	} else {
-		files = append(files, path)
+		return 1
 	}
 
 	fmt.Printf("🔍 Linting %d files\n", len(files))
@@ -336,15 +324,15 @@ func handleLint(linter *yamlmgmt.UniversalLinter) {
 			continue
 		}
 
-		var doc yamlmgmt.YAMLDocument
-		if err := yaml.Unmarshal(data, &doc); err != nil {
+		doc, err := parseYAMLDocument(data)
+		if err != nil {
 			fmt.Printf("❌ %s: Invalid YAML\n", file)
 			errorCount++
 			continue
 		}
 
 		// Lint
-		issues, err := linter.Lint(&doc)
+		issues, err := linter.Lint(doc)
 		if err != nil {
 			fmt.Printf("❌ %s: Linting error: %v\n", file, err)
 			continue
@@ -381,34 +369,35 @@ func handleLint(linter *yamlmgmt.UniversalLinter) {
 	fmt.Printf("  Info:          %d\n", infoCount)
 
 	if errorCount > 0 {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
-func handleVersion(versionMgr *yamlmgmt.VersionManager) {
-	if len(os.Args) < 3 {
+func handleVersion(args []string, versionMgr *yamlmgmt.VersionManager) int {
+	if len(args) < 1 {
 		fmt.Println("Error: subcommand required")
 		fmt.Println("Usage: goatflow-config version <list|show|create> [options]")
-		os.Exit(1)
+		return 1
 	}
 
-	subcommand := os.Args[2]
+	subcommand := args[0]
 
 	switch subcommand {
 	case "list", "ls":
-		if len(os.Args) < 5 {
+		if len(args) < 3 {
 			fmt.Println("Error: kind and name required")
 			fmt.Println("Usage: goatflow-config version list <kind> <name>")
-			os.Exit(1)
+			return 1
 		}
 
-		kind := parseKind(os.Args[3])
-		name := os.Args[4]
+		kind := parseKind(args[1])
+		name := args[2]
 
 		versions, err := versionMgr.ListVersions(kind, name)
 		if err != nil {
 			fmt.Printf("Error: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 
 		fmt.Printf("📚 Version History: %s/%s\n", kind, name)
@@ -422,10 +411,7 @@ func handleVersion(versionMgr *yamlmgmt.VersionManager) {
 			fmt.Fprintln(w, "-------\t----\t------\t----\t-------")
 
 			for _, v := range versions {
-				message := v.Message
-				if len(message) > 30 {
-					message = message[:27] + "..."
-				}
+				message := truncateWithEllipsis(v.Message, 30)
 
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
 					v.Number,
@@ -436,25 +422,25 @@ func handleVersion(versionMgr *yamlmgmt.VersionManager) {
 			}
 			if err := w.Flush(); err != nil {
 				fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
-				os.Exit(1)
+				return 1
 			}
 		}
 
 	case "show":
-		if len(os.Args) < 6 {
+		if len(args) < 4 {
 			fmt.Println("Error: kind, name, and version required")
 			fmt.Println("Usage: goatflow-config version show <kind> <name> <version>")
-			os.Exit(1)
+			return 1
 		}
 
-		kind := parseKind(os.Args[3])
-		name := os.Args[4]
-		versionID := os.Args[5]
+		kind := parseKind(args[1])
+		name := args[2]
+		versionID := args[3]
 
 		version, err := versionMgr.GetVersion(kind, name, versionID)
 		if err != nil {
 			fmt.Printf("Error: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 
 		// Display version details
@@ -490,78 +476,67 @@ func handleVersion(versionMgr *yamlmgmt.VersionManager) {
 
 	default:
 		fmt.Printf("Unknown version subcommand: %s\n", subcommand)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
-func handleRollback(versionMgr *yamlmgmt.VersionManager) {
-	if len(os.Args) < 5 {
+func handleRollback(args []string, versionMgr *yamlmgmt.VersionManager, input io.Reader) int {
+	if len(args) < 3 {
 		fmt.Println("Error: kind, name, and version required")
 		fmt.Println("Usage: goatflow-config rollback <kind> <name> <version>")
-		os.Exit(1)
+		return 1
 	}
 
-	kind := parseKind(os.Args[2])
-	name := os.Args[3]
-	versionID := os.Args[4]
+	kind := parseKind(args[0])
+	name := args[1]
+	versionID := args[2]
 
 	fmt.Printf("⚠️  Rolling back %s/%s to version %s\n", kind, name, versionID)
 	fmt.Printf("Are you sure? (yes/no): ")
 
-	var confirm string
-	// An empty or unreadable answer leaves confirm != "yes" and cancels.
-	_, _ = fmt.Scanln(&confirm)
-
-	if confirm != "yes" {
+	if !rollbackConfirmed(input) {
 		fmt.Println("Rollback cancelled")
-		return
+		return 0
 	}
 
 	if err := versionMgr.Rollback(kind, name, versionID); err != nil {
 		fmt.Printf("❌ Rollback failed: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	fmt.Println("✅ Rollback successful")
+	return 0
 }
 
-func handleDiff(versionMgr *yamlmgmt.VersionManager) {
-	if len(os.Args) < 4 {
+func handleDiff(args []string, versionMgr *yamlmgmt.VersionManager) int {
+	if len(args) < 2 {
 		fmt.Println("Error: kind and name required")
 		fmt.Println("Usage: goatflow-config diff <kind> <name> [from] [to]")
-		os.Exit(1)
+		return 1
 	}
 
-	kind := parseKind(os.Args[2])
-	name := os.Args[3]
+	kind := parseKind(args[0])
+	name := args[1]
 
 	// Get versions to compare
 	versions, err := versionMgr.ListVersions(kind, name)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	if len(versions) < 2 {
 		fmt.Println("Not enough versions to compare")
-		os.Exit(1)
+		return 1
 	}
 
-	var fromID, toID string
-
-	if len(os.Args) >= 6 {
-		fromID = os.Args[4]
-		toID = os.Args[5]
-	} else {
-		// Compare last two versions
-		fromID = versions[1].ID
-		toID = versions[0].ID
-	}
+	fromID, toID := selectDiffVersions(versions, args[2:])
 
 	changes, err := versionMgr.DiffVersions(kind, name, fromID, toID)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	fmt.Printf("🔀 Configuration Diff\n")
@@ -591,49 +566,51 @@ func handleDiff(versionMgr *yamlmgmt.VersionManager) {
 			}
 		}
 	}
+	return 0
 }
 
-func handleApply(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.SchemaRegistry, linter *yamlmgmt.UniversalLinter) {
-	if len(os.Args) < 3 {
+func handleApply(args []string, versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.SchemaRegistry, linter *yamlmgmt.UniversalLinter) int {
+	if len(args) < 1 {
 		fmt.Println("Error: file path required")
 		fmt.Println("Usage: goatflow-config apply <file>")
-		os.Exit(1)
+		return 1
 	}
 
-	filename := os.Args[2]
+	filename := args[0]
 
 	// Load file
 	data, err := os.ReadFile(filename) // #nosec G304 G703 -- file named on the operator's own command line
 	if err != nil {
 		fmt.Printf("Error reading file: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
-	// Parse YAML
-	var doc yamlmgmt.YAMLDocument
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	doc, err := parseYAMLDocument(data)
+	if err != nil {
 		fmt.Printf("Error parsing YAML: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Validate
-	result, err := schemaRegistry.Validate(&doc)
-	if err != nil || !result.Valid {
+	result, err := schemaRegistry.Validate(doc)
+	if err != nil || result == nil || !result.Valid {
 		fmt.Println("❌ Validation failed")
 		if err != nil {
 			fmt.Printf("Error: %v\n", err)
 		}
-		for _, e := range result.Errors {
-			fmt.Printf("  - %s: %s\n", e.Path, e.Message)
+		if result != nil {
+			for _, e := range result.Errors {
+				fmt.Printf("  - %s: %s\n", e.Path, e.Message)
+			}
 		}
-		os.Exit(1)
+		return 1
 	}
 
 	// Lint
-	issues, err := linter.Lint(&doc)
+	issues, err := linter.Lint(doc)
 	if err != nil {
 		fmt.Printf("Linting error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	if hasErrors(issues) {
@@ -643,7 +620,7 @@ func handleApply(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.S
 				fmt.Printf("  - [%s] %s\n", issue.Rule, issue.Message)
 			}
 		}
-		os.Exit(1)
+		return 1
 	}
 
 	// Create version
@@ -651,10 +628,10 @@ func handleApply(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.S
 	name := doc.Metadata.Name
 	message := fmt.Sprintf("Applied from %s", filepath.Base(filename))
 
-	version, err := versionMgr.CreateVersion(kind, name, &doc, message)
+	version, err := versionMgr.CreateVersion(kind, name, doc, message)
 	if err != nil {
 		fmt.Printf("❌ Failed to apply: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	fmt.Printf("✅ Configuration applied successfully\n")
@@ -662,13 +639,14 @@ func handleApply(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.S
 	fmt.Printf("  Name:    %s\n", name)
 	fmt.Printf("  Version: %s\n", version.Number)
 	fmt.Printf("  Hash:    %s\n", version.Hash[:8])
+	return 0
 }
 
-func handleWatch(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.SchemaRegistry) {
+func handleWatch(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.SchemaRegistry) int {
 	hotReload, err := yamlmgmt.NewHotReloadManager(versionMgr, schemaRegistry)
 	if err != nil {
 		fmt.Printf("Error creating hot reload manager: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Watch directories
@@ -683,7 +661,7 @@ func handleWatch(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.S
 	for _, wd := range watchDirs {
 		if err := hotReload.WatchDirectory(wd.dir, wd.kind); err != nil {
 			fmt.Printf("Error: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 	}
 
@@ -721,32 +699,33 @@ func handleWatch(versionMgr *yamlmgmt.VersionManager, schemaRegistry *yamlmgmt.S
 
 		fmt.Println()
 	}
+	return 0
 }
 
-func handleExport(versionMgr *yamlmgmt.VersionManager) {
-	if len(os.Args) < 3 {
+func handleExport(args []string, versionMgr *yamlmgmt.VersionManager) int {
+	if len(args) < 1 {
 		fmt.Println("Error: kind required")
 		fmt.Println("Usage: goatflow-config export <kind> [output-dir]")
-		os.Exit(1)
+		return 1
 	}
 
-	kind := parseKind(os.Args[2])
+	kind := parseKind(args[0])
 	outputDir := "./export"
-	if len(os.Args) > 3 {
-		outputDir = os.Args[3]
+	if len(args) > 1 {
+		outputDir = args[1]
 	}
 
 	// Create output directory
 	if err := os.MkdirAll(outputDir, 0750); err != nil { // #nosec G703 -- output dir named on the operator's own command line
 		fmt.Printf("Error creating %s: %v\n", outputDir, err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Get all documents
 	documents, err := versionMgr.ListAll(kind)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	fmt.Printf("📤 Exporting %d %s configurations to %s\n", len(documents), kind, outputDir)
@@ -773,6 +752,7 @@ func handleExport(versionMgr *yamlmgmt.VersionManager) {
 	}
 
 	fmt.Printf("\nExport complete: %d files written to %s\n", len(documents), outputDir)
+	return 0
 }
 
 // exportFilename returns the export path for a document name, rejecting
@@ -811,14 +791,14 @@ func walkYAMLFiles(dir string, visit func(path string, data []byte, err error)) 
 	})
 }
 
-func handleImport(versionMgr *yamlmgmt.VersionManager) {
-	if len(os.Args) < 3 {
+func handleImport(args []string, versionMgr *yamlmgmt.VersionManager) int {
+	if len(args) < 1 {
 		fmt.Println("Error: directory required")
 		fmt.Println("Usage: goatflow-config import <dir>")
-		os.Exit(1)
+		return 1
 	}
 
-	importDir := os.Args[2]
+	importDir := args[0]
 
 	fmt.Printf("📥 Importing configurations from %s\n", importDir)
 
@@ -832,9 +812,8 @@ func handleImport(versionMgr *yamlmgmt.VersionManager) {
 			return
 		}
 
-		// Parse YAML
-		var doc yamlmgmt.YAMLDocument
-		if err := yaml.Unmarshal(data, &doc); err != nil {
+		doc, err := parseYAMLDocument(data)
+		if err != nil {
 			fmt.Printf("❌ Failed to parse %s: %v\n", path, err)
 			failed++
 			return
@@ -845,7 +824,7 @@ func handleImport(versionMgr *yamlmgmt.VersionManager) {
 		name := doc.Metadata.Name
 		message := fmt.Sprintf("Imported from %s", filepath.Base(path))
 
-		if _, err := versionMgr.CreateVersion(kind, name, &doc, message); err != nil {
+		if _, err := versionMgr.CreateVersion(kind, name, doc, message); err != nil {
 			fmt.Printf("❌ Failed to import %s: %v\n", name, err)
 			failed++
 		} else {
@@ -855,14 +834,15 @@ func handleImport(versionMgr *yamlmgmt.VersionManager) {
 	})
 	if walkErr != nil {
 		fmt.Printf("❌ Failed to read %s: %v\n", importDir, walkErr)
-		os.Exit(1)
+		return 1
 	}
 
 	fmt.Printf("\nImport complete: %d succeeded, %d failed\n", imported, failed)
 
 	if failed > 0 {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // Helper functions
@@ -889,4 +869,67 @@ func hasErrors(issues []yamlmgmt.LintIssue) bool {
 		}
 	}
 	return false
+}
+
+// parseYAMLDocument decodes YAML bytes into a YAMLDocument.
+func parseYAMLDocument(data []byte) (*yamlmgmt.YAMLDocument, error) {
+	var doc yamlmgmt.YAMLDocument
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+// truncateWithEllipsis shortens s to at most max bytes, replacing the
+// last three bytes with "..." when truncated (40 -> [:37]+"...", 30 -> [:27]+"...").
+func truncateWithEllipsis(s string, max int) string {
+	if len(s) > max {
+		return s[:max-3] + "..."
+	}
+	return s
+}
+
+// collectLintFiles resolves a lint target to the files to scan: the path
+// itself for a file, or every .yaml/.yml file under it for a directory.
+// Unreadable entries during the walk are skipped, as before.
+func collectLintFiles(path string) ([]string, error) {
+	info, err := os.Stat(path) // #nosec G703 -- path named on the operator's own command line
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []string{path}, nil
+	}
+	var files []string
+	walkErr := filepath.Walk(path, func(p string, i os.FileInfo, err error) error { // #nosec G703 -- directory named on the operator's own command line
+		if err != nil {
+			return nil //nolint:nilerr // continue walking on error
+		}
+		if !i.IsDir() && (strings.HasSuffix(p, ".yaml") || strings.HasSuffix(p, ".yml")) {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, walkErr
+	}
+	return files, nil
+}
+
+// rollbackConfirmed reads one line from input and reports whether it is
+// exactly "yes" (case-sensitive). Empty or unreadable input cancels.
+func rollbackConfirmed(input io.Reader) bool {
+	var confirm string
+	_, _ = fmt.Fscanln(input, &confirm)
+	return confirm == "yes"
+}
+
+// selectDiffVersions picks the (from, to) version IDs for a diff: the
+// explicit pair when given, otherwise the two newest versions (newest
+// first in versions, so from=versions[1], to=versions[0]).
+func selectDiffVersions(versions []*yamlmgmt.Version, explicit []string) (string, string) {
+	if len(explicit) >= 2 {
+		return explicit[0], explicit[1]
+	}
+	return versions[1].ID, versions[0].ID
 }

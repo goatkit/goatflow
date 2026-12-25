@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,15 +33,15 @@ func parsePluginRef(ref string) (name, ver string) {
 	return name, strings.TrimPrefix(ver, "v")
 }
 
-func marketplaceInstall(ref string) {
+func marketplaceInstall(ref string, stdout, stderr io.Writer) int {
 	name, want := parsePluginRef(ref)
 	client := marketplace.NewClient(getPluginsDir())
 
-	fmt.Println("Fetching marketplace index...")
+	fmt.Fprintln(stdout, "Fetching marketplace index...")
 	entry, err := client.FindPlugin(name)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 
 	var target marketplace.VersionEntry
@@ -50,20 +51,20 @@ func marketplaceInstall(ref string) {
 		target, err = entry.ResolveInstall()
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("Found: %s v%s by %s (%s)\n", entry.Name, target.Version, entry.Author, entry.Licence)
-	fmt.Printf("  Runtime: %s\n", entry.Runtime)
+	fmt.Fprintf(stdout, "Found: %s v%s by %s (%s)\n", entry.Name, target.Version, entry.Author, entry.Licence)
+	fmt.Fprintf(stdout, "  Runtime: %s\n", entry.Runtime)
 	if entry.Verified {
-		fmt.Println("  Verified: ✓ (signed)")
+		fmt.Fprintln(stdout, "  Verified: ✓ (signed)")
 	}
 	if target.MinHostVersion != "" {
-		fmt.Printf("  Requires GoatFlow >= %s\n", target.MinHostVersion)
+		fmt.Fprintf(stdout, "  Requires GoatFlow >= %s\n", target.MinHostVersion)
 	}
 	if want == "" && marketplace.CompareVersions(target.Version, entry.LatestVersion) != 0 {
-		fmt.Printf("  (v%s is the newest this GoatFlow %s can run; latest is v%s)\n", target.Version, version.Short(), entry.LatestVersion)
+		fmt.Fprintf(stdout, "  (v%s is the newest this GoatFlow %s can run; latest is v%s)\n", target.Version, version.Short(), entry.LatestVersion)
 	}
 
 	installed, _ := client.ListInstalled()
@@ -75,25 +76,25 @@ func marketplaceInstall(ref string) {
 			continue
 		}
 		if marketplace.CompareVersions(inst.Version, target.Version) == 0 {
-			fmt.Printf("\n  Already installed at v%s.\n", inst.Version)
-			return
+			fmt.Fprintf(stdout, "\n  Already installed at v%s.\n", inst.Version)
+			return 0
 		}
 		if want == "" {
-			fmt.Printf("\n  Already installed at v%s (marketplace offers v%s)\n", inst.Version, target.Version)
-			fmt.Println("  Use 'gk update' to upgrade, or 'gk install name@version' for a specific version.")
-			return
+			fmt.Fprintf(stdout, "\n  Already installed at v%s (marketplace offers v%s)\n", inst.Version, target.Version)
+			fmt.Fprintln(stdout, "  Use 'gk update' to upgrade, or 'gk install name@version' for a specific version.")
+			return 0
 		}
 	}
 
 	deps, err := client.PlanDependencies(entry)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 	if len(deps) > 0 {
-		fmt.Println("\n  Also installing the plugins it needs:")
+		fmt.Fprintln(stdout, "\n  Also installing the plugins it needs:")
 		for _, d := range deps {
-			fmt.Printf("    %s v%s (needed by %s)\n", d.Entry.Name, d.Version.Version, d.RequiredBy)
+			fmt.Fprintf(stdout, "    %s v%s (needed by %s)\n", d.Entry.Name, d.Version.Version, d.RequiredBy)
 		}
 	}
 
@@ -101,29 +102,30 @@ func marketplaceInstall(ref string) {
 	// verified and extracted.
 	done, err := client.InstallDependencies(deps)
 	for _, d := range done {
-		fmt.Printf("Installed %s v%s to %s/%s/\n", d.Entry.Name, d.Version.Version, getPluginsDir(), d.Entry.Name)
+		fmt.Fprintf(stdout, "Installed %s v%s to %s/%s/\n", d.Entry.Name, d.Version.Version, getPluginsDir(), d.Entry.Name)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Install failed: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Install failed: %v\n", err)
+		return 1
 	}
-	fmt.Printf("\nInstalling %s v%s...\n", entry.Name, target.Version)
+	fmt.Fprintf(stdout, "\nInstalling %s v%s...\n", entry.Name, target.Version)
 	if _, err := client.Install(entry, target.Version); err != nil {
-		fmt.Fprintf(os.Stderr, "Install failed: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Install failed: %v\n", err)
+		return 1
 	}
-	fmt.Printf("Installed %s v%s to %s/%s/\n", entry.Name, target.Version, getPluginsDir(), entry.Name)
-	fmt.Println("Restart GoatFlow to activate.")
+	fmt.Fprintf(stdout, "Installed %s v%s to %s/%s/\n", entry.Name, target.Version, getPluginsDir(), entry.Name)
+	fmt.Fprintln(stdout, "Restart GoatFlow to activate.")
+	return 0
 }
 
-func marketplaceUpdate(name string) {
+func marketplaceUpdate(name string, stdout, stderr io.Writer) int {
 	client := marketplace.NewClient(getPluginsDir())
 
-	fmt.Println("Checking for updates...")
+	fmt.Fprintln(stdout, "Checking for updates...")
 	updates, err := client.CheckUpdates()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 
 	if name != "" {
@@ -138,45 +140,46 @@ func marketplaceUpdate(name string) {
 	}
 
 	if len(updates) == 0 {
-		fmt.Println("All plugins are up to date.")
+		fmt.Fprintln(stdout, "All plugins are up to date.")
 		if name != "" {
-			explainNoUpdate(client, name)
+			explainNoUpdate(client, name, stdout)
 		}
-		return
+		return 0
 	}
 
 	for _, u := range updates {
-		fmt.Printf("  Updating %s: %s → %s...\n", u.Name, u.CurrentVersion, u.LatestVersion)
+		fmt.Fprintf(stdout, "  Updating %s: %s → %s...\n", u.Name, u.CurrentVersion, u.LatestVersion)
 		entry, err := client.FindPlugin(u.Name)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "    Error: %v\n", err)
+			fmt.Fprintf(stderr, "    Error: %v\n", err)
 			continue
 		}
 		deps, err := client.PlanDependencies(entry)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "    Update failed: %v\n", err)
+			fmt.Fprintf(stderr, "    Update failed: %v\n", err)
 			continue
 		}
 		done, err := client.InstallDependencies(deps)
 		for _, d := range done {
-			fmt.Printf("    Installed %s v%s (needed by %s)\n", d.Entry.Name, d.Version.Version, d.RequiredBy)
+			fmt.Fprintf(stdout, "    Installed %s v%s (needed by %s)\n", d.Entry.Name, d.Version.Version, d.RequiredBy)
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "    Update failed: %v\n", err)
+			fmt.Fprintf(stderr, "    Update failed: %v\n", err)
 			continue
 		}
 		if _, err := client.Update(entry, u.LatestVersion); err != nil {
-			fmt.Fprintf(os.Stderr, "    Update failed: %v\n", err)
+			fmt.Fprintf(stderr, "    Update failed: %v\n", err)
 			continue
 		}
-		fmt.Printf("    Updated to v%s\n", u.LatestVersion)
+		fmt.Fprintf(stdout, "    Updated to v%s\n", u.LatestVersion)
 	}
-	fmt.Println("\nRestart GoatFlow to activate updates.")
+	fmt.Fprintln(stdout, "\nRestart GoatFlow to activate updates.")
+	return 0
 }
 
 // explainNoUpdate prints why an installed plugin has no update, e.g. when
 // newer releases need a newer GoatFlow.
-func explainNoUpdate(client *marketplace.Client, name string) {
+func explainNoUpdate(client *marketplace.Client, name string, stdout io.Writer) {
 	entry, err := client.FindPlugin(name)
 	if err != nil {
 		return
@@ -187,23 +190,23 @@ func explainNoUpdate(client *marketplace.Client, name string) {
 			continue
 		}
 		if _, err := entry.ResolveUpdate(inst.Version); err != nil && !errors.Is(err, marketplace.ErrNoUpdate) {
-			fmt.Printf("  Newer release not installable: %v\n", err)
+			fmt.Fprintf(stdout, "  Newer release not installable: %v\n", err)
 		}
 	}
 }
 
-func marketplaceInfo(name string) {
+func marketplaceInfo(name string, stdout, stderr io.Writer) int {
 	client := marketplace.NewClient(getPluginsDir())
 	entry, err := client.FindPlugin(name)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("%s — %s\n", entry.Name, entry.Description)
-	fmt.Printf("  Author:  %s (%s)\n", entry.Author, entry.Licence)
-	fmt.Printf("  Repo:    %s\n", entry.Repo)
-	fmt.Printf("  Runtime: %s\n", entry.Runtime)
+	fmt.Fprintf(stdout, "%s — %s\n", entry.Name, entry.Description)
+	fmt.Fprintf(stdout, "  Author:  %s (%s)\n", entry.Author, entry.Licence)
+	fmt.Fprintf(stdout, "  Repo:    %s\n", entry.Repo)
+	fmt.Fprintf(stdout, "  Runtime: %s\n", entry.Runtime)
 	installedVer := "not installed"
 	installed, _ := client.ListInstalled()
 	for _, inst := range installed {
@@ -211,9 +214,9 @@ func marketplaceInfo(name string) {
 			installedVer = "v" + inst.Version
 		}
 	}
-	fmt.Printf("  Installed: %s\n", installedVer)
+	fmt.Fprintf(stdout, "  Installed: %s\n", installedVer)
 
-	fmt.Printf("\n  Versions (this GoatFlow is %s):\n", version.Short())
+	fmt.Fprintf(stdout, "\n  Versions (this GoatFlow is %s):\n", version.Short())
 	for _, v := range entry.AllVersions() {
 		req := "any GoatFlow"
 		if v.MinHostVersion != "" {
@@ -223,69 +226,72 @@ func marketplaceInfo(name string) {
 		if !v.Compatible() {
 			mark = "✗ needs newer GoatFlow"
 		}
-		fmt.Printf("    v%-12s %-22s %s\n", v.Version, req, mark)
+		fmt.Fprintf(stdout, "    v%-12s %-22s %s\n", v.Version, req, mark)
 	}
 	if target, err := entry.ResolveInstall(); err == nil {
-		fmt.Printf("\n  'gk install %s' installs v%s\n", entry.Name, target.Version)
+		fmt.Fprintf(stdout, "\n  'gk install %s' installs v%s\n", entry.Name, target.Version)
 	} else {
-		fmt.Printf("\n  Not installable: %v\n", err)
+		fmt.Fprintf(stdout, "\n  Not installable: %v\n", err)
 	}
+	return 0
 }
 
-func marketplaceSearch(query string) {
+func marketplaceSearch(query string, stdout, stderr io.Writer) int {
 	client := marketplace.NewClient(getPluginsDir())
 
 	results, err := client.Search(query)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
 
 	if len(results) == 0 {
-		fmt.Printf("No plugins found for %q\n", query)
-		return
+		fmt.Fprintf(stdout, "No plugins found for %q\n", query)
+		return 0
 	}
 
-	fmt.Printf("Results for %q:\n\n", query)
-	fmt.Printf("  %-15s %-35s %-10s %-12s %s\n", "NAME", "DESCRIPTION", "VERSION", "AUTHOR", "LICENCE")
+	fmt.Fprintf(stdout, "Results for %q:\n\n", query)
+	fmt.Fprintf(stdout, "  %-15s %-35s %-10s %-12s %s\n", "NAME", "DESCRIPTION", "VERSION", "AUTHOR", "LICENCE")
 	for _, p := range results {
 		desc := p.Description
 		if len(desc) > 33 {
 			desc = desc[:30] + "..."
 		}
-		fmt.Printf("  %-15s %-35s %-10s %-12s %s\n", p.Name, desc, p.LatestVersion, p.Author, p.Licence)
+		fmt.Fprintf(stdout, "  %-15s %-35s %-10s %-12s %s\n", p.Name, desc, p.LatestVersion, p.Author, p.Licence)
 	}
+	return 0
 }
 
-func marketplaceBuild(pluginDir string) {
+func marketplaceBuild(pluginDir string, stdout, stderr io.Writer) int {
 	manifestPath := filepath.Join(pluginDir, "plugin.yaml")
 	manifestData, err := os.ReadFile(manifestPath) // #nosec G304 G703 -- plugin dir given on the developer's own command line
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error reading plugin.yaml: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error reading plugin.yaml: %v\n", err)
+		return 1
 	}
 
 	var manifest plugin.PluginManifest
 	if err := yaml.Unmarshal(manifestData, &manifest); err != nil {
-		fmt.Fprintf(os.Stderr, "Error parsing plugin.yaml: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error parsing plugin.yaml: %v\n", err)
+		return 1
 	}
 
 	if err := os.MkdirAll("dist", 0750); err != nil {
-		fmt.Fprintf(os.Stderr, "Error creating dist/: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error creating dist/: %v\n", err)
+		return 1
 	}
 
 	outputPath := filepath.Join("dist", manifest.Name+"-"+manifest.Version+".zip")
 	if err := packaging.PackagePlugin(pluginDir, outputPath); err != nil {
-		fmt.Fprintf(os.Stderr, "Error building plugin: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error building plugin: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("Built %s\n", outputPath)
+	fmt.Fprintf(stdout, "Built %s\n", outputPath)
+	return 0
 }
 
-func marketplaceSign(filePath string, args []string) {
+func marketplaceSign(filePath string, args []string, stdout, stderr io.Writer) int {
 	keyHex := ""
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--key" && i+1 < len(args) {
@@ -294,8 +300,8 @@ func marketplaceSign(filePath string, args []string) {
 		} else if args[i] == "--key-file" && i+1 < len(args) {
 			data, err := os.ReadFile(args[i+1]) // #nosec G304 G703 -- --key-file path given on the developer's own command line
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error reading key file: %v\n", err)
-				os.Exit(1)
+				fmt.Fprintf(stderr, "Error reading key file: %v\n", err)
+				return 1
 			}
 			keyHex = strings.TrimSpace(string(data))
 			i++
@@ -306,35 +312,37 @@ func marketplaceSign(filePath string, args []string) {
 		keyHex = os.Getenv("GOATFLOW_SIGNING_KEY")
 	}
 	if keyHex == "" {
-		fmt.Fprintln(os.Stderr, "Error: no signing key provided. Use --key <hex>, --key-file <path>, or set GOATFLOW_SIGNING_KEY.")
-		os.Exit(1)
+		fmt.Fprintln(stderr, "Error: no signing key provided. Use --key <hex>, --key-file <path>, or set GOATFLOW_SIGNING_KEY.")
+		return 1
 	}
 
 	keyBytes, err := hex.DecodeString(keyHex)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error decoding key: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error decoding key: %v\n", err)
+		return 1
 	}
 
 	privateKey := ed25519.PrivateKey(keyBytes)
 	sigPath := filePath + ".sig"
 	if err := signing.SignBinary(filePath, sigPath, privateKey); err != nil {
-		fmt.Fprintf(os.Stderr, "Error signing: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error signing: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("Signed %s → %s\n", filePath, sigPath)
+	fmt.Fprintf(stdout, "Signed %s → %s\n", filePath, sigPath)
+	return 0
 }
 
-func marketplaceGenerateKeys() {
+func marketplaceGenerateKeys(stdout, stderr io.Writer) int {
 	pub, priv, err := signing.GenerateKeyPair()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error generating key pair: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error generating key pair: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("Private key: %s\n", hex.EncodeToString(priv))
-	fmt.Printf("Public key:  %s\n", hex.EncodeToString(pub))
-	fmt.Println("\nStore the private key securely. Share the public key with users for verification.")
-	fmt.Println("Configure the public key in GoatFlow via GOATFLOW_TRUSTED_KEYS=<hex>")
+	fmt.Fprintf(stdout, "Private key: %s\n", hex.EncodeToString(priv))
+	fmt.Fprintf(stdout, "Public key:  %s\n", hex.EncodeToString(pub))
+	fmt.Fprintln(stdout, "\nStore the private key securely. Share the public key with users for verification.")
+	fmt.Fprintln(stdout, "Configure the public key in GoatFlow via GOATFLOW_TRUSTED_KEYS=<hex>")
+	return 0
 }

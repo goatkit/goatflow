@@ -4,6 +4,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 )
@@ -20,6 +21,12 @@ type route struct {
 
 type manifest struct {
 	Routes []route `json:"routes"`
+}
+
+type diffResult struct {
+	Added   []route                  `json:"added"`
+	Removed []route                  `json:"removed"`
+	Changed []map[string]interface{} `json:"changed"`
 }
 
 func key(r route) string { return r.Method + "|" + r.Path }
@@ -40,25 +47,9 @@ func load(path string) (map[string]route, error) {
 	return out, nil
 }
 
-func main() {
-	basePath := "generated/routes-manifest.baseline.json"
-	curPath := "generated/routes-manifest.json"
-	if len(os.Args) > 1 {
-		basePath = os.Args[1]
-	}
-	if len(os.Args) > 2 {
-		curPath = os.Args[2]
-	}
-	base, err := load(basePath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error reading baseline: %v\n", err)
-		os.Exit(1)
-	}
-	cur, err := load(curPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error reading current: %v\n", err)
-		os.Exit(1)
-	}
+// diffRoutes compares two manifests keyed by method|path and reports
+// added, removed and field-changed routes, each sorted by method then path.
+func diffRoutes(base, cur map[string]route) diffResult {
 	added := []route{}
 	removed := []route{}
 	changed := []map[string]interface{}{}
@@ -114,10 +105,37 @@ func main() {
 		}
 		return changed[i]["method"].(string) < changed[j]["method"].(string)
 	})
-	out := map[string]interface{}{"added": added, "removed": removed, "changed": changed}
-	enc := json.NewEncoder(os.Stdout)
+	return diffResult{Added: added, Removed: removed, Changed: changed}
+}
+
+func run(args []string, stdout io.Writer) int {
+	basePath := "generated/routes-manifest.baseline.json"
+	curPath := "generated/routes-manifest.json"
+	if len(args) > 1 {
+		basePath = args[1]
+	}
+	if len(args) > 2 {
+		curPath = args[2]
+	}
+	base, err := load(basePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error reading baseline: %v\n", err)
+		return 1
+	}
+	cur, err := load(curPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error reading current: %v\n", err)
+		return 1
+	}
+	out := diffRoutes(base, cur)
+	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(out)
+	return 0
+}
+
+func main() {
+	os.Exit(run(os.Args, os.Stdout))
 }
 
 func sameSet(a, b []string) bool {

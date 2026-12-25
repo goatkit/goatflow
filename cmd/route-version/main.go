@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,12 +14,18 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run dispatches the route-version command named in args[0] and returns the
+// process exit code.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 1 {
+		printUsage(stdout)
+		return 1
 	}
 
-	command := os.Args[1]
+	command := args[0]
 	routesDir := "./routes"
 	if envDir := os.Getenv("ROUTES_DIR"); envDir != "" {
 		routesDir = envDir
@@ -29,87 +36,88 @@ func main() {
 
 	switch command {
 	case "list", "ls":
-		listVersions(vm)
+		listVersions(vm, stdout)
 
 	case "show":
-		if len(os.Args) < 3 {
-			fmt.Println("Error: version or hash required")
-			fmt.Println("Usage: route-version show <version|hash>")
-			os.Exit(1)
+		if len(args) < 2 {
+			fmt.Fprintln(stdout, "Error: version or hash required")
+			fmt.Fprintln(stdout, "Usage: route-version show <version|hash>")
+			return 1
 		}
-		showVersion(vm, os.Args[2])
+		return showVersion(vm, args[1], stdout)
 
 	case "diff":
-		if len(os.Args) < 4 {
-			fmt.Println("Error: two versions required")
-			fmt.Println("Usage: route-version diff <from> <to>")
-			os.Exit(1)
+		if len(args) < 3 {
+			fmt.Fprintln(stdout, "Error: two versions required")
+			fmt.Fprintln(stdout, "Usage: route-version diff <from> <to>")
+			return 1
 		}
-		diffVersions(vm, os.Args[2], os.Args[3])
+		return diffVersions(vm, args[1], args[2], stdout)
 
 	case "commit", "create":
 		message := "Manual version created"
-		if len(os.Args) > 2 {
-			message = strings.Join(os.Args[2:], " ")
+		if len(args) > 1 {
+			message = strings.Join(args[1:], " ")
 		}
-		createVersion(vm, routesDir, message)
+		return createVersion(vm, routesDir, message, stdout)
 
 	case "rollback":
-		if len(os.Args) < 3 {
-			fmt.Println("Error: version or hash required")
-			fmt.Println("Usage: route-version rollback <version|hash>")
-			os.Exit(1)
+		if len(args) < 2 {
+			fmt.Fprintln(stdout, "Error: version or hash required")
+			fmt.Fprintln(stdout, "Usage: route-version rollback <version|hash>")
+			return 1
 		}
-		rollbackVersion(vm, os.Args[2])
+		return rollbackVersion(vm, args[1], os.Stdin, stdout)
 
 	case "stats":
-		showStats(vm)
+		showStats(vm, stdout)
 
 	case "validate":
-		validateRoutes(routesDir)
+		return validateRoutes(routesDir, stdout)
 
 	case "graph":
-		showVersionGraph(vm)
+		showVersionGraph(vm, stdout)
 
 	default:
-		fmt.Printf("Unknown command: %s\n", command)
-		printUsage()
-		os.Exit(1)
+		fmt.Fprintf(stdout, "Unknown command: %s\n", command)
+		printUsage(stdout)
+		return 1
 	}
+	return 0
 }
 
-func printUsage() {
-	fmt.Println("🔄 GoatFlow Route Version Manager")
-	fmt.Println("")
-	fmt.Println("Usage: route-version <command> [options]")
-	fmt.Println("")
-	fmt.Println("Commands:")
-	fmt.Println("  list, ls              List all versions")
-	fmt.Println("  show <version>        Show details of a specific version")
-	fmt.Println("  diff <from> <to>      Show differences between versions")
-	fmt.Println("  commit [message]      Create a new version with optional message")
-	fmt.Println("  rollback <version>    Rollback to a specific version")
-	fmt.Println("  stats                 Show version statistics")
-	fmt.Println("  validate              Validate current route files")
-	fmt.Println("  graph                 Show version history graph")
-	fmt.Println("")
-	fmt.Println("Environment Variables:")
-	fmt.Println("  ROUTES_DIR            Directory containing route files (default: ./routes)")
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "🔄 GoatFlow Route Version Manager")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Usage: route-version <command> [options]")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Commands:")
+	fmt.Fprintln(w, "  list, ls              List all versions")
+	fmt.Fprintln(w, "  show <version>        Show details of a specific version")
+	fmt.Fprintln(w, "  diff <from> <to>      Show differences between versions")
+	fmt.Fprintln(w, "  commit [message]      Create a new version with optional message")
+	fmt.Fprintln(w, "  rollback <version>    Rollback to a specific version")
+	fmt.Fprintln(w, "  stats                 Show version statistics")
+	fmt.Fprintln(w, "  validate              Validate current route files")
+	fmt.Fprintln(w, "  graph                 Show version history graph")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Environment Variables:")
+	fmt.Fprintln(w, "  ROUTES_DIR            Directory containing route files (default: ./routes)")
 }
 
-func listVersions(vm *routing.RouteVersionManager) {
+func listVersions(vm *routing.RouteVersionManager, w io.Writer) {
 	versions := vm.ListVersions()
 
 	if len(versions) == 0 {
-		fmt.Println("No versions found")
+		fmt.Fprintln(w, "No versions found")
 		return
 	}
 
-	fmt.Printf("📚 Found %d versions\n\n", len(versions))
+	fmt.Fprintf(w, "📚 Found %d versions\n\n", len(versions))
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-	fmt.Fprintln(w, "VERSION\tHASH\tAUTHOR\tDATE\tROUTES\tMESSAGE")
-	fmt.Fprintln(w, "-------\t----\t------\t----\t------\t-------")
+	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(tw, "VERSION\tHASH\tAUTHOR\tDATE\tROUTES\tMESSAGE")
+	fmt.Fprintln(tw, "-------\t----\t------\t----\t------\t-------")
 
 	for _, v := range versions {
 		date := v.Timestamp.Format("2006-01-02 15:04")
@@ -119,168 +127,172 @@ func listVersions(vm *routing.RouteVersionManager) {
 			message = message[:37] + "..."
 		}
 
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			v.Version, v.Hash[:8], v.Author, date, routes, message)
 	}
 
-	if err := w.Flush(); err != nil {
+	if err := tw.Flush(); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to write version list: %v\n", err)
 	}
 }
 
-func showVersion(vm *routing.RouteVersionManager, versionOrHash string) {
+func showVersion(vm *routing.RouteVersionManager, versionOrHash string, w io.Writer) int {
 	v, err := vm.GetVersion(versionOrHash)
 	if err != nil {
-		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(w, "Error: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("📋 Version Details\n")
-	fmt.Printf("==================\n\n")
-	fmt.Printf("Version:    %s\n", v.Version)
-	fmt.Printf("Hash:       %s\n", v.Hash)
-	fmt.Printf("Author:     %s\n", v.Author)
-	fmt.Printf("Date:       %s\n", v.Timestamp.Format("2006-01-02 15:04:05"))
-	fmt.Printf("Message:    %s\n", v.Message)
+	fmt.Fprintf(w, "📋 Version Details\n")
+	fmt.Fprintf(w, "==================\n\n")
+	fmt.Fprintf(w, "Version:    %s\n", v.Version)
+	fmt.Fprintf(w, "Hash:       %s\n", v.Hash)
+	fmt.Fprintf(w, "Author:     %s\n", v.Author)
+	fmt.Fprintf(w, "Date:       %s\n", v.Timestamp.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(w, "Message:    %s\n", v.Message)
 
 	if v.ParentHash != "" {
-		fmt.Printf("Parent:     %s\n", v.ParentHash[:8])
+		fmt.Fprintf(w, "Parent:     %s\n", v.ParentHash[:8])
 	}
 
-	fmt.Printf("\n📊 Statistics\n")
-	fmt.Printf("-------------\n")
-	fmt.Printf("Total Routes:    %d\n", v.Stats.TotalRoutes)
-	fmt.Printf("Total Endpoints: %d\n", v.Stats.TotalEndpoints)
-	fmt.Printf("Enabled:         %d\n", v.Stats.EnabledRoutes)
-	fmt.Printf("Disabled:        %d\n", v.Stats.DisabledRoutes)
+	fmt.Fprintf(w, "\n📊 Statistics\n")
+	fmt.Fprintf(w, "-------------\n")
+	fmt.Fprintf(w, "Total Routes:    %d\n", v.Stats.TotalRoutes)
+	fmt.Fprintf(w, "Total Endpoints: %d\n", v.Stats.TotalEndpoints)
+	fmt.Fprintf(w, "Enabled:         %d\n", v.Stats.EnabledRoutes)
+	fmt.Fprintf(w, "Disabled:        %d\n", v.Stats.DisabledRoutes)
 
-	fmt.Printf("\n🔧 Methods:\n")
+	fmt.Fprintf(w, "\n🔧 Methods:\n")
 	for method, count := range v.Stats.MethodBreakdown {
-		fmt.Printf("  %s: %d\n", method, count)
+		fmt.Fprintf(w, "  %s: %d\n", method, count)
 	}
 
-	fmt.Printf("\n📁 Namespaces:\n")
+	fmt.Fprintf(w, "\n📁 Namespaces:\n")
 	for ns, count := range v.Stats.NamespaceCount {
-		fmt.Printf("  %s: %d\n", ns, count)
+		fmt.Fprintf(w, "  %s: %d\n", ns, count)
 	}
 
-	fmt.Printf("\n📝 Routes:\n")
+	fmt.Fprintf(w, "\n📝 Routes:\n")
 	for name, route := range v.Routes {
 		status := "✅"
 		if !route.Metadata.Enabled {
 			status = "⏸️"
 		}
-		fmt.Printf("  %s %s (%s)\n", status, name, route.Metadata.Namespace)
+		fmt.Fprintf(w, "  %s %s (%s)\n", status, name, route.Metadata.Namespace)
 	}
+	return 0
 }
 
-func diffVersions(vm *routing.RouteVersionManager, from, to string) {
+func diffVersions(vm *routing.RouteVersionManager, from, to string, w io.Writer) int {
 	diff, err := vm.DiffVersions(from, to)
 	if err != nil {
-		fmt.Printf("Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(w, "Error: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("🔀 Version Diff\n")
-	fmt.Printf("===============\n\n")
-	fmt.Printf("From: %s\n", diff.FromVersion)
-	fmt.Printf("To:   %s\n\n", diff.ToVersion)
+	fmt.Fprintf(w, "🔀 Version Diff\n")
+	fmt.Fprintf(w, "===============\n\n")
+	fmt.Fprintf(w, "From: %s\n", diff.FromVersion)
+	fmt.Fprintf(w, "To:   %s\n\n", diff.ToVersion)
 
 	if len(diff.Added) > 0 {
-		fmt.Printf("➕ Added (%d):\n", len(diff.Added))
+		fmt.Fprintf(w, "➕ Added (%d):\n", len(diff.Added))
 		for _, name := range diff.Added {
-			fmt.Printf("   + %s\n", name)
+			fmt.Fprintf(w, "   + %s\n", name)
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
 
 	if len(diff.Modified) > 0 {
-		fmt.Printf("✏️  Modified (%d):\n", len(diff.Modified))
+		fmt.Fprintf(w, "✏️  Modified (%d):\n", len(diff.Modified))
 		for _, name := range diff.Modified {
-			fmt.Printf("   ~ %s\n", name)
+			fmt.Fprintf(w, "   ~ %s\n", name)
 			if changes, ok := diff.Changes[name]; ok && len(changes) > 0 {
 				for _, change := range changes {
-					fmt.Printf("     - %s\n", change)
+					fmt.Fprintf(w, "     - %s\n", change)
 				}
 			}
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
 
 	if len(diff.Deleted) > 0 {
-		fmt.Printf("➖ Deleted (%d):\n", len(diff.Deleted))
+		fmt.Fprintf(w, "➖ Deleted (%d):\n", len(diff.Deleted))
 		for _, name := range diff.Deleted {
-			fmt.Printf("   - %s\n", name)
+			fmt.Fprintf(w, "   - %s\n", name)
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
 
 	if len(diff.Added) == 0 && len(diff.Modified) == 0 && len(diff.Deleted) == 0 {
-		fmt.Println("No changes between versions")
+		fmt.Fprintln(w, "No changes between versions")
 	}
+	return 0
 }
 
-func createVersion(vm *routing.RouteVersionManager, routesDir, message string) {
+func createVersion(vm *routing.RouteVersionManager, routesDir, message string, w io.Writer) int {
 	// Load current routes from filesystem
 	routes, err := loadRoutesFromDir(routesDir)
 	if err != nil {
-		fmt.Printf("Error loading routes: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(w, "Error loading routes: %v\n", err)
+		return 1
 	}
 
 	// Create version
 	v, err := vm.CreateVersion(routes, message)
 	if err != nil {
-		fmt.Printf("Error creating version: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(w, "Error creating version: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("✅ Version created successfully\n")
-	fmt.Printf("   Version: %s\n", v.Version)
-	fmt.Printf("   Hash:    %s\n", v.Hash[:8])
-	fmt.Printf("   Routes:  %d\n", v.Stats.TotalRoutes)
-	fmt.Printf("   Message: %s\n", v.Message)
+	fmt.Fprintf(w, "✅ Version created successfully\n")
+	fmt.Fprintf(w, "   Version: %s\n", v.Version)
+	fmt.Fprintf(w, "   Hash:    %s\n", v.Hash[:8])
+	fmt.Fprintf(w, "   Routes:  %d\n", v.Stats.TotalRoutes)
+	fmt.Fprintf(w, "   Message: %s\n", v.Message)
+	return 0
 }
 
-func rollbackVersion(vm *routing.RouteVersionManager, versionOrHash string) {
+func rollbackVersion(vm *routing.RouteVersionManager, versionOrHash string, stdin io.Reader, w io.Writer) int {
 	// Confirm rollback
-	fmt.Printf("⚠️  Are you sure you want to rollback to version %s?\n", versionOrHash)
-	fmt.Printf("This will overwrite current route files.\n")
-	fmt.Printf("Type 'yes' to confirm: ")
+	fmt.Fprintf(w, "⚠️  Are you sure you want to rollback to version %s?\n", versionOrHash)
+	fmt.Fprintf(w, "This will overwrite current route files.\n")
+	fmt.Fprintf(w, "Type 'yes' to confirm: ")
 
 	var confirm string
-	if _, err := fmt.Scanln(&confirm); err != nil {
+	if _, err := fmt.Fscanln(stdin, &confirm); err != nil {
 		// No readable answer (EOF, empty line) is not a confirmation.
 		confirm = ""
 	}
 
 	if confirm != "yes" {
-		fmt.Println("Rollback cancelled")
-		return
+		fmt.Fprintln(w, "Rollback cancelled")
+		return 0
 	}
 
 	// Perform rollback
 	if err := vm.Rollback(versionOrHash); err != nil {
-		fmt.Printf("Error during rollback: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(w, "Error during rollback: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("✅ Successfully rolled back to version %s\n", versionOrHash)
-	fmt.Println("   Route files have been updated")
-	fmt.Println("   Restart your services to apply changes")
+	fmt.Fprintf(w, "✅ Successfully rolled back to version %s\n", versionOrHash)
+	fmt.Fprintln(w, "   Route files have been updated")
+	fmt.Fprintln(w, "   Restart your services to apply changes")
+	return 0
 }
 
-func showStats(vm *routing.RouteVersionManager) {
+func showStats(vm *routing.RouteVersionManager, w io.Writer) {
 	versions := vm.ListVersions()
 
 	if len(versions) == 0 {
-		fmt.Println("No versions found")
+		fmt.Fprintln(w, "No versions found")
 		return
 	}
 
-	fmt.Println("📊 Version Statistics")
-	fmt.Println("====================")
-	fmt.Printf("\nTotal Versions: %d\n", len(versions))
+	fmt.Fprintln(w, "📊 Version Statistics")
+	fmt.Fprintln(w, "====================")
+	fmt.Fprintf(w, "\nTotal Versions: %d\n", len(versions))
 
 	// Find version with most routes
 	maxRoutes := 0
@@ -298,15 +310,15 @@ func showStats(vm *routing.RouteVersionManager) {
 	}
 
 	if maxRoutesVersion != nil {
-		fmt.Printf("\nLargest Version:\n")
-		fmt.Printf("  Version: %s\n", maxRoutesVersion.Version)
-		fmt.Printf("  Routes:  %d\n", maxRoutesVersion.Stats.TotalRoutes)
-		fmt.Printf("  Date:    %s\n", maxRoutesVersion.Timestamp.Format("2006-01-02"))
+		fmt.Fprintf(w, "\nLargest Version:\n")
+		fmt.Fprintf(w, "  Version: %s\n", maxRoutesVersion.Version)
+		fmt.Fprintf(w, "  Routes:  %d\n", maxRoutesVersion.Stats.TotalRoutes)
+		fmt.Fprintf(w, "  Date:    %s\n", maxRoutesVersion.Timestamp.Format("2006-01-02"))
 	}
 
-	fmt.Printf("\nAuthors:\n")
+	fmt.Fprintf(w, "\nAuthors:\n")
 	for author, count := range authors {
-		fmt.Printf("  %s: %d versions\n", author, count)
+		fmt.Fprintf(w, "  %s: %d versions\n", author, count)
 	}
 
 	// Show version frequency
@@ -315,19 +327,19 @@ func showStats(vm *routing.RouteVersionManager) {
 		newest := versions[0].Timestamp
 		duration := newest.Sub(oldest)
 
-		fmt.Printf("\nVersion History:\n")
-		fmt.Printf("  First Version: %s\n", oldest.Format("2006-01-02 15:04"))
-		fmt.Printf("  Latest Version: %s\n", newest.Format("2006-01-02 15:04"))
-		fmt.Printf("  Time Span: %s\n", formatDuration(duration))
+		fmt.Fprintf(w, "\nVersion History:\n")
+		fmt.Fprintf(w, "  First Version: %s\n", oldest.Format("2006-01-02 15:04"))
+		fmt.Fprintf(w, "  Latest Version: %s\n", newest.Format("2006-01-02 15:04"))
+		fmt.Fprintf(w, "  Time Span: %s\n", formatDuration(duration))
 
 		avgTime := duration / time.Duration(len(versions)-1)
-		fmt.Printf("  Avg Time Between Versions: %s\n", formatDuration(avgTime))
+		fmt.Fprintf(w, "  Avg Time Between Versions: %s\n", formatDuration(avgTime))
 	}
 }
 
-func validateRoutes(routesDir string) {
-	fmt.Println("🔍 Validating Route Files")
-	fmt.Println("========================")
+func validateRoutes(routesDir string, w io.Writer) int {
+	fmt.Fprintln(w, "🔍 Validating Route Files")
+	fmt.Fprintln(w, "========================")
 
 	errorCount := 0
 	warningCount := 0
@@ -347,14 +359,14 @@ func validateRoutes(routesDir string) {
 		// Read and parse file
 		data, err := os.ReadFile(path) // #nosec G304 G122 -- dev CLI reading the operator-named routes tree; no privilege boundary for a symlink swap
 		if err != nil {
-			fmt.Printf("❌ %s: Failed to read file\n", relPath)
+			fmt.Fprintf(w, "❌ %s: Failed to read file\n", relPath)
 			errorCount++
 			return nil //nolint:nilerr // continue walking on error
 		}
 
 		docs, err := routing.ParseYAMLDocuments[routing.RouteConfig](data)
 		if err != nil {
-			fmt.Printf("❌ %s: Invalid YAML: %v\n", relPath, err)
+			fmt.Fprintf(w, "❌ %s: Invalid YAML: %v\n", relPath, err)
 			errorCount++
 			return nil
 		}
@@ -369,15 +381,15 @@ func validateRoutes(routesDir string) {
 
 			issues := validateRouteConfig(config)
 			if len(issues) == 0 {
-				fmt.Printf("✅ %s: Valid\n", label)
+				fmt.Fprintf(w, "✅ %s: Valid\n", label)
 				validCount++
 			} else {
 				for _, issue := range issues {
 					if strings.HasPrefix(issue, "Warning") {
-						fmt.Printf("⚠️  %s: %s\n", label, issue)
+						fmt.Fprintf(w, "⚠️  %s: %s\n", label, issue)
 						warningCount++
 					} else {
-						fmt.Printf("❌ %s: %s\n", label, issue)
+						fmt.Fprintf(w, "❌ %s: %s\n", label, issue)
 						errorCount++
 					}
 				}
@@ -388,31 +400,32 @@ func validateRoutes(routesDir string) {
 	})
 
 	if err != nil {
-		fmt.Printf("Error walking directory: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(w, "Error walking directory: %v\n", err)
+		return 1
 	}
 
-	fmt.Printf("\n📊 Summary:\n")
-	fmt.Printf("   Valid:    %d route groups\n", validCount)
-	fmt.Printf("   Warnings: %d issues\n", warningCount)
-	fmt.Printf("   Errors:   %d issues\n", errorCount)
+	fmt.Fprintf(w, "\n📊 Summary:\n")
+	fmt.Fprintf(w, "   Valid:    %d route groups\n", validCount)
+	fmt.Fprintf(w, "   Warnings: %d issues\n", warningCount)
+	fmt.Fprintf(w, "   Errors:   %d issues\n", errorCount)
 
 	if errorCount > 0 {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
-func showVersionGraph(vm *routing.RouteVersionManager) {
+func showVersionGraph(vm *routing.RouteVersionManager, w io.Writer) {
 	versions := vm.ListVersions()
 
 	if len(versions) == 0 {
-		fmt.Println("No versions found")
+		fmt.Fprintln(w, "No versions found")
 		return
 	}
 
-	fmt.Println("📈 Version History Graph")
-	fmt.Println("=======================")
-	fmt.Println()
+	fmt.Fprintln(w, "📈 Version History Graph")
+	fmt.Fprintln(w, "=======================")
+	fmt.Fprintln(w)
 
 	// Create simple ASCII graph
 	for i := len(versions) - 1; i >= 0; i-- {
@@ -430,11 +443,11 @@ func showVersionGraph(vm *routing.RouteVersionManager) {
 			marker = "◉" // Current version
 		}
 
-		fmt.Printf("%s─%s─[%s] %s (%d routes) - %s\n",
+		fmt.Fprintf(w, "%s─%s─[%s] %s (%d routes) - %s\n",
 			marker, "─", v.Hash[:8], date, v.Stats.TotalRoutes, msg)
 
 		if i > 0 {
-			fmt.Println("│")
+			fmt.Fprintln(w, "│")
 		}
 	}
 }
