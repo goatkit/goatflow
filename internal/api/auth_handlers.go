@@ -34,6 +34,7 @@ var HandleAuthLogin = func(c *gin.Context) {
 			Username string `json:"username"`
 			Email    string `json:"email"`
 			Password string `json:"password"`
+			Next     string `json:"next"`
 		}
 		if err := c.ShouldBindJSON(&payload); err == nil {
 			jsonNext = payload.Next
