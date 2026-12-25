@@ -16,6 +16,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Stored XSS in the ticket assign/status modal** via agent display names is escaped; URL custom fields and company URLs default to `http`/`https` schemes only.
 
 ### Fixed
+- **Plugin setup-task dispatch is now covered by in-process fake-plugin tests** (no real plugin or container needed): registering a fake `plugin.Plugin` against a mock `HostAPI` pins `GetPluginTasks`/`GetAllTasks` field mapping and ordering, `CallPluginTask` handler resolution and error paths, and disabled-plugin gating.
 - **Process engine:** step/start are serialized in one transaction with a ticket-row lock; transition actions, history, and SLA writes run on the same connection; `DeleteProcess` clears enrolled tickets; template instantiation and setup-assistant provisioning are atomic; malformed transition conditions fail closed; `RequiredLock`/`Permission` dialog config is enforced.
 - **Data layer:** PostgreSQL adapter converts `?` placeholders (system-maintenance CRUD was broken on PostgreSQL); `group_user` gains a unique key with upsert-based grants; `sysconfig` cache refreshes on write and reset; ticket-number retries use savepoints on PostgreSQL.
 - **Deletion:** customer-group anonymisation/restore/hard-delete work end to end; queue hard-delete removes child rows in one transaction; recycle-bin restore/removal are organisation-scoped.
