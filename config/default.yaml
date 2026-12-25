@@ -207,6 +207,16 @@ maintenance:
     default_notify_message: "We are performing scheduled maintenance."
     default_login_message: "The system is currently undergoing maintenance."
 
+# Web Push (VAPID) notifications. Push is disabled until both keys are
+# set; calendar reminders then fall back to email alone. Set via
+# GOATFLOW_PUSH_VAPID_PUBLIC_KEY / GOATFLOW_PUSH_VAPID_PRIVATE_KEY
+# (generate a pair with any VAPID tool) and GOATFLOW_PUSH_VAPID_CONTACT
+# (e.g. mailto:admin@example.com). Never commit real keys here.
+push:
+    vapid_public_key: ""
+    vapid_private_key: ""
+    vapid_contact: ""
+
 # Background task runner settings
 runner:
     session_cleanup:

@@ -43,9 +43,12 @@ func (mockHostAPI2) HTTPRequest(context.Context, string, string, map[string]stri
 	return 200, nil, nil
 }
 func (mockHostAPI2) SendEmail(context.Context, string, string, string, bool) error { return nil }
-func (mockHostAPI2) Log(context.Context, string, string, map[string]any)           {}
-func (mockHostAPI2) ConfigGet(context.Context, string) (string, error)             { return "", nil }
-func (mockHostAPI2) Translate(context.Context, string, ...any) string              { return "" }
+func (mockHostAPI2) SendPushNotification(context.Context, []int64, string, string, string) (int, error) {
+	return 0, nil
+}
+func (mockHostAPI2) Log(context.Context, string, string, map[string]any) {}
+func (mockHostAPI2) ConfigGet(context.Context, string) (string, error)   { return "", nil }
+func (mockHostAPI2) Translate(context.Context, string, ...any) string    { return "" }
 func (mockHostAPI2) CallPlugin(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
 	return nil, nil
 }

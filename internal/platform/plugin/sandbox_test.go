@@ -74,6 +74,9 @@ func (m *mockInnerHostAPI) SendEmail(_ context.Context, _, _, _ string, _ bool) 
 	m.mu.Unlock()
 	return nil
 }
+func (m *mockInnerHostAPI) SendPushNotification(_ context.Context, _ []int64, _, _, _ string) (int, error) {
+	return 0, nil
+}
 func (m *mockInnerHostAPI) Log(_ context.Context, _, _ string, _ map[string]any) {}
 func (m *mockInnerHostAPI) ConfigGet(_ context.Context, _ string) (string, error) {
 	m.mu.Lock()

@@ -357,6 +357,9 @@ func (m *mockHostAPIForTag) HTTPRequest(ctx context.Context, method, url string,
 func (m *mockHostAPIForTag) SendEmail(ctx context.Context, to, subject, body string, html bool) error {
 	return nil
 }
+func (m *mockHostAPIForTag) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	return 0, nil
+}
 func (m *mockHostAPIForTag) Log(ctx context.Context, level, message string, fields map[string]any) {}
 func (m *mockHostAPIForTag) ConfigGet(ctx context.Context, key string) (string, error) {
 	return "", nil

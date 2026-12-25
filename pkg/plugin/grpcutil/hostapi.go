@@ -151,6 +151,26 @@ func (c *HostAPIClient) SendEmail(ctx context.Context, to, subject, body string,
 	return err
 }
 
+// SendPushNotification delivers a Web Push notification via the host.
+func (c *HostAPIClient) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	result, err := c.call(ctx, "send_push_notification", map[string]any{
+		"user_ids": userIDs,
+		"title":    title,
+		"body":     body,
+		"url":      url,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		Delivered int `json:"delivered"`
+	}
+	if err := json.Unmarshal(result, &out); err != nil {
+		return 0, err
+	}
+	return out.Delivered, nil
+}
+
 // Log writes a log entry via the host.
 func (c *HostAPIClient) Log(ctx context.Context, level, message string, fields map[string]any) {
 	// Log has no error return by interface contract; a failed host log call is dropped.

@@ -23,6 +23,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/i18n"
 	"github.com/goatkit/goatflow/internal/platform/notifications"
 	"github.com/goatkit/goatflow/internal/platform/organisation"
+	"github.com/goatkit/goatflow/internal/platform/push"
 	"github.com/goatkit/goatflow/internal/platform/secureconfig"
 )
 
@@ -417,6 +418,33 @@ func (h *ProdHostAPI) SendEmail(ctx context.Context, to, subject, body string, h
 	}
 
 	return provider.Send(ctx, msg)
+}
+
+// SendPushNotification delivers a Web Push notification to every push
+// subscription owned by the given agent user IDs. Disabled (returns
+// 0, nil) when VAPID keys are not configured, so callers fall back to
+// email alone; expired subscriptions are pruned by push.SendToUsers.
+func (h *ProdHostAPI) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	if len(userIDs) == 0 {
+		return 0, nil
+	}
+	cfg := config.Get()
+	if cfg == nil || cfg.Push.VAPIDPublicKey == "" || cfg.Push.VAPIDPrivateKey == "" {
+		return 0, nil
+	}
+	db, err := h.getDB("")
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]int, len(userIDs))
+	for i, id := range userIDs {
+		ids[i] = int(id)
+	}
+	return push.SendToUsers(ctx, db, ids, title, body, url, push.PushConfig{
+		VAPIDPublicKey:  cfg.Push.VAPIDPublicKey,
+		VAPIDPrivateKey: cfg.Push.VAPIDPrivateKey,
+		VAPIDContact:    cfg.Push.VAPIDContact,
+	})
 }
 
 // Log writes a structured log entry.

@@ -17,6 +17,13 @@ type sentEmail struct {
 	html              bool
 }
 
+type sentPush struct {
+	userIDs     []int64
+	title, body string
+	url         string
+	delivered   int
+}
+
 type execCall struct {
 	query string
 	args  []any
@@ -42,6 +49,9 @@ type fakeHost struct {
 	nextApptID int64
 	emails     []sentEmail
 	failEmail  map[string]bool
+	pushCalls  []sentPush
+	pushResult int // delivered count returned by SendPushNotification
+	pushErr    error
 	execCalls  []execCall
 }
 
@@ -73,6 +83,14 @@ func (f *fakeHost) SendEmail(to, subject, body string, html bool) error {
 	}
 	f.emails = append(f.emails, sentEmail{to, subject, body, html})
 	return nil
+}
+
+func (f *fakeHost) SendPushNotification(userIDs []int64, title, body, url string) (int, error) {
+	if f.pushErr != nil {
+		return 0, f.pushErr
+	}
+	f.pushCalls = append(f.pushCalls, sentPush{userIDs: append([]int64(nil), userIDs...), title: title, body: body, url: url, delivered: f.pushResult})
+	return f.pushResult, nil
 }
 
 // --- seed helpers (canonical stored forms) ---

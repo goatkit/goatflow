@@ -41,6 +41,9 @@ func (m *mockHostAPI) HTTPRequest(ctx context.Context, method, url string, heade
 func (m *mockHostAPI) SendEmail(ctx context.Context, to, subject, body string, html bool) error {
 	return nil
 }
+func (m *mockHostAPI) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	return 0, nil
+}
 func (m *mockHostAPI) Log(ctx context.Context, level, message string, fields map[string]any) {}
 func (m *mockHostAPI) ConfigGet(ctx context.Context, key string) (string, error) {
 	return "", nil

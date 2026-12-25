@@ -42,6 +42,9 @@ func (h *calendarTestHostAPI) SendEmail(_ context.Context, to, subject, body str
 	h.emails = append(h.emails, capturedEmail{To: to, Subject: subject, Body: body, HTML: html})
 	return nil
 }
+func (h *calendarTestHostAPI) SendPushNotification(_ context.Context, _ []int64, _, _, _ string) (int, error) {
+	return 0, nil
+}
 
 func (h *calendarTestHostAPI) popEmails() []capturedEmail {
 	h.mu.Lock()
@@ -214,7 +217,7 @@ func TestCalendarPlugin_Workflows(t *testing.T) {
 	// Share ro with outsiderAgentID and ro with grpSharedID.
 	sharedResp := e.callMap("api_share_calendar", map[string]any{
 		"_user_id": ownerAgentID, "_is_admin": false, "_user_role": "Agent",
-		"id": calID,
+		"id":            calID,
 		"shared_users":  []map[string]any{{"user_id": outsiderAgentID, "permission": "ro"}},
 		"shared_groups": []map[string]any{{"group_id": grpSharedID, "permission": "ro"}},
 	})

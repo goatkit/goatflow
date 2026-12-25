@@ -101,6 +101,9 @@ var manifestJSON = `{
       },
       {
         "type": "email"
+      },
+      {
+        "type": "push"
       }
     ]
   },
@@ -285,6 +288,25 @@ func (wasmHost) SendEmail(to, subject, body string, htmlMode bool) error {
 		"html":    htmlMode,
 	})
 	return err
+}
+
+func (wasmHost) SendPushNotification(userIDs []int64, title, body, url string) (int, error) {
+	resp, err := callHost("send_push_notification", map[string]any{
+		"user_ids": userIDs,
+		"title":    title,
+		"body":     body,
+		"url":      url,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		Delivered int `json:"delivered"`
+	}
+	if err := json.Unmarshal(resp, &out); err != nil {
+		return 0, fmt.Errorf("decode send_push_notification result: %w", err)
+	}
+	return out.Delivered, nil
 }
 
 func (wasmHost) Now() time.Time {

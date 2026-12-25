@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,85 @@ func TestRemindersJobResolvesUserEmailPreference(t *testing.T) {
 	}
 	if f.appointments[0]["notify_sent"] != int64(1) {
 		t.Fatalf("due appointment not marked sent")
+	}
+}
+
+// Push-only delivery (no email addresses resolvable) still marks the
+// reminder sent, with the email subject/body as the push payload.
+func TestRemindersJobPushOnlyMarksSent(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Support", 1, 7, "")
+	f.seedUser(7, "nigel") // login is not an email: no email channel
+	f.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f.appointments[0]["create_by"] = int64(7)
+	f.appointments[0]["title"] = "Call"
+	f.pushResult = 2
+	installFake(t, f)
+
+	got := decodeJSONMap(t, runRemindersJob())
+	if got["processed"] != float64(1) || got["sent"] != float64(2) {
+		t.Fatalf("push-only run: %v, want processed=1 sent=2", got)
+	}
+	if len(f.emails) != 0 || len(f.pushCalls) != 1 {
+		t.Fatalf("emails=%d pushCalls=%d, want 0 emails and 1 push", len(f.emails), len(f.pushCalls))
+	}
+	if len(f.pushCalls[0].userIDs) != 1 || f.pushCalls[0].userIDs[0] != 7 {
+		t.Fatalf("push recipients = %v, want [7]", f.pushCalls[0].userIDs)
+	}
+	if f.pushCalls[0].title != "Reminder: Call (2026-01-15 13:00:00)" || !strings.Contains(f.pushCalls[0].body, "Calendar: Support") {
+		t.Fatalf("push payload mismatch: %+v", f.pushCalls[0])
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("push-only delivery did not mark sent")
+	}
+}
+
+// Email failure + push success still marks sent; push error does not
+// block email, and both failing leaves notify_sent unset for retry.
+func TestRemindersJobPushAndEmailFailureSemantics(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Support", 1, 7, "")
+	f.seedUser(7, "creator@example.com")
+	f.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f.appointments[0]["create_by"] = int64(7)
+	f.failEmail["creator@example.com"] = true
+	f.pushResult = 1
+	installFake(t, f)
+
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) {
+		t.Fatalf("email-fail/push-ok run: %v, want sent=1", got)
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("push success did not mark sent despite email failure")
+	}
+
+	// Both channels failing: stays retryable.
+	f2 := newFakeHost()
+	f2.seedCalendar(10, "Support", 1, 7, "")
+	f2.seedUser(7, "creator@example.com")
+	f2.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f2.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f2.appointments[0]["create_by"] = int64(7)
+	f2.failEmail["creator@example.com"] = true
+	f2.pushErr = errors.New("push host unavailable")
+	installFake(t, f2)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(0) {
+		t.Fatalf("both-fail run: %v, want sent=0", got)
+	}
+	if f2.appointments[0]["notify_sent"] != int64(0) {
+		t.Fatalf("both-fail run marked sent")
+	}
+	// Push error alone must not block email.
+	f2.pushErr = nil
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(0) {
+		t.Fatalf("email still failing: %v", got)
+	}
+	delete(f2.failEmail, "creator@example.com")
+	f2.pushErr = errors.New("push host unavailable")
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) || len(f2.emails) != 1 {
+		t.Fatalf("push error blocked email: %v emails=%d", got, len(f2.emails))
 	}
 }
 

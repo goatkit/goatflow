@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -57,6 +58,19 @@ func buildReminderEmail(r map[string]any, loc *time.Location) (string, string) {
 	return subject, body.String()
 }
 
+// sortedRecipientIDs flattens a recipient ID set into a stable order
+// for the push host call.
+func sortedRecipientIDs(recipients map[int64]bool) []int64 {
+	ids := make([]int64, 0, len(recipients))
+	for id := range recipients {
+		if id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
 func runRemindersJob() string {
 	ensureNotifySentColumn()
 	// notify_time is stored as a server-zone wall time, so comparing
@@ -82,7 +96,8 @@ func runRemindersJob() string {
 	sentCount := 0
 	for _, r := range rows {
 		apptID := asInt64(r["id"])
-		emails := lookupUserEmails(reminderRecipientsFor(r))
+		recipients := reminderRecipientsFor(r)
+		emails := lookupUserEmails(recipients)
 		subject, body := buildReminderEmail(r, serverLocation())
 
 		delivered := 0
@@ -93,8 +108,15 @@ func runRemindersJob() string {
 			}
 			delivered++
 		}
-		// Mark sent only when at least one email actually went out;
-		// zero recipients / all failures stay eligible next run.
+		// Browser push is an additional channel: a push failure must
+		// not block email delivery, and vice versa. Mark sent only
+		// when at least one channel actually delivered, so zero
+		// recipients / all failures stay eligible next run.
+		if pushDelivered, err := sendPushNotification(sortedRecipientIDs(recipients), subject, body, "/dashboard"); err != nil {
+			writeLog(levelWarn, fmt.Sprintf("reminder push for appointment %d failed: %v", apptID, err))
+		} else {
+			delivered += pushDelivered
+		}
 		if delivered > 0 {
 			if _, err := dbExec("UPDATE calendar_appointment SET notify_sent = 1 WHERE id = ?", apptID); err != nil {
 				writeLog(levelWarn, fmt.Sprintf("mark reminder sent for appointment %d failed: %v", apptID, err))

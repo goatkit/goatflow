@@ -146,6 +146,9 @@ func (h *testHostAPI) HTTPRequest(ctx context.Context, method, url string, heade
 func (h *testHostAPI) SendEmail(ctx context.Context, to, subject, body string, html bool) error {
 	return nil
 }
+func (h *testHostAPI) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	return 0, nil
+}
 
 func (h *testHostAPI) Log(ctx context.Context, level, message string, fields map[string]any) {
 	h.logs = append(h.logs, message)

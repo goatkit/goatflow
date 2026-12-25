@@ -38,6 +38,9 @@ func (h *pluginTaskTestHost) HTTPRequest(context.Context, string, string, map[st
 func (h *pluginTaskTestHost) SendEmail(context.Context, string, string, string, bool) error {
 	return nil
 }
+func (h *pluginTaskTestHost) SendPushNotification(context.Context, []int64, string, string, string) (int, error) {
+	return 0, nil
+}
 func (h *pluginTaskTestHost) Log(context.Context, string, string, map[string]any) {}
 func (h *pluginTaskTestHost) ConfigGet(context.Context, string) (string, error)   { return "", nil }
 func (h *pluginTaskTestHost) Translate(context.Context, string, ...any) string    { return "" }

@@ -22,6 +22,7 @@ type calendarHost interface {
 	Query(query string, args ...any) ([]map[string]any, error)
 	Exec(query string, args ...any) (int64, error)
 	SendEmail(to, subject, body string, htmlMode bool) error
+	SendPushNotification(userIDs []int64, title, body, url string) (int, error)
 	Now() time.Time
 	Log(level uint32, message string)
 }
@@ -64,6 +65,13 @@ func sendEmail(to, subject, body string, htmlMode bool) error {
 		return fmt.Errorf("calendar host not bound")
 	}
 	return host.SendEmail(to, subject, body, htmlMode)
+}
+
+func sendPushNotification(userIDs []int64, title, body, url string) (int, error) {
+	if host == nil {
+		return 0, fmt.Errorf("calendar host not bound")
+	}
+	return host.SendPushNotification(userIDs, title, body, url)
 }
 
 func hostNow() time.Time {

@@ -80,6 +80,9 @@ func (f *fakeHost) HTTPRequest(ctx context.Context, method, url string, headers 
 func (f *fakeHost) SendEmail(ctx context.Context, to, subject, body string, html bool) error {
 	return nil
 }
+func (f *fakeHost) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	return 0, nil
+}
 func (f *fakeHost) Log(ctx context.Context, level, message string, fields map[string]any) {}
 func (f *fakeHost) ConfigGet(ctx context.Context, key string) (string, error)             { return "", nil }
 func (f *fakeHost) Translate(ctx context.Context, key string, args ...any) string         { return "" }

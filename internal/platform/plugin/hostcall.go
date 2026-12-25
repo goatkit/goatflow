@@ -152,6 +152,22 @@ func DispatchHostCall(ctx context.Context, host HostAPI, method string, args jso
 		}
 		return json.Marshal(map[string]bool{"ok": true})
 
+	case "send_push_notification":
+		var req struct {
+			UserIDs []int64 `json:"user_ids"`
+			Title   string  `json:"title"`
+			Body    string  `json:"body"`
+			URL     string  `json:"url"`
+		}
+		if err := json.Unmarshal(args, &req); err != nil {
+			return nil, err
+		}
+		delivered, err := host.SendPushNotification(ctx, req.UserIDs, req.Title, req.Body, req.URL)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]int{"delivered": delivered})
+
 	case "log":
 		var req struct {
 			Level   string         `json:"level"`

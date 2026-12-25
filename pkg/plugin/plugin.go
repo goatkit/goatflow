@@ -267,6 +267,16 @@ type HostAPI interface {
 	// Email
 	SendEmail(ctx context.Context, to, subject, body string, html bool) error
 
+	// Push
+	// SendPushNotification delivers a Web Push notification to every
+	// push subscription owned by the given agent user IDs. It returns
+	// the number of subscriptions the payload was delivered to. When
+	// VAPID keys are unconfigured push is disabled and it returns
+	// (0, nil), so callers can fall back to another channel. Expired
+	// subscriptions are pruned; individual send failures do not fail
+	// the call.
+	SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error)
+
 	// Logging
 	Log(ctx context.Context, level, message string, fields map[string]any)
 

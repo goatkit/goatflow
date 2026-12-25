@@ -55,6 +55,11 @@ func (h *DefaultHostAPI) SendEmail(ctx context.Context, to, subject, body string
 	return fmt.Errorf("email not available in default host")
 }
 
+// SendPushNotification is not wired in the default host.
+func (h *DefaultHostAPI) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	return 0, fmt.Errorf("push notifications not available in default host")
+}
+
 // Log writes a log entry.
 func (h *DefaultHostAPI) Log(ctx context.Context, level, message string, fields map[string]any) {
 	log.Printf("[plugin:%s] %s %v", level, message, fields)

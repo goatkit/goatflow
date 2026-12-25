@@ -65,6 +65,10 @@ func (h *recordingHost) SendEmail(ctx context.Context, to, subj, body string, ht
 	h.rec(ctx, "SendEmail", to, subj, body, html)
 	return nil
 }
+func (h *recordingHost) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	h.rec(ctx, "SendPushNotification", userIDs, title, body, url)
+	return 1, nil
+}
 func (h *recordingHost) Log(ctx context.Context, level, msg string, f map[string]any) {
 	h.rec(ctx, "Log", level, msg, f["k"])
 }
@@ -244,6 +248,10 @@ func TestHostAPIClientContract(t *testing.T) {
 	eq("HTTPRequest args", host.args["HTTPRequest"], []any{"POST", "https://a.example/x", "1", "b"})
 	must(c.SendEmail(ctx, "a@b.c", "s", "b", true))
 	eq("SendEmail args", host.args["SendEmail"], []any{"a@b.c", "s", "b", true})
+	delivered, err := c.SendPushNotification(ctx, []int64{1, 2}, "title", "body", "/dashboard")
+	must(err)
+	eq("SendPushNotification", delivered, 1)
+	eq("SendPushNotification args", host.args["SendPushNotification"], []any{[]int64{1, 2}, "title", "body", "/dashboard"})
 	c.Log(ctx, "warn", "m", map[string]any{"k": "v"})
 	eq("Log args", host.args["Log"], []any{"warn", "m", "v"})
 

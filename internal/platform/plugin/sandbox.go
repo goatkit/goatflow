@@ -194,7 +194,7 @@ func (s *SandboxedHostAPI) hasPermission(permType, access string) bool {
 // not turn a plugin into an arbitrary file-read/write primitive
 // (LOAD_FILE, pg_read_file, INTO OUTFILE, ...).
 var privilegedFileFunctions = map[string]bool{
-	"LOAD_FILE": true,
+	"LOAD_FILE":    true,
 	"PG_READ_FILE": true, "PG_READ_BINARY_FILE": true,
 	"PG_LS_DIR": true, "PG_LS_TREE": true, "PG_STAT_FILE": true,
 	"PG_STAT_FILE_INFO": true, "PG_LOGDIR_LS": true,
@@ -455,6 +455,15 @@ func (s *SandboxedHostAPI) SendEmail(ctx context.Context, to, subject, body stri
 
 	s.stats.LastCallAt.Store(time.Now().UnixMilli())
 	return s.inner.SendEmail(ctx, to, subject, body, html)
+}
+
+func (s *SandboxedHostAPI) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	if !s.hasPermission("push", "") {
+		s.stats.Errors.Add(1)
+		return 0, fmt.Errorf("plugin %q: push access not granted", s.pluginName)
+	}
+	s.stats.LastCallAt.Store(time.Now().UnixMilli())
+	return s.inner.SendPushNotification(ctx, userIDs, title, body, url)
 }
 
 func (s *SandboxedHostAPI) Log(ctx context.Context, level, message string, fields map[string]any) {
