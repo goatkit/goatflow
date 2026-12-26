@@ -3,11 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 // dumpValue is one value of a source row: SQL NULL or the exact bytes of a
@@ -32,8 +34,10 @@ type dumpTable struct {
 // demand, table by table, so the import can follow foreign-key order rather
 // than the dump's alphabetical order.
 type mysqlDump struct {
-	file   *os.File
-	dumped map[string]*dumpTable
+	file    *os.File
+	tmpPath string // decompressed temp file for gzip dumps, removed on Close ("" for plain dumps)
+	path    string // operator-named path, for describe()
+	dumped  map[string]*dumpTable
 }
 
 var (
@@ -45,22 +49,93 @@ var (
 // a dump. Statements may span several lines (mariadb-dump 11 writes one row per
 // line); string values never contain a raw newline in mysqldump output, but a
 // quote-aware scan finds the terminating ';' either way.
+// gzipMagic identifies gzip-compressed dumps (RFC 1952).
+var gzipMagic = []byte{0x1f, 0x8b}
+
 func openMySQLDump(path string) (*mysqlDump, error) {
-	f, err := os.Open(path) // #nosec G304 -- operator-named dump file from the migrate CLI arguments, not request input
+	src, err := os.Open(path) // #nosec G304 -- operator-named dump file from the migrate CLI arguments, not request input
 	if err != nil {
 		return nil, fmt.Errorf("open SQL dump: %w", err)
 	}
-	d := &mysqlDump{file: f, dumped: make(map[string]*dumpTable)}
+	d := &mysqlDump{path: path, dumped: make(map[string]*dumpTable)}
+	// The parser indexes byte offsets and reads statements back with
+	// ReadAt, so a gzip stream cannot be indexed in place. Detect gzip
+	// by magic bytes and decompress to a temp file first; plain dumps
+	// are indexed directly.
+	var magic [2]byte
+	n, _ := src.Read(magic[:])
+	if n == 2 && bytes.Equal(magic[:], gzipMagic) {
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			_ = src.Close()
+			return nil, fmt.Errorf("rewind SQL dump: %w", err)
+		}
+		tmp, err := decompressDump(src, path)
+		if err != nil {
+			_ = src.Close()
+			return nil, err
+		}
+		_ = src.Close()
+		f, err := os.Open(tmp)
+		if err != nil {
+			_ = os.Remove(tmp)
+			return nil, fmt.Errorf("open decompressed SQL dump: %w", err)
+		}
+		d.file = f
+		d.tmpPath = tmp
+	} else {
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			_ = src.Close()
+			return nil, fmt.Errorf("rewind SQL dump: %w", err)
+		}
+		if strings.HasSuffix(strings.ToLower(path), ".gz") {
+			_ = src.Close()
+			return nil, fmt.Errorf("SQL dump %s has a .gz extension but is not gzip-compressed", path)
+		}
+		d.file = src
+	}
 	if err := d.index(); err != nil {
-		_ = f.Close()
+		_ = d.Close()
 		return nil, err
 	}
 	return d, nil
 }
 
-func (d *mysqlDump) Close() error { return d.file.Close() }
+// decompressDump streams a gzip dump to a temp file and returns its path.
+func decompressDump(r io.Reader, path string) (string, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return "", fmt.Errorf("open gzip SQL dump %s: %w", path, err)
+	}
+	tmp, err := os.CreateTemp("", "goatflow-dump-*.sql")
+	if err != nil {
+		_ = gz.Close()
+		return "", fmt.Errorf("create temp file for decompressed SQL dump: %w", err)
+	}
+	if _, err := io.Copy(tmp, gz); err != nil {
+		_ = gz.Close()
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return "", fmt.Errorf("decompress SQL dump %s: %w", path, err)
+	}
+	_ = gz.Close()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", fmt.Errorf("close decompressed SQL dump: %w", err)
+	}
+	return tmp.Name(), nil
+}
 
-func (d *mysqlDump) describe() string { return "mysqldump file " + d.file.Name() }
+func (d *mysqlDump) Close() error {
+	err := d.file.Close()
+	if d.tmpPath != "" {
+		if rerr := os.Remove(d.tmpPath); err == nil {
+			err = rerr
+		}
+	}
+	return err
+}
+
+func (d *mysqlDump) describe() string { return "mysqldump file " + d.path }
 
 // tables lists the dumped tables. A dump written without CREATE TABLE
 // (--no-create-info) names its columns in the INSERT statements.

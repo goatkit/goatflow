@@ -1,11 +1,32 @@
 package main
 
 import (
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func writeGzippedDumpFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "dump.sql.gz")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := gzip.NewWriter(f)
+	if _, err := w.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func writeDumpFile(t *testing.T, content string) string {
 	t.Helper()
@@ -112,6 +133,141 @@ func TestOpenMySQLDumpWithoutCreateTable(t *testing.T) {
 	}
 }
 
+func TestOpenMySQLDumpGzipped(t *testing.T) {
+	path := writeGzippedDumpFile(t, strings.Join([]string{
+		"CREATE TABLE `t` (",
+		"  `id` int NOT NULL,",
+		"  `name` varchar(10) DEFAULT NULL,",
+		"  PRIMARY KEY (`id`)",
+		") ENGINE=InnoDB;",
+		"INSERT INTO `t` VALUES (1,'one'),(2,'two');",
+		"INSERT INTO `t` (`id`, `name`) VALUES",
+		"\t(3,'three');",
+		"",
+	}, "\n"))
+	d, err := openMySQLDump(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The temp decompression file is recorded while open and removed on Close.
+	if d.tmpPath == "" {
+		t.Fatal("gzip dump: tmpPath is empty")
+	}
+	if !strings.Contains(d.describe(), path) {
+		t.Errorf("describe = %q, want operator path %q", d.describe(), path)
+	}
+	if n, err := d.count("t"); err != nil || n != 3 {
+		t.Errorf("count = %d, %v", n, err)
+	}
+	cols, rows := collectRows(t, d, "t")
+	if len(cols) != 2 || len(rows) != 3 {
+		t.Fatalf("cols = %v, rows = %v", cols, rows)
+	}
+	want := [][]string{{"1", "one"}, {"2", "two"}, {"3", "three"}}
+	for i, row := range rows {
+		got := []string{dumpValueString(row[0]), dumpValueString(row[1])}
+		if got[0] != want[i][0] || got[1] != want[i][1] {
+			t.Errorf("row %d = %v, want %v", i, got, want[i])
+		}
+	}
+	tmpPath := d.tmpPath
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Errorf("temp decompression file %s still exists after Close (stat err = %v)", tmpPath, err)
+	}
+}
+
+func TestOpenMySQLDumpGzippedWithoutCreateTable(t *testing.T) {
+	path := writeGzippedDumpFile(t, "INSERT INTO `x` (`id`, `v`) VALUES (1,'a'),(2,'b');\n")
+	d, err := openMySQLDump(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	cols, rows := collectRows(t, d, "x")
+	if len(cols) != 2 || cols[0] != "id" || cols[1] != "v" || len(rows) != 2 {
+		t.Errorf("cols = %v, rows = %d", cols, len(rows))
+	}
+}
+
+func TestOpenMySQLDumpGzipContentWinsOverExtension(t *testing.T) {
+	// Magic bytes are authoritative: gzip content in a .sql file is
+	// decompressed, not treated as plain SQL.
+	path := filepath.Join(t.TempDir(), "dump.sql")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := gzip.NewWriter(f)
+	if _, err := w.Write([]byte("INSERT INTO `x` (`id`) VALUES (7);\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := openMySQLDump(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if n, err := d.count("x"); err != nil || n != 1 {
+		t.Errorf("count = %d, %v", n, err)
+	}
+}
+
+func TestOpenMySQLDumpGzExtensionNotGzip(t *testing.T) {
+	// Plain SQL named .gz is a misnamed file, not a plain dump.
+	path := filepath.Join(t.TempDir(), "dump.sql.gz")
+	if err := os.WriteFile(path, []byte("INSERT INTO `x` (`id`) VALUES (1);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openMySQLDump(path); err == nil || !strings.Contains(err.Error(), "not gzip-compressed") {
+		t.Errorf("plain SQL with .gz extension: %v", err)
+	}
+}
+
+func TestOpenMySQLDumpCorruptGzip(t *testing.T) {
+	// Valid gzip header, then garbage: decompression must fail loudly,
+	// not silently index zero tables.
+	path := filepath.Join(t.TempDir(), "corrupt.sql.gz")
+	if err := os.WriteFile(path, append([]byte{0x1f, 0x8b, 0x08, 0x00}, []byte("not a gzip stream")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openMySQLDump(path); err == nil {
+		t.Error("corrupt gzip: expected error, got nil (would index zero tables)")
+	}
+	// Truncated valid gzip stream.
+	path = filepath.Join(t.TempDir(), "truncated.sql.gz")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := gzip.NewWriter(f)
+	if _, err := w.Write([]byte("INSERT INTO `x` (`id`) VALUES (1);\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data[:len(data)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openMySQLDump(path); err == nil {
+		t.Error("truncated gzip: expected error, got nil (would index zero tables)")
+	}
+}
 func TestOpenMySQLDumpErrors(t *testing.T) {
 	if _, err := openMySQLDump(filepath.Join(t.TempDir(), "missing.sql")); err == nil {
 		t.Error("missing dump file: no error")
