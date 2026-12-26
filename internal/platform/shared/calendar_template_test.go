@@ -79,6 +79,9 @@ func TestCalendarTemplateRendersPinnedIDs(t *testing.T) {
 			t.Errorf("calendar-i18n missing key %q", key)
 		}
 	}
+	if !strings.Contains(body, `recur_until: document.getElementById('apptRecurUntil').value`) {
+		t.Error("rendered calendar template must submit recur_until from #apptRecurUntil")
+	}
 	if !strings.Contains(body, `data-view="day"`) || !strings.Contains(body, `data-view="week"`) || !strings.Contains(body, `data-view="month"`) {
 		t.Error("rendered calendar template missing view buttons")
 	}

@@ -1230,7 +1230,8 @@
       recurring: !!document.getElementById('apptRecur').value,
       recur_type: document.getElementById('apptRecur').value,
       recur_interval: parseInt(document.getElementById('apptRecurInterval').value || '1', 10),
-      recur_count: parseInt(document.getElementById('apptRecurCount').value || '0', 10)
+      recur_count: parseInt(document.getElementById('apptRecurCount').value || '0', 10),
+      recur_until: document.getElementById('apptRecurUntil').value || ''
     };
     try {
       if (!id) {

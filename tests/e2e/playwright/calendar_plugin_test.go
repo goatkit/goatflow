@@ -93,8 +93,10 @@ func TestCalendarPluginPlaywright(t *testing.T) {
 		_, _ = browser.Page.Evaluate(fmt.Sprintf(`fetch('/api/plugins/calendar/calendars/%s', {method:'DELETE', credentials:'same-origin'})`, calID))
 	}()
 
-	// Create recurring appointment today via UI modal.
+	// Create recurring appointment today with recurrence-end date via UI modal.
 	todayStr := time.Now().Format("2006-01-02")
+	untilCreate := time.Now().AddDate(0, 0, 21).Format("2006-01-02")
+	untilEdit := time.Now().AddDate(0, 0, 28).Format("2006-01-02")
 	require.NoError(t, browser.Page.Locator("#btnNewAppt").Click())
 	require.NoError(t, browser.Page.Locator("#apptTitle").Fill(apptTitle))
 	require.NoError(t, browser.Page.Locator("#apptStart").Fill(todayStr+"T10:00"))
@@ -102,10 +104,27 @@ func TestCalendarPluginPlaywright(t *testing.T) {
 	_, err = browser.Page.Locator("#apptRecur").SelectOption(playwright.SelectOptionValues{Values: &[]string{"Weekly"}})
 	require.NoError(t, err)
 	require.NoError(t, browser.Page.Locator("#apptRecurCount").Fill("3"))
+	require.NoError(t, browser.Page.Locator("#apptRecurUntil").Fill(untilCreate))
 	require.NoError(t, browser.Page.Locator("#apptForm button[type='submit']").Click())
 
 	apptEntry := browser.Page.Locator("#calendarGrid").Filter(playwright.LocatorFilterOptions{HasText: apptTitle})
 	require.NoError(t, apptEntry.WaitFor())
+
+	// Reopen appointment to verify recur_until persisted on create, edit it, and verify persistence on update.
+	require.NoError(t, browser.Page.Locator("#calendarGrid button", playwright.PageLocatorOptions{HasText: apptTitle}).First().Click())
+	require.NoError(t, browser.Page.Locator("#apptModal").WaitFor())
+	gotUntil, err := browser.Page.Locator("#apptRecurUntil").InputValue()
+	require.NoError(t, err)
+	assert.Equal(t, untilCreate, gotUntil, "recur_until should persist after create")
+	require.NoError(t, browser.Page.Locator("#apptRecurUntil").Fill(untilEdit))
+	require.NoError(t, browser.Page.Locator("#apptForm button[type='submit']").Click())
+	require.NoError(t, apptEntry.WaitFor())
+	require.NoError(t, browser.Page.Locator("#calendarGrid button", playwright.PageLocatorOptions{HasText: apptTitle}).First().Click())
+	require.NoError(t, browser.Page.Locator("#apptModal").WaitFor())
+	gotUntil, err = browser.Page.Locator("#apptRecurUntil").InputValue()
+	require.NoError(t, err)
+	assert.Equal(t, untilEdit, gotUntil, "recur_until should persist after edit")
+	require.NoError(t, browser.Page.Locator("#apptModal button[onclick='closeApptModal()']").First().Click())
 
 	// Switch Month -> Week -> Day views cleanly and confirm appointment remains rendered.
 	for _, view := range []string{"week", "day", "month"} {
