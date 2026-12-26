@@ -1959,7 +1959,7 @@ db-force-test:
 db-dump:
 	@if [ "$(DB_DRIVER)" = "postgres" ]; then \
 		if ! $(COMPOSE_CMD) ps --status=running --format '{{.Name}}' 2>/dev/null | grep -qx 'goatflow-postgres'; then \
-			echo "❌ goatflow-postgres is not running (DB_DRIVER=postgres). Start it with: make up-d"; exit 1; \
+			echo "❌ goatflow-postgres is not running (DB_DRIVER=postgres). Start it with: make up-d" >&2; exit 1; \
 		fi; \
 		if [ -n "$(DB_DUMP_DB)" ]; then \
 			$(COMPOSE_CMD) exec -T postgres pg_dump -U $(DB_USER) $(DB_DUMP_DB); \
@@ -1968,7 +1968,7 @@ db-dump:
 		fi; \
 	else \
 		if ! $(COMPOSE_CMD) ps --status=running --format '{{.Name}}' 2>/dev/null | grep -qx 'goatflow-mariadb'; then \
-			echo "❌ goatflow-mariadb is not running. Start it with: make up-d"; exit 1; \
+			echo "❌ goatflow-mariadb is not running. Start it with: make up-d" >&2; exit 1; \
 		fi; \
 		if [ -n "$(DB_DUMP_DB)" ]; then \
 			$(COMPOSE_CMD) exec -T mariadb sh -c 'mariadb-dump -uroot -p"$$MYSQL_ROOT_PASSWORD" --routines --triggers --events $(DB_DUMP_DB)'; \
