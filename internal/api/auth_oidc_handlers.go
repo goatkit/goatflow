@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -190,7 +191,7 @@ func handleOIDCCallback(c *gin.Context) {
 		return
 	}
 	if mfaRequired {
-		redirect2FAStep(c, user)
+		redirect2FAStep(c, user, nextPath)
 		return
 	}
 
@@ -242,7 +243,10 @@ func needs2FAForUser(user *models.User) (bool, error) {
 	return status.Enabled(), nil
 }
 
-func redirect2FAStep(c *gin.Context, user *models.User) {
+// redirect2FAStep sends the user to the second-factor page after an SSO
+// sign-in, carrying the validated post-login destination through.
+func redirect2FAStep(c *gin.Context, user *models.User, nextPath string) {
+	nextPath = middleware.SafeNextPath(nextPath)
 	sessionMgr := auth.GetTOTPSessionManager()
 	isCustomer := strings.EqualFold(user.Role, "customer")
 	if sessionMgr != nil {
@@ -271,11 +275,14 @@ func redirect2FAStep(c *gin.Context, user *models.User) {
 			httpcookie.SetAuth(c, "2fa_pending", token, 300)
 		}
 	}
+	target := "/login/2fa"
 	if isCustomer {
-		c.Redirect(http.StatusFound, "/customer/login/2fa")
-		return
+		target = "/customer/login/2fa"
 	}
-	c.Redirect(http.StatusFound, "/login/2fa")
+	if nextPath != "" {
+		target += "?next=" + url.QueryEscape(nextPath)
+	}
+	c.Redirect(http.StatusFound, target)
 }
 
 // createSession completes an SSO (OIDC, SAML) login: it creates the sessions

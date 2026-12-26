@@ -114,7 +114,7 @@
         {% if IdPButtons and IdPButtons|length > 0 %}
         <div class="space-y-3 mt-4">
             {% for button in IdPButtons %}
-            <a href="/auth/{{ button.slug }}" class="gk-btn-secondary gk-btn-idp w-full flex items-center justify-center gap-3" title="{{ button.name }}">
+            <a href="/auth/{{ button.slug }}{% if Next %}?next={{ Next }}{% endif %}" class="gk-btn-secondary gk-btn-idp w-full flex items-center justify-center gap-3" title="{{ button.name }}">
                 {% if button.type == 'google' %}
                 <i class="fa-brands fa-google text-[#DB4437] text-lg"></i>
                 {% elif button.type == 'oidc' %}

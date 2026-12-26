@@ -52,6 +52,61 @@ func TestPasskeyLoginBeginSetsHttpOnlyPendingCookie(t *testing.T) {
 	require.Contains(t, body.Options, "publicKey")
 }
 
+func TestPasskeyLoginBeginStoresNextCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, _, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	database.SetDB(db)
+	t.Cleanup(database.ResetDB)
+	auth.DefaultLoginRateLimiter.RecordSuccess("203.0.113.23", passkeyLimiterKey("agent"))
+	t.Cleanup(func() {
+		auth.DefaultLoginRateLimiter.RecordSuccess("203.0.113.23", passkeyLimiterKey("agent"))
+	})
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/passkey/begin?next=/calendar", nil)
+	req.RemoteAddr = "203.0.113.23:443"
+	c.Request = req
+
+	handlePasskeyLoginBegin(c)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	next := findCookie(w.Result().Cookies(), "passkey_next")
+	require.NotNil(t, next, "passkey_next cookie was not set")
+	require.Equal(t, "/calendar", next.Value)
+	require.True(t, next.HttpOnly)
+	require.Equal(t, 300, next.MaxAge)
+}
+
+func TestPasskeyLoginBeginRejectsExternalNext(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, _, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+
+	database.SetDB(db)
+	t.Cleanup(database.ResetDB)
+	auth.DefaultLoginRateLimiter.RecordSuccess("203.0.113.24", passkeyLimiterKey("agent"))
+	t.Cleanup(func() {
+		auth.DefaultLoginRateLimiter.RecordSuccess("203.0.113.24", passkeyLimiterKey("agent"))
+	})
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodPost, "https://example.com/api/auth/passkey/begin?next=https://evil.example/x", nil)
+	req.RemoteAddr = "203.0.113.24:443"
+	c.Request = req
+
+	handlePasskeyLoginBegin(c)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	assertNilCookie := findCookie(w.Result().Cookies(), "passkey_next")
+	require.Nil(t, assertNilCookie, "external next must not be stored in passkey_next")
+}
+
 func TestPasskeyLoginFinishRejectsMissingPendingCookie(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	auth.DefaultLoginRateLimiter.RecordSuccess("203.0.113.22", passkeyLimiterKey("agent"))

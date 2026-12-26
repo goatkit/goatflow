@@ -190,7 +190,7 @@ func handleSAMLCallback(c *gin.Context) {
 		return
 	}
 	if mfaRequired {
-		redirect2FAStep(c, user)
+		redirect2FAStep(c, user, entry.Next)
 		return
 	}
 
