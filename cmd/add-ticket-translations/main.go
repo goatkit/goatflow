@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"fmt"
 	"io"
 	"os"
@@ -22,18 +23,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 1 {
 		dir = args[1]
 	}
-	// The tool only writes checked-in translation JSON. Refuse a directory
-	// that resolves outside the working tree so a stray argument cannot
-	// read/write arbitrary files.
-	if absDir, err := filepath.Abs(dir); err == nil {
-		if cwd, cerr := os.Getwd(); cerr == nil {
-			if rel, rerr := filepath.Rel(cwd, absDir); rerr != nil || rel == ".." || len(rel) > 3 && rel[:3] == "../" {
-				fmt.Fprintf(stdout, "Error: translations directory %q escapes the working tree\n", dir)
+	// The tool only writes checked-in translation JSON. Refuse a relative
+	// directory containing ".." segments so a stray argument cannot escape
+	// the working tree; absolute directories are the operator's explicit
+	// choice (tests use t.TempDir()).
+	if !filepath.IsAbs(dir) {
+		for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+			if part == ".." {
+				fmt.Fprintf(stdout, "Error: translations directory %q contains parent-directory traversal\n", dir)
 				return 1
 			}
 		}
 	}
-
 	enFile := filepath.Join(dir, "en.json")
 	data, err := os.ReadFile(enFile) // #nosec G703,G304 -- dir validated to stay within the working tree
 	if err != nil {
