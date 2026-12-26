@@ -1951,6 +1951,32 @@ db-force-test:
 		$(COMPOSE_CMD) exec backend ./migrate -path $(MYSQL_MIGRATE_PATH) -database "$$DB_URI" force $$version; \
 	fi
 
+# Dump the development database to stdout, DB-agnostic (MariaDB or PostgreSQL).
+# No credentials are injected: the dump runs inside the DB container as its
+# superuser, using the container's own env (MYSQL_ROOT_PASSWORD / postgres).
+# Redirect to a file, e.g.: make db-dump > goatflow_dump_$(date +%Y%m%d).sql
+# Set DB_DUMP_DB=<name> to dump a single database instead of --all-databases.
+db-dump:
+	@if [ "$(DB_DRIVER)" = "postgres" ]; then \
+		if ! $(COMPOSE_CMD) ps --status=running --format '{{.Name}}' 2>/dev/null | grep -qx 'goatflow-postgres'; then \
+			echo "❌ goatflow-postgres is not running (DB_DRIVER=postgres). Start it with: make up-d"; exit 1; \
+		fi; \
+		if [ -n "$(DB_DUMP_DB)" ]; then \
+			$(COMPOSE_CMD) exec -T postgres pg_dump -U $(DB_USER) $(DB_DUMP_DB); \
+		else \
+			$(COMPOSE_CMD) exec -T postgres pg_dumpall -U $(DB_USER); \
+		fi; \
+	else \
+		if ! $(COMPOSE_CMD) ps --status=running --format '{{.Name}}' 2>/dev/null | grep -qx 'goatflow-mariadb'; then \
+			echo "❌ goatflow-mariadb is not running. Start it with: make up-d"; exit 1; \
+		fi; \
+		if [ -n "$(DB_DUMP_DB)" ]; then \
+			$(COMPOSE_CMD) exec -T mariadb sh -c 'mariadb-dump -uroot -p"$$MYSQL_ROOT_PASSWORD" --routines --triggers --events $(DB_DUMP_DB)'; \
+		else \
+			$(COMPOSE_CMD) exec -T mariadb sh -c 'mariadb-dump -uroot -p"$$MYSQL_ROOT_PASSWORD" --routines --triggers --events --all-databases'; \
+		fi; \
+	fi
+
 # Apply SQL migrations directly via psql
 db-migrate-sql:
 	@printf "📄 Applying SQL migrations directly...\n"
