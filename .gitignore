@@ -505,6 +505,8 @@ internal/api/ticket_attachment_handler.go
 # Filesystem artifacts
 # ============================================
 storage/
+!internal/storage/
+!internal/storage/*.go
 internal/api/runtime/
 
 # Legacy runtime directory (no longer used)
