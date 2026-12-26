@@ -4814,6 +4814,21 @@
     "newAppointmentHeading": "New Appointment",
     "calendarNamePlaceholder": "Support On-Call",
     "titlePlaceholder": "Customer review call",
-    "locationPlaceholder": "Bridge / Meeting Room"
+    "locationPlaceholder": "Bridge / Meeting Room",
+    "optionsButton": "Calendar options",
+    "displayOnlyThis": "Display only this",
+    "copySubUrl": "Copy subscription URL",
+    "settingsAndSharing": "Settings & sharing…",
+    "detailsAndIcal": "Details & iCal…",
+    "copied": "Copied",
+    "subUrlCopied": "Subscription URL copied to clipboard.",
+    "escalationsSynced": "Escalations synced.",
+    "tokenRotated": "Subscription token rotated.",
+    "colorUpdated": "Calendar color updated.",
+    "quickColor": "Calendar color",
+    "icalSectionHeading": "iCal Subscription & Export",
+    "close": "Close",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "Rotate the iCal token? Existing subscribed calendar apps will need the new URL."
   }
 }

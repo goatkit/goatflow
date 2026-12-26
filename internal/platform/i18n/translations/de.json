@@ -4224,6 +4224,21 @@
     "newAppointmentHeading": "Neuer Termin",
     "calendarNamePlaceholder": "Support Rufbereitschaft",
     "titlePlaceholder": "Kunden-Review-Anruf",
-    "locationPlaceholder": "Bridge / Besprechungsraum"
+    "locationPlaceholder": "Bridge / Besprechungsraum",
+    "optionsButton": "Kalenderoptionen",
+    "displayOnlyThis": "Nur diesen anzeigen",
+    "copySubUrl": "Abonnement-URL kopieren",
+    "settingsAndSharing": "Einstellungen & Freigabe…",
+    "detailsAndIcal": "Details & iCal…",
+    "copied": "Kopiert",
+    "subUrlCopied": "Abonnement-URL in die Zwischenablage kopiert.",
+    "escalationsSynced": "Eskalationen synchronisiert.",
+    "tokenRotated": "Abonnement-Token erneuert.",
+    "colorUpdated": "Kalenderfarbe aktualisiert.",
+    "quickColor": "Kalenderfarbe",
+    "icalSectionHeading": "iCal-Abonnement & Export",
+    "close": "Schließen",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "iCal-Token erneuern? Bereits abonnierte Kalender-Apps benötigen danach die neue URL."
   }
 }

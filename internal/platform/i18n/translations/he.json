@@ -4254,6 +4254,21 @@
     "newAppointmentHeading": "פגישה חדשה",
     "calendarNamePlaceholder": "תמיכה במשמרת",
     "titlePlaceholder": "שיחת סקירה עם לקוח",
-    "locationPlaceholder": "גשר / חדר ישיבות"
+    "locationPlaceholder": "גשר / חדר ישיבות",
+    "optionsButton": "אפשרויות לוח שנה",
+    "displayOnlyThis": "הצג רק את זה",
+    "copySubUrl": "העתק כתובת מנוי",
+    "settingsAndSharing": "הגדרות ושיתוף…",
+    "detailsAndIcal": "פרטים ו-iCal…",
+    "copied": "הועתק",
+    "subUrlCopied": "כתובת המנוי הועתקה ללוח.",
+    "escalationsSynced": "ההסלמות סונכרנו.",
+    "tokenRotated": "אסימון המנוי חודש.",
+    "colorUpdated": "צבע לוח השנה עודכן.",
+    "quickColor": "צבע לוח שנה",
+    "icalSectionHeading": "מנוי וייצוא iCal",
+    "close": "סגור",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "לחדש את אסימון ה-iCal? אפליקציות לוח שנה מנויות יזדקקו לכתובת החדשה."
   }
 }

@@ -4200,6 +4200,21 @@
     "newAppointmentHeading": "Nouveau rendez-vous",
     "calendarNamePlaceholder": "Assistance sur appel",
     "titlePlaceholder": "Appel de révision client",
-    "locationPlaceholder": "Pont / Salle de réunion"
+    "locationPlaceholder": "Pont / Salle de réunion",
+    "optionsButton": "Options du calendrier",
+    "displayOnlyThis": "Afficher uniquement celui-ci",
+    "copySubUrl": "Copier l’URL d’abonnement",
+    "settingsAndSharing": "Paramètres et partage…",
+    "detailsAndIcal": "Détails et iCal…",
+    "copied": "Copié",
+    "subUrlCopied": "URL d’abonnement copiée dans le presse-papiers.",
+    "escalationsSynced": "Escalades synchronisées.",
+    "tokenRotated": "Jeton d’abonnement renouvelé.",
+    "colorUpdated": "Couleur du calendrier mise à jour.",
+    "quickColor": "Couleur du calendrier",
+    "icalSectionHeading": "Abonnement et export iCal",
+    "close": "Fermer",
+    "roBadge": "LS",
+    "rotateTokenConfirm": "Renouveler le jeton iCal ? Les applications de calendrier abonnées devront utiliser la nouvelle URL."
   }
 }

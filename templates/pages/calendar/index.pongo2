@@ -2,6 +2,193 @@
 
 {% block title %}{{ t("calendar.title") }} - {{ t("app.name") }}{% endblock %}
 
+{% block head %}
+<style>
+  .gk-cal-list {
+    max-height: calc(100vh - 18rem);
+    min-height: 14rem;
+    overflow-y: auto;
+  }
+  .gk-cal-row {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.375rem;
+    border-radius: var(--gk-radius-md, 0.375rem);
+    transition: background-color 120ms ease;
+  }
+  .gk-cal-row:hover,
+  .gk-cal-row:focus-within,
+  .gk-cal-row.is-menu-open {
+    background: var(--gk-bg-surface);
+  }
+  .gk-cal-label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1 1 0%;
+    min-width: 0;
+    padding: 0.25rem 0.125rem;
+    cursor: pointer;
+    user-select: none;
+  }
+  .gk-cal-check {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+    border-radius: 0.25rem;
+    border: 2px solid var(--cal-color, var(--gk-primary));
+    background: transparent;
+    cursor: pointer;
+    position: relative;
+    transition: background-color 120ms ease, box-shadow 120ms ease;
+  }
+  .gk-cal-check:checked {
+    background: var(--cal-color, var(--gk-primary));
+  }
+  .gk-cal-check:checked::after {
+    content: "";
+    position: absolute;
+    left: 0.22rem;
+    top: 0.04rem;
+    width: 0.32rem;
+    height: 0.58rem;
+    border: solid #ffffff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+  .gk-cal-check:focus-visible {
+    outline: 2px solid var(--gk-focus-ring, var(--gk-primary));
+    outline-offset: 2px;
+  }
+  .gk-cal-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    color: var(--gk-text-primary);
+  }
+  .gk-cal-row.is-unchecked .gk-cal-name {
+    color: var(--gk-text-secondary);
+  }
+  .gk-cal-ro-badge {
+    font-size: 0.625rem;
+    line-height: 1;
+    padding: 0.1875rem 0.3125rem;
+    border-radius: 0.25rem;
+    background: var(--gk-bg-elevated, var(--gk-bg-surface));
+    border: 1px solid var(--gk-border-default);
+    color: var(--gk-text-muted);
+    flex-shrink: 0;
+  }
+  .gk-cal-pin-mark {
+    font-size: 0.75rem;
+    line-height: 1;
+    color: var(--gk-warning);
+    flex-shrink: 0;
+  }
+  .gk-cal-more-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    flex-shrink: 0;
+    border-radius: var(--gk-radius-md, 0.375rem);
+    color: var(--gk-text-muted);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+  }
+  .gk-cal-more-btn:hover,
+  .gk-cal-more-btn:focus-visible,
+  .gk-cal-row.is-menu-open .gk-cal-more-btn {
+    color: var(--gk-text-primary);
+    background: var(--gk-bg-elevated, var(--gk-bg-surface));
+    opacity: 1;
+  }
+  .gk-cal-more-btn:focus-visible {
+    outline: 2px solid var(--gk-focus-ring, var(--gk-primary));
+    outline-offset: 1px;
+  }
+  @media (hover: hover) {
+    .gk-cal-more-btn {
+      opacity: 0;
+    }
+    .gk-cal-row:hover .gk-cal-more-btn,
+    .gk-cal-row:focus-within .gk-cal-more-btn,
+    .gk-cal-row.is-menu-open .gk-cal-more-btn {
+      opacity: 1;
+    }
+  }
+  .gk-cal-popover {
+    min-width: 14.5rem;
+    max-width: 17.5rem;
+    background: var(--gk-bg-elevated, var(--gk-bg-surface));
+    border: 1px solid var(--gk-border-strong, var(--gk-border-default));
+    border-radius: var(--gk-radius-lg, 0.5rem);
+    box-shadow: var(--gk-shadow-xl, 0 20px 25px -5px rgba(0, 0, 0, 0.35));
+    color: var(--gk-text-primary);
+    padding: 0.375rem 0;
+  }
+  .gk-cal-popover-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.45rem 0.75rem;
+    font-size: 0.8125rem;
+    text-align: start;
+    color: var(--gk-text-primary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background-color 100ms ease;
+  }
+  .gk-cal-popover-item:hover,
+  .gk-cal-popover-item:focus-visible {
+    background: var(--gk-bg-surface);
+    outline: none;
+  }
+  .gk-cal-popover-sep {
+    height: 1px;
+    margin: 0.3rem 0;
+    background: var(--gk-border-default);
+  }
+  .gk-cal-swatch {
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: transform 100ms ease, box-shadow 100ms ease;
+  }
+  .gk-cal-swatch:hover {
+    transform: scale(1.15);
+  }
+  .gk-cal-swatch.is-active {
+    box-shadow: 0 0 0 2px var(--gk-bg-elevated, var(--gk-bg-surface)), 0 0 0 4px var(--gk-text-primary);
+  }
+  .gk-cal-toast {
+    position: fixed;
+    inset-inline-end: 1.5rem;
+    bottom: 1.5rem;
+    z-index: 60;
+    padding: 0.625rem 0.9rem;
+    border-radius: var(--gk-radius-md, 0.375rem);
+    background: var(--gk-bg-elevated, var(--gk-bg-surface));
+    border: 1px solid var(--gk-border-strong, var(--gk-border-default));
+    color: var(--gk-text-primary);
+    box-shadow: var(--gk-shadow-lg, 0 10px 15px -3px rgba(0, 0, 0, 0.3));
+    font-size: 0.8125rem;
+  }
+</style>
+{% endblock %}
+
 {% block content %}
 <div id="gkCalendarApp" class="container mx-auto px-4 py-6 min-h-screen">
   <header class="mb-6 flex flex-wrap items-center justify-between gap-4">
@@ -29,26 +216,8 @@
           <button type="button" id="calNoneBtn" class="gk-link-neon">{{ t("calendar.none") }}</button><span style="color: var(--gk-border-default);">|</span>
           <span style="color: var(--gk-text-muted);"><span id="calVisCount">0</span> {{ t("calendar.visible") }}</span>
         </div>
-        <div id="calendarList" class="space-y-2 text-sm" role="listbox" aria-label="{{ t("calendar.calendars") }}" style="max-height: 320px; overflow-y: auto;">
+        <div id="calendarList" class="gk-cal-list space-y-1 text-sm" role="list" aria-label="{{ t("calendar.calendars") }}">
           <p style="color: var(--gk-text-muted);">{{ t("calendar.loadingCalendars") }}</p>
-        </div>
-        <p id="selCalHint" class="text-xs mt-2 hidden" style="color: var(--gk-text-muted);">{{ t("calendar.selectCalendarHint") }}</p>
-      </div>
-
-      <div id="selectedCalCard" class="hidden gk-card-glow rounded-lg p-4 space-y-3 text-sm">
-        <h3 id="selCalTitle" class="font-semibold" style="color: var(--gk-text-primary);"></h3>
-        <div class="flex flex-wrap gap-2">
-          <a id="selCalExport" href="#" class="gk-btn-secondary text-xs py-1 px-2">{{ t("calendar.exportIcs") }}</a>
-          <button type="button" id="selCalShare" class="gk-btn-secondary text-xs py-1 px-2">{{ t("calendar.shareRules") }}</button>
-          <button type="button" id="selCalSync" class="gk-btn-secondary text-xs py-1 px-2">{{ t("calendar.syncEscalations") }}</button>
-        </div>
-        <div>
-          <label class="block text-xs mb-1" style="color: var(--gk-text-muted);">{{ t("calendar.subUrlLabel") }}</label>
-          <div class="flex gap-1">
-            <input id="selCalSubURL" type="text" readonly class="gk-input-neon w-full text-xs py-1 px-2" />
-            <button type="button" id="selCalCopySub" class="gk-btn-secondary text-xs py-1 px-2">{{ t("calendar.copy") }}</button>
-          </div>
-          <button type="button" id="selCalRotate" class="mt-1 text-xs underline" style="color: var(--gk-warning);">{{ t("calendar.rotateToken") }}</button>
         </div>
       </div>
     </aside>
@@ -78,9 +247,32 @@
   </div>
 </div>
 
+<!-- On-demand Calendar Options Popover -->
+<div id="calActionMenu" class="hidden fixed z-50 gk-cal-popover" role="menu" aria-label="{{ t("calendar.optionsButton") }}">
+  <div class="px-3 py-1.5 flex items-center gap-2 border-b" style="border-color: var(--gk-border-default);">
+    <span id="calMenuDot" class="w-2.5 h-2.5 rounded-full flex-shrink-0"></span>
+    <span id="calMenuName" class="text-xs font-semibold truncate" style="color: var(--gk-text-primary);"></span>
+    <span id="calMenuRoTag" class="hidden gk-cal-ro-badge">{{ t("calendar.roBadge") }}</span>
+  </div>
+  <button type="button" id="calMenuSolo" class="gk-cal-popover-item" role="menuitem">{{ t("calendar.displayOnlyThis") }}</button>
+  <button type="button" id="calMenuPin" class="gk-cal-popover-item" role="menuitem">{{ t("calendar.pin") }}</button>
+  <div id="calMenuColorSection" class="px-3 py-2 border-t" style="border-color: var(--gk-border-default);">
+    <div id="calMenuColors" class="flex items-center justify-between gap-1.5" role="group" aria-label="{{ t("calendar.quickColor") }}"></div>
+  </div>
+  <div class="gk-cal-popover-sep"></div>
+  <button type="button" id="calMenuCopySub" class="gk-cal-popover-item" role="menuitem">{{ t("calendar.copySubUrl") }}</button>
+  <a id="calMenuExport" href="#" class="gk-cal-popover-item" role="menuitem">{{ t("calendar.exportIcs") }}</a>
+  <button type="button" id="calMenuSync" class="gk-cal-popover-item" role="menuitem">{{ t("calendar.syncEscalations") }}</button>
+  <div class="gk-cal-popover-sep"></div>
+  <button type="button" id="calMenuSettings" class="gk-cal-popover-item font-medium" role="menuitem" style="color: var(--gk-primary);">{{ t("calendar.settingsAndSharing") }}</button>
+</div>
+
+<!-- Transient feedback toast -->
+<div id="calToast" class="hidden gk-cal-toast" role="status" aria-live="polite"></div>
+
 <!-- Calendar Create / Edit Modal -->
 <div id="calendarModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="background: rgba(0,0,0,0.65);">
-  <div class="gk-card-glow rounded-lg w-full max-w-lg p-6 space-y-4">
+  <div class="gk-card-glow rounded-lg w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
     <div class="flex items-center justify-between">
       <h3 id="calModalHeading" class="text-lg font-semibold" style="color: var(--gk-text-primary);">{{ t("calendar.newCalendarHeading") }}</h3>
       <button type="button" onclick="closeCalModal()" class="text-sm" style="color: var(--gk-text-muted);">&times;</button>
@@ -113,7 +305,10 @@
           <input id="calShareGroups" type="hidden" />
         </div>
         <div>
-          <label for="calEscField" class="block text-xs font-medium mb-1" style="color: var(--gk-text-secondary);">{{ t("calendar.escalationField") }}</label>
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <label for="calEscField" class="block text-xs font-medium" style="color: var(--gk-text-secondary);">{{ t("calendar.escalationField") }}</label>
+            <button type="button" id="calModalSyncBtn" class="text-xs gk-link-neon">{{ t("calendar.syncEscalations") }}</button>
+          </div>
           <select id="calEscField" class="gk-select-neon w-full text-xs">
             <option value="">{{ t("calendar.escDisabled") }}</option>
             <option value="escalation_time">{{ t("calendar.escAny") }}</option>
@@ -123,10 +318,24 @@
           </select>
         </div>
       </div>
-      <div id="calErr" class="hidden text-xs p-2 rounded" style="color: var(--gk-error); background: rgba(239,68,68,0.1);"></div>
+      <div id="calIcalSection" class="hidden space-y-2.5 pt-3 border-t" style="border-color: var(--gk-border-default);">
+        <h4 class="text-xs font-semibold uppercase tracking-wider" style="color: var(--gk-text-secondary);">{{ t("calendar.icalSectionHeading") }}</h4>
+        <div>
+          <label for="calSubURL" class="block text-xs mb-1" style="color: var(--gk-text-muted);">{{ t("calendar.subUrlLabel") }}</label>
+          <div class="flex gap-1.5">
+            <input id="calSubURL" type="text" readonly class="gk-input-neon w-full text-xs py-1 px-2" />
+            <button type="button" id="calCopySubBtn" class="gk-btn-secondary text-xs py-1 px-2.5 flex-shrink-0">{{ t("calendar.copy") }}</button>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <a id="calExportLink" href="#" class="gk-btn-secondary text-xs py-1 px-2.5">{{ t("calendar.exportIcs") }}</a>
+          <button type="button" id="calRotateTokenBtn" class="text-xs underline" style="color: var(--gk-warning);">{{ t("calendar.rotateToken") }}</button>
+        </div>
+      </div>
+      <div id="calErr" class="hidden text-xs p-2 rounded" style="color: var(--gk-error); background: var(--gk-error-subtle, rgba(239,68,68,0.1));"></div>
       <div class="flex justify-end gap-2 pt-2">
-        <button type="button" onclick="closeCalModal()" class="gk-btn-secondary">{{ t("calendar.cancel") }}</button>
-        <button type="submit" class="gk-btn-neon">{{ t("calendar.saveCalendar") }}</button>
+        <button type="button" id="calCancelBtn" onclick="closeCalModal()" class="gk-btn-secondary">{{ t("calendar.cancel") }}</button>
+        <button type="submit" id="calSaveBtn" class="gk-btn-neon">{{ t("calendar.saveCalendar") }}</button>
       </div>
     </form>
   </div>
@@ -164,7 +373,7 @@
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
           <label for="apptTicket" class="block text-xs font-medium mb-1" style="color: var(--gk-text-secondary);">{{ t("calendar.linkedTicket") }}</label>
-          <select id="apptTicket" class="gk-select-neon w-full"><option value="">None</option></select>
+          <select id="apptTicket" class="gk-select-neon w-full"><option value="">{{ t("calendar.noneOption") }}</option></select>
         </div>
         <div>
           <label for="apptNotify" class="block text-xs font-medium mb-1" style="color: var(--gk-text-secondary);">{{ t("calendar.reminder") }}</label>
@@ -314,6 +523,21 @@
     "selectCalendarHint": "{{ t("calendar.selectCalendarHint") }}",
     "userSuffix": "{{ t("calendar.userSuffix") }}",
     "groupSuffix": "{{ t("calendar.groupSuffix") }}",
+    "optionsButton": "{{ t("calendar.optionsButton") }}",
+    "displayOnlyThis": "{{ t("calendar.displayOnlyThis") }}",
+    "copySubUrl": "{{ t("calendar.copySubUrl") }}",
+    "settingsAndSharing": "{{ t("calendar.settingsAndSharing") }}",
+    "detailsAndIcal": "{{ t("calendar.detailsAndIcal") }}",
+    "copied": "{{ t("calendar.copied") }}",
+    "subUrlCopied": "{{ t("calendar.subUrlCopied") }}",
+    "escalationsSynced": "{{ t("calendar.escalationsSynced") }}",
+    "tokenRotated": "{{ t("calendar.tokenRotated") }}",
+    "colorUpdated": "{{ t("calendar.colorUpdated") }}",
+    "quickColor": "{{ t("calendar.quickColor") }}",
+    "icalSectionHeading": "{{ t("calendar.icalSectionHeading") }}",
+    "close": "{{ t("calendar.close") }}",
+    "roBadge": "{{ t("calendar.roBadge") }}",
+    "rotateTokenConfirm": "{{ t("calendar.rotateTokenConfirm") }}"
 }</script>
 <script>
 (function() {
@@ -325,10 +549,16 @@
     pinnedCalIDs: new Set(),
     collapsedGroups: new Set(),
     searchQuery: '',
-    activeCalID: 0,
+    lastApptCalID: 0,
+    menuCalID: 0,
+    menuTriggerEl: null,
+    editingCalID: 0,
     appointments: [],
     options: { groups: [], users: [], queues: [], tickets: [] }
   };
+
+  const QUICK_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'];
+  const KEBAB_SVG = '<svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 6a2 2 0 110-4 2 2 0 010 4zM10 12a2 2 0 110-4 2 2 0 010 4zM10 18a2 2 0 110-4 2 2 0 010 4z"/></svg>';
 
   // UI strings injected by the template into the calendar-i18n JSON
   // element above (one translated entry per calendar key); fall back to
@@ -343,8 +573,40 @@
     try { localStorage.setItem(LS_KEY, JSON.stringify({
       visible: Array.from(state.selectedCalIDs),
       pinned: Array.from(state.pinnedCalIDs),
-      active: state.activeCalID
+      lastApptCal: state.lastApptCalID
     })); } catch (e) { /* storage unavailable: selection simply won't persist */ }
+  }
+
+  let toastTimer = null;
+  function showToast(msg, isError) {
+    const el = document.getElementById('calToast');
+    if (!el) return;
+    el.textContent = msg;
+    el.style.borderColor = isError ? 'var(--gk-error)' : 'var(--gk-border-strong, var(--gk-border-default))';
+    el.style.color = isError ? 'var(--gk-error)' : 'var(--gk-text-primary)';
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 2800);
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (e) { /* fall through to textarea fallback */ }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
   }
   function lsLoad() {
     try { const raw = localStorage.getItem(LS_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
@@ -397,52 +659,182 @@
     const q = state.searchQuery.toLowerCase();
     return !q || cal.name.toLowerCase().includes(q) || (cal.group_name || '').toLowerCase().includes(q);
   }
+  function closeCalMenu(restoreFocus) {
+    const menu = document.getElementById('calActionMenu');
+    if (menu) menu.classList.add('hidden');
+    document.querySelectorAll('.gk-cal-row.is-menu-open').forEach(el => el.classList.remove('is-menu-open'));
+    document.querySelectorAll('.gk-cal-more-btn[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+    const trigger = state.menuTriggerEl;
+    state.menuCalID = 0;
+    state.menuTriggerEl = null;
+    if (restoreFocus && trigger && document.contains(trigger)) trigger.focus();
+  }
+
+  function positionCalMenu(anchorRect) {
+    const menu = document.getElementById('calActionMenu');
+    menu.classList.remove('hidden');
+    const mw = menu.offsetWidth || 232;
+    const mh = menu.offsetHeight || 260;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 8;
+    const isRTL = document.documentElement.dir === 'rtl';
+    let left = isRTL ? anchorRect.left - mw - 4 : anchorRect.right + 4;
+    if (left + mw + pad > vw) left = anchorRect.left - mw - 4;
+    if (left < pad) left = Math.min(vw - mw - pad, Math.max(pad, anchorRect.left));
+    let top = anchorRect.top;
+    if (top + mh + pad > vh) top = Math.max(pad, vh - mh - pad);
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
+  }
+
+  function openCalMenu(cal, triggerEl, pointRect) {
+    if (state.menuCalID === cal.id && !document.getElementById('calActionMenu').classList.contains('hidden')) {
+      closeCalMenu(false);
+      return;
+    }
+    closeCalMenu(false);
+    state.menuCalID = cal.id;
+    state.menuTriggerEl = triggerEl || null;
+    const row = triggerEl ? triggerEl.closest('.gk-cal-row') : document.querySelector('.gk-cal-row[data-cal-id="' + cal.id + '"]');
+    if (row) row.classList.add('is-menu-open');
+    if (triggerEl) triggerEl.setAttribute('aria-expanded', 'true');
+
+    const isRW = cal.access === 'rw';
+    document.getElementById('calMenuDot').style.background = cal.color || '#3b82f6';
+    document.getElementById('calMenuName').textContent = cal.name;
+    document.getElementById('calMenuRoTag').classList.toggle('hidden', isRW);
+    document.getElementById('calMenuPin').textContent = state.pinnedCalIDs.has(cal.id) ? ci18n('unpin') : ci18n('pin');
+    document.getElementById('calMenuExport').href = '/api/plugins/calendar/calendars/' + cal.id + '/export.ics';
+    document.getElementById('calMenuSync').classList.toggle('hidden', !isRW);
+    document.getElementById('calMenuColorSection').classList.toggle('hidden', !isRW);
+    document.getElementById('calMenuSettings').textContent = isRW ? ci18n('settingsAndSharing') : ci18n('detailsAndIcal');
+
+    const swatchBox = document.getElementById('calMenuColors');
+    swatchBox.innerHTML = '';
+    if (isRW) {
+      const currentColor = (cal.color || '#3b82f6').toLowerCase();
+      QUICK_COLORS.forEach(hex => {
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.className = 'gk-cal-swatch' + (currentColor === hex.toLowerCase() ? ' is-active' : '');
+        sw.style.background = hex;
+        sw.title = hex;
+        sw.setAttribute('aria-label', ci18n('quickColor') + ' ' + hex);
+        sw.dataset.color = hex;
+        sw.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await quickUpdateCalendarColor(cal, hex);
+        });
+        swatchBox.appendChild(sw);
+      });
+    }
+
+    const rect = pointRect || (triggerEl ? triggerEl.getBoundingClientRect() : (row ? row.getBoundingClientRect() : { left: 16, right: 240, top: 80, bottom: 110 }));
+    positionCalMenu(rect);
+  }
+
+  async function quickUpdateCalendarColor(cal, hex) {
+    closeCalMenu(false);
+    try {
+      await api('/api/plugins/calendar/calendars/' + cal.id, {
+        method: 'PUT',
+        body: JSON.stringify({ name: cal.name, group_id: cal.group_id, color: hex })
+      });
+      showToast(ci18n('colorUpdated'));
+      await loadCalendars();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   function renderCalendarSidebar() {
     const list = document.getElementById('calendarList');
     document.getElementById('calVisCount').textContent = state.selectedCalIDs.size;
+    closeCalMenu(false);
     if (!state.calendars.length) {
       list.innerHTML = '<p class="text-xs" style="color: var(--gk-text-muted);">' + ci18n('noCalendars') + '</p>';
-      document.getElementById('selectedCalCard').classList.add('hidden');
       return;
     }
     const rowsFor = (cal) => {
+      const checked = state.selectedCalIDs.has(cal.id);
       const row = document.createElement('div');
-      row.className = 'flex items-center justify-between gap-2 p-2 rounded cursor-pointer';
-      row.setAttribute('role', 'option'); row.tabIndex = 0;
-      row.setAttribute('aria-selected', state.activeCalID === cal.id ? 'true' : 'false');
+      row.className = 'gk-cal-row' + (checked ? '' : ' is-unchecked');
+      row.setAttribute('role', 'listitem');
       row.dataset.calId = cal.id;
-      if (state.activeCalID === cal.id) row.style.background = 'var(--gk-bg-surface)';
-      // Visibility (checkbox) and details (gear) are separate controls:
-      // clicking the name/dot must not toggle visibility or open details.
-      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = state.selectedCalIDs.has(cal.id);
-      cb.style.accentColor = cal.color || '#3b82f6';
+
+      const label = document.createElement('label');
+      label.className = 'gk-cal-label';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'gk-cal-check';
+      cb.checked = checked;
+      cb.style.setProperty('--cal-color', cal.color || '#3b82f6');
       cb.setAttribute('aria-label', ci18n('showInGrid') + ' — ' + cal.name);
-      cb.addEventListener('change', () => { cb.checked ? state.selectedCalIDs.add(cal.id) : state.selectedCalIDs.delete(cal.id); lsSave(); document.getElementById('calVisCount').textContent = state.selectedCalIDs.size; loadAppointments(); });
-      const identity = document.createElement('div');
-      identity.className = 'flex items-center gap-2 flex-1 min-w-0';
-      const dot = document.createElement('span'); dot.className = 'w-2.5 h-2.5 rounded-full flex-shrink-0'; dot.style.background = cal.color || '#3b82f6';
-      const name = document.createElement('span'); name.className = 'truncate font-medium'; name.style.color = 'var(--gk-text-primary)'; name.textContent = cal.name; name.title = cal.name;
-      identity.append(dot, name);
-      const star = document.createElement('button'); star.type = 'button'; star.className = 'text-sm';
-      star.style.color = 'var(--gk-warning)'; star.textContent = state.pinnedCalIDs.has(cal.id) ? '\u2605' : '\u2606';
-      star.title = state.pinnedCalIDs.has(cal.id) ? ci18n('unpin') : ci18n('pin'); star.setAttribute('aria-label', star.title);
-      star.addEventListener('click', (e) => { e.stopPropagation(); state.pinnedCalIDs.has(cal.id) ? state.pinnedCalIDs.delete(cal.id) : state.pinnedCalIDs.add(cal.id); lsSave(); renderCalendarSidebar(); });
-      const badge = document.createElement('span'); badge.className = 'text-[10px] px-1.5 py-0.5 rounded';
-      badge.style.background = 'var(--gk-bg-tertiary)'; badge.style.color = 'var(--gk-text-muted)'; badge.textContent = cal.access.toUpperCase();
-      const details = document.createElement('button'); details.type = 'button'; details.className = 'text-sm px-1';
-      details.textContent = '\u2699'; details.title = ci18n('detailsButton') + ' — ' + cal.name;
-      details.setAttribute('aria-label', details.title);
-      details.addEventListener('click', (e) => { e.stopPropagation(); selectCalendar(cal); });
-      row.append(cb, identity, star, badge, details);
-      row.addEventListener('keydown', (e) => {
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const rows = Array.from(list.querySelectorAll('[role="option"]')); const i = rows.indexOf(row); const next = rows[e.key === 'ArrowDown' ? Math.min(i + 1, rows.length - 1) : Math.max(i - 1, 0)]; if (next) next.focus(); }
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.selectedCalIDs.add(cal.id);
+        else state.selectedCalIDs.delete(cal.id);
+        row.classList.toggle('is-unchecked', !cb.checked);
+        lsSave();
+        document.getElementById('calVisCount').textContent = state.selectedCalIDs.size;
+        loadAppointments();
+      });
+      cb.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const checks = Array.from(list.querySelectorAll('.gk-cal-check'));
+          const i = checks.indexOf(cb);
+          const next = checks[e.key === 'ArrowDown' ? Math.min(i + 1, checks.length - 1) : Math.max(i - 1, 0)];
+          if (next) next.focus();
+        }
+      });
+      const name = document.createElement('span');
+      name.className = 'gk-cal-name';
+      name.textContent = cal.name;
+      name.title = cal.name;
+      label.append(cb, name);
+      row.appendChild(label);
+
+      if (state.pinnedCalIDs.has(cal.id)) {
+        const pinMark = document.createElement('span');
+        pinMark.className = 'gk-cal-pin-mark';
+        pinMark.textContent = '\u2605';
+        pinMark.title = ci18n('pinned');
+        pinMark.setAttribute('aria-hidden', 'true');
+        row.appendChild(pinMark);
+      }
+      if (cal.access !== 'rw') {
+        const roBadge = document.createElement('span');
+        roBadge.className = 'gk-cal-ro-badge';
+        roBadge.textContent = ci18n('roBadge');
+        roBadge.title = ci18n('readOnly');
+        row.appendChild(roBadge);
+      }
+
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'gk-cal-more-btn';
+      moreBtn.innerHTML = KEBAB_SVG;
+      moreBtn.title = ci18n('optionsButton') + ' — ' + cal.name;
+      moreBtn.setAttribute('aria-label', moreBtn.title);
+      moreBtn.setAttribute('aria-haspopup', 'menu');
+      moreBtn.setAttribute('aria-expanded', 'false');
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openCalMenu(cal, moreBtn);
+      });
+      row.appendChild(moreBtn);
+
+      row.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        openCalMenu(cal, moreBtn, { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY });
       });
       return row;
     };
     list.innerHTML = '';
     const headerFor = (label, key) => {
       const h = document.createElement('div');
-      h.className = 'flex items-center justify-between pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider';
+      h.className = 'flex items-center justify-between pt-2.5 pb-1 px-1 text-[11px] font-semibold uppercase tracking-wider';
       h.style.color = 'var(--gk-text-muted)';
       const sp = document.createElement('span'); sp.textContent = label; h.appendChild(sp);
       const b = document.createElement('button'); b.type = 'button'; b.className = 'text-[11px] underline'; b.textContent = state.collapsedGroups.has(key) ? ci18n('expand') : ci18n('collapse');
@@ -460,29 +852,7 @@
       list.appendChild(headerFor(g || ci18n('calendars'), g));
       if (!state.collapsedGroups.has(g)) visible.filter(c => !state.pinnedCalIDs.has(c.id) && (c.group_name || '') === g).sort((a, b) => a.name.localeCompare(b.name)).forEach(c => list.appendChild(rowsFor(c)));
     });
-    if (!visible.length) list.innerHTML = '<p class="text-xs" style="color: var(--gk-text-muted);">' + ci18n('noMatch') + ' \u201c' + escapeHTML(state.searchQuery) + '\u201d.</p>';
-    // Only a persisted (or just-created / just-clicked) active calendar
-    // shows its details: never default to the alphabetically-first one.
-    const active = state.calendars.find(c => c.id === state.activeCalID);
-    if (active) selectCalendar(active);
-    else {
-      state.activeCalID = 0;
-      document.getElementById('selectedCalCard').classList.add('hidden');
-      document.getElementById('selCalHint').classList.remove('hidden');
-    }
-  }
-
-  function selectCalendar(cal) {
-    state.activeCalID = cal.id; lsSave();
-    const card = document.getElementById('selectedCalCard');
-    card.classList.remove('hidden');
-    document.getElementById('selCalHint').classList.add('hidden');
-    document.getElementById('selCalTitle').textContent = cal.name + ' (' + cal.access.toUpperCase() + ')';
-    document.getElementById('selCalExport').href = '/api/plugins/calendar/calendars/' + cal.id + '/export.ics';
-    document.getElementById('selCalSubURL').value = window.location.origin + cal.subscribe_path;
-    document.getElementById('selCalShare').disabled = cal.access !== 'rw';
-    document.getElementById('selCalSync').disabled = cal.access !== 'rw';
-    document.getElementById('selCalRotate').style.display = cal.access === 'rw' ? 'inline-block' : 'none';
+    if (!visible.length) list.innerHTML = '<p class="text-xs px-1" style="color: var(--gk-text-muted);">' + ci18n('noMatch') + ' \u201c' + escapeHTML(state.searchQuery) + '\u201d.</p>';
   }
 
   function apptPill(ap) {
@@ -492,7 +862,7 @@
     el.style.background = 'var(--gk-bg-surface)';
     el.style.borderLeft = '3px solid ' + (ap.calendar_color || '#3b82f6');
     el.style.color = 'var(--gk-text-primary)';
-    const prefix = ap.all_day ? 'All day' : (ap.start_time || '').slice(11, 16);
+    const prefix = ap.all_day ? ci18n('allDayLabel') : (ap.start_time || '').slice(11, 16);
     const ticketTag = ap.ticket_number ? ' [#' + ap.ticket_number + ']' : '';
     const recurTag = ap.recurring ? ' \u21bb' : '';
     el.textContent = prefix + ' ' + ap.title + ticketTag + recurTag;
@@ -512,9 +882,13 @@
       const header = document.createElement('div');
       header.className = 'grid grid-cols-7 gap-px mb-1 text-center text-xs font-medium';
       header.style.color = 'var(--gk-text-muted)';
-      ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].forEach(dn => {
-        const c = document.createElement('div'); c.className = 'py-1'; c.textContent = dn; header.appendChild(c);
-      });
+      for (let wi = 0; wi < 7; wi++) {
+        const wd = new Date(2024, 0, 1 + wi);
+        const c = document.createElement('div');
+        c.className = 'py-1';
+        c.textContent = wd.toLocaleDateString(undefined, { weekday: 'short' });
+        header.appendChild(c);
+      }
       grid.appendChild(header);
 
       const cells = document.createElement('div');
@@ -622,7 +996,11 @@
       const o = document.createElement('option'); o.value = g.id; o.textContent = g.name; grpSel.appendChild(o);
     });
     const tSel = document.getElementById('apptTicket');
-    tSel.innerHTML = '<option value="">None</option>';
+    tSel.innerHTML = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = ci18n('noneOption');
+    tSel.appendChild(noneOpt);
     (opt.tickets || []).forEach(t => {
       const o = document.createElement('option'); o.value = t.id; o.textContent = '#' + t.tn + ' \u2014 ' + t.title; tSel.appendChild(o);
     });
@@ -640,9 +1018,9 @@
         ...Array.from(state.selectedCalIDs).filter(id => state.calendars.some(c => c.id === id))
       ]);
       state.pinnedCalIDs = new Set((saved.pinned || []).filter(id => state.calendars.some(c => c.id === id)));
-      // Only restore the active calendar on first load; a just-created or
-      // just-clicked calendar sets activeCalID before calling loadCalendars.
-      if (!state.activeCalID && saved.active && state.calendars.some(c => c.id === saved.active)) state.activeCalID = saved.active;
+      if (!state.lastApptCalID && saved.lastApptCal && state.calendars.some(c => c.id === saved.lastApptCal && c.access === 'rw')) {
+        state.lastApptCalID = saved.lastApptCal;
+      }
     } else {
       const own = state.calendars.filter(c => c.access === 'rw');
       (own.length ? own : state.calendars).forEach(c => state.selectedCalIDs.add(c.id));
@@ -677,39 +1055,76 @@
     renderGrid();
   }
 
+  function setCalModalWritable(isRW) {
+    document.getElementById('calName').disabled = !isRW;
+    document.getElementById('calGroup').disabled = !isRW;
+    document.getElementById('calColor').disabled = !isRW;
+    document.getElementById('calSaveBtn').classList.toggle('hidden', !isRW);
+    document.getElementById('calCancelBtn').textContent = isRW ? ci18n('cancel') : ci18n('close');
+  }
+
   function openNewCalendar() {
+    closeCalMenu(false);
+    state.editingCalID = 0;
     document.getElementById('calId').value = '';
-    document.getElementById('calModalHeading').textContent = 'New Calendar';
+    document.getElementById('calModalHeading').textContent = ci18n('newCalendarHeading');
     document.getElementById('calName').value = '';
     document.getElementById('calColor').value = '#3b82f6';
+    setCalModalWritable(true);
     document.getElementById('calShareFields').classList.add('hidden');
+    document.getElementById('calIcalSection').classList.add('hidden');
     document.getElementById('calErr').classList.add('hidden');
     document.getElementById('calendarModal').classList.remove('hidden');
   }
 
   function openEditCalendar(cal) {
+    closeCalMenu(false);
+    const isRW = cal.access === 'rw';
+    state.editingCalID = cal.id;
     document.getElementById('calId').value = cal.id;
-    document.getElementById('calModalHeading').textContent = 'Calendar Settings & Sharing';
+    document.getElementById('calModalHeading').textContent = isRW ? ci18n('editCalendarHeading') : cal.name + ' ' + ci18n('readOnly');
     document.getElementById('calName').value = cal.name;
     document.getElementById('calGroup').value = cal.group_id;
     document.getElementById('calColor').value = cal.color || '#3b82f6';
-    document.getElementById('calShareFields').classList.remove('hidden');
-    const syncShareSelects = (selId, hidId, grants, key) => { const sel = document.getElementById(selId); Array.from(sel.options).forEach(o => { o.selected = grants.some(g => g[key] === parseInt(o.value.split(':')[0], 10) && g.permission === o.value.split(':')[1]); }); document.getElementById(hidId).value = grants.map(x => x[key] + ':' + x.permission).join(', '); };
-    syncShareSelects('calShareUserSelect', 'calShareUsers', cal.shared_users || [], 'user_id');
-    syncShareSelects('calShareGroupSelect', 'calShareGroups', cal.shared_groups || [], 'group_id');
-    document.getElementById('calEscField').value = (cal.escalation_rules && cal.escalation_rules[0]) ? cal.escalation_rules[0].escalation_field : '';
+    setCalModalWritable(isRW);
+    document.getElementById('calShareFields').classList.toggle('hidden', !isRW);
+    if (isRW) {
+      const syncShareSelects = (selId, hidId, grants, key) => { const sel = document.getElementById(selId); Array.from(sel.options).forEach(o => { o.selected = grants.some(g => g[key] === parseInt(o.value.split(':')[0], 10) && g.permission === o.value.split(':')[1]); }); document.getElementById(hidId).value = grants.map(x => x[key] + ':' + x.permission).join(', '); };
+      syncShareSelects('calShareUserSelect', 'calShareUsers', cal.shared_users || [], 'user_id');
+      syncShareSelects('calShareGroupSelect', 'calShareGroups', cal.shared_groups || [], 'group_id');
+      document.getElementById('calEscField').value = (cal.escalation_rules && cal.escalation_rules[0]) ? cal.escalation_rules[0].escalation_field : '';
+    }
+    document.getElementById('calSubURL').value = window.location.origin + cal.subscribe_path;
+    document.getElementById('calExportLink').href = '/api/plugins/calendar/calendars/' + cal.id + '/export.ics';
+    document.getElementById('calRotateTokenBtn').classList.toggle('hidden', !isRW);
+    document.getElementById('calIcalSection').classList.remove('hidden');
     document.getElementById('calErr').classList.add('hidden');
     document.getElementById('calendarModal').classList.remove('hidden');
   }
-  window.closeCalModal = () => document.getElementById('calendarModal').classList.add('hidden');
+  window.closeCalModal = () => {
+    state.editingCalID = 0;
+    document.getElementById('calendarModal').classList.add('hidden');
+  };
+
+  function defaultWritableCalendarID() {
+    if (state.lastApptCalID && state.calendars.some(c => c.id === state.lastApptCalID && c.access === 'rw')) {
+      return state.lastApptCalID;
+    }
+    const visRW = state.calendars.find(c => c.access === 'rw' && state.selectedCalIDs.has(c.id));
+    if (visRW) return visRW.id;
+    const anyRW = state.calendars.find(c => c.access === 'rw');
+    return anyRW ? anyRW.id : 0;
+  }
 
   function openNewApptOnDate(dateKey) {
+    closeCalMenu(false);
     document.getElementById('apptId').value = '';
-    document.getElementById('apptModalHeading').textContent = 'New Appointment';
-    if (state.activeCalID) {
+    document.getElementById('apptModalHeading').textContent = ci18n('newAppointmentHeading');
+    const defID = defaultWritableCalendarID();
+    if (defID) {
       const calEl = document.getElementById('apptCalendar');
-      if (calEl && calEl.querySelector('option[value="' + state.activeCalID + '"]')) {
-        calEl.value = String(state.activeCalID);
+      if (calEl && calEl.querySelector('option[value="' + defID + '"]')) {
+        calEl.value = String(defID);
       }
     }
     document.getElementById('apptTitle').value = '';
@@ -732,7 +1147,7 @@
 
   function openEditAppt(ap) {
     document.getElementById('apptId').value = ap.parent_appointment_id || ap.id;
-    document.getElementById('apptModalHeading').textContent = 'Edit Appointment';
+    document.getElementById('apptModalHeading').textContent = ci18n('editAppointmentHeading');
     document.getElementById('apptCalendar').value = ap.calendar_id;
     document.getElementById('apptTitle').value = ap.title;
     document.getElementById('apptStart').value = toLocalInput(ap.start_time);
@@ -756,20 +1171,13 @@
   }
   window.closeApptModal = () => document.getElementById('apptModal').classList.add('hidden');
 
-  function parseSharePairs(str, keyName) {
-    return (str || '').split(',').map(s => s.trim()).filter(Boolean).map(p => {
-      const parts = p.split(':');
-      if (parts.length !== 2) return null;
-      const id = parseInt(parts[0].trim(), 10);
-      const perm = parts[1].trim().toLowerCase();
-      if (!id || (perm !== 'ro' && perm !== 'rw')) return null;
-      return { [keyName]: id, permission: perm };
-    }).filter(Boolean);
-  }
-
   document.getElementById('calendarForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const id = document.getElementById('calId').value;
+    if (id) {
+      const existing = state.calendars.find(c => String(c.id) === String(id));
+      if (existing && existing.access !== 'rw') { closeCalModal(); return; }
+    }
     const body = {
       name: document.getElementById('calName').value,
       group_id: parseInt(document.getElementById('calGroup').value, 10),
@@ -780,7 +1188,8 @@
         const res = await api('/api/plugins/calendar/calendars', { method: 'POST', body: JSON.stringify(body) });
         if (res.calendar) {
           state.selectedCalIDs.add(res.calendar.id);
-          state.activeCalID = res.calendar.id;
+          state.lastApptCalID = res.calendar.id;
+          lsSave();
         }
       } else {
         await api('/api/plugins/calendar/calendars/' + id, { method: 'PUT', body: JSON.stringify(body) });
@@ -829,6 +1238,10 @@
       } else {
         await api('/api/plugins/calendar/appointments/' + id, { method: 'PUT', body: JSON.stringify(body) });
       }
+      if (body.calendar_id) {
+        state.lastApptCalID = body.calendar_id;
+        lsSave();
+      }
       closeApptModal();
       await loadAppointments();
     } catch (err) {
@@ -844,28 +1257,106 @@
     await loadAppointments();
   });
 
+  async function syncCalendarEscalations(calID) {
+    if (!calID) return;
+    try {
+      await api('/api/plugins/calendar/calendars/' + calID + '/sync-escalations', { method: 'POST', body: '{}' });
+      showToast(ci18n('escalationsSynced'));
+      await loadAppointments();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
   document.getElementById('btnNewCalendar').addEventListener('click', openNewCalendar);
   document.getElementById('btnNewAppt').addEventListener('click', () => openNewApptOnDate(ymd(state.cursor)));
   document.getElementById('btnRefreshCal').addEventListener('click', loadCalendars);
-  document.getElementById('selCalShare').addEventListener('click', () => {
-    const cal = state.calendars.find(c => c.id === state.activeCalID);
+
+  // Popover menu actions
+  document.getElementById('calMenuSolo').addEventListener('click', () => {
+    const calID = state.menuCalID;
+    closeCalMenu(false);
+    if (!calID) return;
+    state.selectedCalIDs = new Set([calID]);
+    lsSave();
+    renderCalendarSidebar();
+    loadAppointments();
+  });
+  document.getElementById('calMenuPin').addEventListener('click', () => {
+    const calID = state.menuCalID;
+    closeCalMenu(false);
+    if (!calID) return;
+    if (state.pinnedCalIDs.has(calID)) state.pinnedCalIDs.delete(calID);
+    else state.pinnedCalIDs.add(calID);
+    lsSave();
+    renderCalendarSidebar();
+  });
+  document.getElementById('calMenuCopySub').addEventListener('click', async () => {
+    const cal = state.calendars.find(c => c.id === state.menuCalID);
+    closeCalMenu(false);
+    if (!cal) return;
+    await copyText(window.location.origin + cal.subscribe_path);
+    showToast(ci18n('subUrlCopied'));
+  });
+  document.getElementById('calMenuExport').addEventListener('click', () => closeCalMenu(false));
+  document.getElementById('calMenuSync').addEventListener('click', async () => {
+    const calID = state.menuCalID;
+    closeCalMenu(false);
+    await syncCalendarEscalations(calID);
+  });
+  document.getElementById('calMenuSettings').addEventListener('click', () => {
+    const cal = state.calendars.find(c => c.id === state.menuCalID);
     if (cal) openEditCalendar(cal);
   });
-  document.getElementById('selCalSync').addEventListener('click', async () => {
-    if (!state.activeCalID) return;
-    await api('/api/plugins/calendar/calendars/' + state.activeCalID + '/sync-escalations', { method: 'POST', body: '{}' });
-    await loadAppointments();
+
+  // Unified calendar settings modal actions
+  document.getElementById('calModalSyncBtn').addEventListener('click', async () => {
+    await syncCalendarEscalations(state.editingCalID);
   });
-  document.getElementById('selCalCopySub').addEventListener('click', () => {
-    const inp = document.getElementById('selCalSubURL');
+  document.getElementById('calCopySubBtn').addEventListener('click', async () => {
+    const inp = document.getElementById('calSubURL');
     inp.select();
-    navigator.clipboard?.writeText(inp.value).catch(() => {});
+    await copyText(inp.value);
+    const btn = document.getElementById('calCopySubBtn');
+    const orig = btn.textContent;
+    btn.textContent = ci18n('copied');
+    showToast(ci18n('subUrlCopied'));
+    setTimeout(() => { btn.textContent = orig; }, 1600);
   });
-  document.getElementById('selCalRotate').addEventListener('click', async () => {
-    if (!state.activeCalID) return;
-    await api('/api/plugins/calendar/calendars/' + state.activeCalID + '/rotate-token', { method: 'POST', body: '{}' });
-    await loadCalendars();
+  document.getElementById('calRotateTokenBtn').addEventListener('click', async () => {
+    const calID = state.editingCalID;
+    if (!calID) return;
+    if (!window.confirm(ci18n('rotateTokenConfirm'))) return;
+    try {
+      await api('/api/plugins/calendar/calendars/' + calID + '/rotate-token', { method: 'POST', body: '{}' });
+      await loadCalendars();
+      const updated = state.calendars.find(c => c.id === calID);
+      if (updated) document.getElementById('calSubURL').value = window.location.origin + updated.subscribe_path;
+      showToast(ci18n('tokenRotated'));
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
+
+  // Global dismissal for popover and modals
+  document.addEventListener('click', (e) => {
+    const menu = document.getElementById('calActionMenu');
+    if (menu && !menu.classList.contains('hidden') && !menu.contains(e.target) && !e.target.closest('.gk-cal-more-btn')) {
+      closeCalMenu(false);
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const menu = document.getElementById('calActionMenu');
+    if (menu && !menu.classList.contains('hidden')) {
+      closeCalMenu(true);
+      return;
+    }
+    if (!document.getElementById('calendarModal').classList.contains('hidden')) closeCalModal();
+    if (!document.getElementById('apptModal').classList.contains('hidden')) closeApptModal();
+  });
+  window.addEventListener('resize', () => closeCalMenu(false));
+  document.getElementById('calendarList').addEventListener('scroll', () => closeCalMenu(false));
 
   document.getElementById('btnToday').addEventListener('click', () => { state.cursor = new Date(); loadAppointments(); });
   document.getElementById('btnPrev').addEventListener('click', () => {

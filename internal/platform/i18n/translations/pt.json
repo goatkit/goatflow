@@ -4770,6 +4770,21 @@
     "newAppointmentHeading": "Novo compromisso",
     "calendarNamePlaceholder": "Suporte em Plantão",
     "titlePlaceholder": "Chamada de revisão com o cliente",
-    "locationPlaceholder": "Ponte / Sala de reuniões"
+    "locationPlaceholder": "Ponte / Sala de reuniões",
+    "optionsButton": "Opções do calendário",
+    "displayOnlyThis": "Mostrar apenas este",
+    "copySubUrl": "Copiar URL de assinatura",
+    "settingsAndSharing": "Configurações e compartilhamento…",
+    "detailsAndIcal": "Detalhes e iCal…",
+    "copied": "Copiado",
+    "subUrlCopied": "URL de assinatura copiada para a área de transferência.",
+    "escalationsSynced": "Escalonamentos sincronizados.",
+    "tokenRotated": "Token de assinatura rotacionado.",
+    "colorUpdated": "Cor do calendário atualizada.",
+    "quickColor": "Cor do calendário",
+    "icalSectionHeading": "Assinatura e exportação iCal",
+    "close": "Fechar",
+    "roBadge": "SL",
+    "rotateTokenConfirm": "Rotacionar o token iCal? Os aplicativos de calendário já assinados precisarão da nova URL."
   }
 }

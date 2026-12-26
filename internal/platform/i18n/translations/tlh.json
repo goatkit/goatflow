@@ -4218,6 +4218,21 @@
     "newAppointmentHeading": "qeqHom Hutlh",
     "calendarNamePlaceholder": "pagh mu' chel",
     "titlePlaceholder": "qeqHom customer review",
-    "locationPlaceholder": "Bridge / pagh cham"
+    "locationPlaceholder": "Bridge / pagh cham",
+    "optionsButton": "pagh duH",
+    "displayOnlyThis": "vam neH yIcha'",
+    "copySubUrl": "iCal URL yIlo'lo'",
+    "settingsAndSharing": "pagh settings / share…",
+    "detailsAndIcal": "De' / iCal…",
+    "copied": "lo'lo'ta'",
+    "subUrlCopied": "iCal URL lo'lo'ta'.",
+    "escalationsSynced": "escalations qevta'.",
+    "tokenRotated": "iCal token choHta'.",
+    "colorUpdated": "pagh mIgh choHta'.",
+    "quickColor": "pagh mIgh",
+    "icalSectionHeading": "iCal yIqon / Export",
+    "close": "SoQmoH",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "iCal token choH'a'? chu' URL poQqa' subscribed apps."
   }
 }

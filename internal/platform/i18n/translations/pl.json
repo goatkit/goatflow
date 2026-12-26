@@ -4771,6 +4771,21 @@
     "newAppointmentHeading": "Nowe spotkanie",
     "calendarNamePlaceholder": "Dyżur wsparcia",
     "titlePlaceholder": "Rozmowa przeglądowa z klientem",
-    "locationPlaceholder": "Mostek / Sala konferencyjna"
+    "locationPlaceholder": "Mostek / Sala konferencyjna",
+    "optionsButton": "Opcje kalendarza",
+    "displayOnlyThis": "Pokaż tylko ten",
+    "copySubUrl": "Kopiuj adres subskrypcji",
+    "settingsAndSharing": "Ustawienia i udostępnianie…",
+    "detailsAndIcal": "Szczegóły i iCal…",
+    "copied": "Skopiowano",
+    "subUrlCopied": "Adres subskrypcji skopiowano do schowka.",
+    "escalationsSynced": "Zsynchronizowano eskalacje.",
+    "tokenRotated": "Odnowiono token subskrypcji.",
+    "colorUpdated": "Zaktualizowano kolor kalendarza.",
+    "quickColor": "Kolor kalendarza",
+    "icalSectionHeading": "Subskrypcja i eksport iCal",
+    "close": "Zamknij",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "Odnowić token iCal? Aplikacje już subskrybujące ten kalendarz będą wymagały nowego adresu."
   }
 }

@@ -4301,6 +4301,21 @@
     "newAppointmentHeading": "قرار جدید",
     "calendarNamePlaceholder": "پشتیبانی کشیک",
     "titlePlaceholder": "تماس بررسی مشتری",
-    "locationPlaceholder": "پل / اتاق جلسه"
+    "locationPlaceholder": "پل / اتاق جلسه",
+    "optionsButton": "گزینه‌های تقویم",
+    "displayOnlyThis": "فقط نمایش همین تقویم",
+    "copySubUrl": "کپی نشانی اشتراک",
+    "settingsAndSharing": "تنظیمات و اشتراک‌گذاری…",
+    "detailsAndIcal": "جزئیات و iCal…",
+    "copied": "کپی شد",
+    "subUrlCopied": "نشانی اشتراک در حافظه کپی شد.",
+    "escalationsSynced": "تشدیدها همگام‌سازی شدند.",
+    "tokenRotated": "نشانه اشتراک چرخانده شد.",
+    "colorUpdated": "رنگ تقویم به‌روز شد.",
+    "quickColor": "رنگ تقویم",
+    "icalSectionHeading": "اشتراک و خروجی iCal",
+    "close": "بستن",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "نشانه iCal چرخانده شود؟ برنامه‌های تقویم مشترک به نشانی جدید نیاز خواهند داشت."
   }
 }

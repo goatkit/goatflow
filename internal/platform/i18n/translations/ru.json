@@ -4200,6 +4200,21 @@
     "newAppointmentHeading": "Новая встреча",
     "calendarNamePlaceholder": "Дежурство поддержки",
     "titlePlaceholder": "Звонок по обзору с клиентом",
-    "locationPlaceholder": "Мост / переговорная"
+    "locationPlaceholder": "Мост / переговорная",
+    "optionsButton": "Параметры календаря",
+    "displayOnlyThis": "Показать только этот",
+    "copySubUrl": "Копировать URL подписки",
+    "settingsAndSharing": "Настройки и доступ…",
+    "detailsAndIcal": "Подробнее и iCal…",
+    "copied": "Скопировано",
+    "subUrlCopied": "URL подписки скопирован в буфер обмена.",
+    "escalationsSynced": "Эскалации синхронизированы.",
+    "tokenRotated": "Токен подписки обновлён.",
+    "colorUpdated": "Цвет календаря обновлён.",
+    "quickColor": "Цвет календаря",
+    "icalSectionHeading": "Подписка и экспорт iCal",
+    "close": "Закрыть",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "Сменить токен iCal? Подписанным приложениям потребуется новый URL."
   }
 }

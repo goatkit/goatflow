@@ -4200,6 +4200,21 @@
     "newAppointmentHeading": "新建约会",
     "calendarNamePlaceholder": "值班支持",
     "titlePlaceholder": "客户评审电话",
-    "locationPlaceholder": "会议桥 / 会议室"
+    "locationPlaceholder": "会议桥 / 会议室",
+    "optionsButton": "日历选项",
+    "displayOnlyThis": "仅显示此日历",
+    "copySubUrl": "复制订阅地址",
+    "settingsAndSharing": "设置与共享…",
+    "detailsAndIcal": "详情与 iCal…",
+    "copied": "已复制",
+    "subUrlCopied": "订阅地址已复制到剪贴板。",
+    "escalationsSynced": "已同步升级提醒。",
+    "tokenRotated": "订阅令牌已轮换。",
+    "colorUpdated": "日历颜色已更新。",
+    "quickColor": "日历颜色",
+    "icalSectionHeading": "iCal 订阅与导出",
+    "close": "关闭",
+    "roBadge": "只读",
+    "rotateTokenConfirm": "确定要轮换 iCal 令牌吗？已订阅的日历应用需要更新为新地址。"
   }
 }

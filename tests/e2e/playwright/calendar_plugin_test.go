@@ -50,15 +50,40 @@ func TestCalendarPluginPlaywright(t *testing.T) {
 	require.NoError(t, browser.Page.Locator("#calName").Fill(calName))
 	require.NoError(t, browser.Page.Locator("#calendarForm button[type='submit']").Click())
 
-	calRow := browser.Page.Locator("#calendarList").Filter(playwright.LocatorFilterOptions{HasText: calName})
+	calRow := browser.Page.Locator("#calendarList .gk-cal-row").Filter(playwright.LocatorFilterOptions{HasText: calName}).First()
 	require.NoError(t, calRow.WaitFor())
-	selHdr := browser.Page.Locator("#selCalTitle").Filter(playwright.LocatorFilterOptions{HasText: calName})
-	require.NoError(t, selHdr.WaitFor())
+
+	// Popover menu stays hidden until the user asks for options.
+	menuVisible, err := browser.Page.Locator("#calActionMenu").IsVisible()
+	require.NoError(t, err)
+	assert.False(t, menuVisible, "calendar options popover must stay hidden at rest")
+
+	// Clicking the calendar name toggles visibility off and back on.
+	rowCheck := calRow.Locator(".gk-cal-check")
+	checked, err := rowCheck.IsChecked()
+	require.NoError(t, err)
+	assert.True(t, checked, "newly created calendar should be checked")
+	require.NoError(t, calRow.Locator(".gk-cal-name").Click())
+	checked, err = rowCheck.IsChecked()
+	require.NoError(t, err)
+	assert.False(t, checked, "clicking calendar name should toggle visibility off")
+	require.NoError(t, calRow.Locator(".gk-cal-name").Click())
+	checked, err = rowCheck.IsChecked()
+	require.NoError(t, err)
+	assert.True(t, checked, "clicking calendar name again should toggle visibility on")
+
+	// Open on-demand popover menu via the row kebab button, then open unified Settings modal.
+	require.NoError(t, calRow.Hover())
+	require.NoError(t, calRow.Locator(".gk-cal-more-btn").Click())
+	require.NoError(t, browser.Page.Locator("#calActionMenu").WaitFor())
+	require.NoError(t, browser.Page.Locator("#calMenuSettings").Click())
+	require.NoError(t, browser.Page.Locator("#calIcalSection").WaitFor())
 
 	// Capture subscription URL & ID for unauthenticated feed test + cleanup.
-	subURL, err := browser.Page.Locator("#selCalSubURL").InputValue()
+	subURL, err := browser.Page.Locator("#calSubURL").InputValue()
 	require.NoError(t, err)
 	require.Contains(t, subURL, "/api/plugins/calendar/ical/")
+	require.NoError(t, browser.Page.Locator("#calCancelBtn").Click())
 
 	parts := strings.Split(strings.TrimSpace(subURL), "/")
 	require.GreaterOrEqual(t, len(parts), 3)

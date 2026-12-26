@@ -4218,6 +4218,21 @@
     "newAppointmentHeading": "موعد جديد",
     "calendarNamePlaceholder": "دعم مناوب",
     "titlePlaceholder": "مكالمة مراجعة العميل",
-    "locationPlaceholder": "جسر / غرفة الاجتماعات"
+    "locationPlaceholder": "جسر / غرفة الاجتماعات",
+    "optionsButton": "خيارات التقويم",
+    "displayOnlyThis": "عرض هذا فقط",
+    "copySubUrl": "نسخ رابط الاشتراك",
+    "settingsAndSharing": "الإعدادات والمشاركة…",
+    "detailsAndIcal": "التفاصيل و iCal…",
+    "copied": "تم النسخ",
+    "subUrlCopied": "تم نسخ رابط الاشتراك إلى الحافظة.",
+    "escalationsSynced": "تمت مزامنة التصعيدات.",
+    "tokenRotated": "تم تدوير رمز الاشتراك.",
+    "colorUpdated": "تم تحديث لون التقويم.",
+    "quickColor": "لون التقويم",
+    "icalSectionHeading": "اشتراك وتصدير iCal",
+    "close": "إغلاق",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "هل تريد تدوير رمز iCal؟ ستحتاج تطبيقات التقويم المشتركة إلى الرابط الجديد."
   }
 }

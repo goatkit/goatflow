@@ -4211,6 +4211,21 @@
     "newAppointmentHeading": "Нова зустріч",
     "calendarNamePlaceholder": "Дежурство підтримки",
     "titlePlaceholder": "Дзвінок огляду з клієнтом",
-    "locationPlaceholder": "Міст / переговорна"
+    "locationPlaceholder": "Міст / переговорна",
+    "optionsButton": "Параметри календаря",
+    "displayOnlyThis": "Показати лише цей",
+    "copySubUrl": "Скопіювати URL підписки",
+    "settingsAndSharing": "Налаштування та доступ…",
+    "detailsAndIcal": "Деталі та iCal…",
+    "copied": "Скопійовано",
+    "subUrlCopied": "URL підписки скопійовано в буфер обміну.",
+    "escalationsSynced": "Ескалації синхронізовано.",
+    "tokenRotated": "Токен підписки оновлено.",
+    "colorUpdated": "Колір календаря оновлено.",
+    "quickColor": "Колір календаря",
+    "icalSectionHeading": "Підписка та експорт iCal",
+    "close": "Закрити",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "Змінити токен iCal? Підписаним застосункам знадобиться новий URL."
   }
 }

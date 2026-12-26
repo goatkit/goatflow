@@ -4227,6 +4227,21 @@
     "newAppointmentHeading": "نیا اپائنٹمنٹ",
     "calendarNamePlaceholder": "سپورٹ آن کال",
     "titlePlaceholder": "کسٹمر ریویو کال",
-    "locationPlaceholder": "برج / اجلاس کمرہ"
+    "locationPlaceholder": "برج / اجلاس کمرہ",
+    "optionsButton": "کیلینڈر کے اختیارات",
+    "displayOnlyThis": "صرف یہی دکھائیں",
+    "copySubUrl": "سبسکرپشن URL کاپی کریں",
+    "settingsAndSharing": "ترتیبات اور شیئرنگ…",
+    "detailsAndIcal": "تفصیلات اور iCal…",
+    "copied": "کاپی ہو گیا",
+    "subUrlCopied": "سبسکرپشن URL کلپ بورڈ پر کاپی ہو گیا۔",
+    "escalationsSynced": "اسکیلشن ہم آہنگ ہو گئے۔",
+    "tokenRotated": "سبسکرپشن ٹوکن تبدیل ہو گیا۔",
+    "colorUpdated": "کیلینڈر کا رنگ اپ ڈیٹ ہو گیا۔",
+    "quickColor": "کیلینڈر کا رنگ",
+    "icalSectionHeading": "iCal سبسکرپشن اور برآمد",
+    "close": "بند کریں",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "iCal ٹوکن تبدیل کریں؟ موجودہ سبسکرائب شدہ کیلینڈر ایپس کو نئے URL کی ضرورت ہوگی۔"
   }
 }

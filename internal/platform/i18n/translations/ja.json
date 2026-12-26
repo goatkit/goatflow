@@ -4200,6 +4200,21 @@
     "newAppointmentHeading": "新規予定",
     "calendarNamePlaceholder": "サポートオンコール",
     "titlePlaceholder": "顧客レビュー通話",
-    "locationPlaceholder": "ブリッジ / 会議室"
+    "locationPlaceholder": "ブリッジ / 会議室",
+    "optionsButton": "カレンダーオプション",
+    "displayOnlyThis": "これのみ表示",
+    "copySubUrl": "購読 URL をコピー",
+    "settingsAndSharing": "設定と共有…",
+    "detailsAndIcal": "詳細と iCal…",
+    "copied": "コピーしました",
+    "subUrlCopied": "購読 URL をクリップボードにコピーしました。",
+    "escalationsSynced": "エスカレーションを同期しました。",
+    "tokenRotated": "購読トークンを更新しました。",
+    "colorUpdated": "カレンダーの色を更新しました。",
+    "quickColor": "カレンダーの色",
+    "icalSectionHeading": "iCal 購読とエクスポート",
+    "close": "閉じる",
+    "roBadge": "RO",
+    "rotateTokenConfirm": "iCal トークンをローテーションしますか？購読済みのカレンダーアプリには新しい URL が必要になります。"
   }
 }
