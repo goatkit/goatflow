@@ -378,7 +378,7 @@ test-unit: toolbox-build test-stack-up
 		-e TEST_DB_USER=$(TEST_DB_USER) \
 		-e TEST_DB_PASSWORD=$(TEST_DB_PASSWORD) \
 		-e VALKEY_HOST=$(VALKEY_HOST) -e VALKEY_PORT=$(VALKEY_PORT) \
-		-e GOATFLOW_TEST_DB_READY=$(GOATFLOW_TEST_DB_READY) \
+		-e GOATFLOW_TEST_DB_READY=1 \
 		$(TOOLBOX_IMAGE) \
 		bash /workspace/scripts/unit-test-phases.sh -count=1; \
 	rc=$$?; $(CONTAINER_CMD) start goatflow-runner-test >/dev/null 2>&1 || true; exit $$rc
@@ -414,7 +414,7 @@ test-fast: toolbox-build test-stack-up
 		-e TEST_DB_USER=$(TEST_DB_USER) \
 		-e TEST_DB_PASSWORD=$(TEST_DB_PASSWORD) \
 		-e VALKEY_HOST=$(VALKEY_HOST) -e VALKEY_PORT=$(VALKEY_PORT) \
-		-e GOATFLOW_TEST_DB_READY=$(GOATFLOW_TEST_DB_READY) \
+		-e GOATFLOW_TEST_DB_READY=1 \
 		$(TOOLBOX_IMAGE) \
 		bash /workspace/scripts/unit-test-phases.sh; \
 	rc=$$?; $(CONTAINER_CMD) start goatflow-runner-test >/dev/null 2>&1 || true; exit $$rc
