@@ -614,6 +614,10 @@
 
   function pad(n) { return String(n).padStart(2, '0'); }
   function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function fmtDate(d, opts) {
+    const lang = document.documentElement.lang || undefined;
+    try { return d.toLocaleDateString(lang, opts); } catch (e) { return d.toLocaleDateString(undefined, opts); }
+  }
   function toLocalInput(iso) {
     if (!iso) return '';
     return iso.replace(' ', 'T').slice(0, 16);
@@ -630,7 +634,7 @@
     if (state.view === 'day') {
       const start = new Date(d);
       const end = new Date(d); end.setDate(end.getDate() + 1);
-      return { start, end, label: d.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) };
+      return { start, end, label: fmtDate(d, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) };
     }
     if (state.view === 'week') {
       const day = d.getDay();
@@ -644,7 +648,7 @@
     const offset = first.getDay() === 0 ? 6 : first.getDay() - 1;
     const start = new Date(first); start.setDate(first.getDate() - offset);
     const end = new Date(start); end.setDate(start.getDate() + 42);
-    return { start, end, label: d.toLocaleDateString(undefined, { year: 'numeric', month: 'long' }) };
+    return { start, end, label: fmtDate(d, { year: 'numeric', month: 'long' }) };
   }
 
   function renderViewButtons() {
@@ -886,7 +890,7 @@
         const wd = new Date(2024, 0, 1 + wi);
         const c = document.createElement('div');
         c.className = 'py-1';
-        c.textContent = wd.toLocaleDateString(undefined, { weekday: 'short' });
+        c.textContent = fmtDate(wd, { weekday: 'short' });
         header.appendChild(c);
       }
       grid.appendChild(header);
@@ -929,7 +933,7 @@
         hdr.className = 'text-xs font-semibold pb-1 border-b';
         hdr.style.borderColor = 'var(--gk-border-default)';
         hdr.style.color = key === ymd(new Date()) ? 'var(--gk-primary)' : 'var(--gk-text-primary)';
-        hdr.textContent = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+        hdr.textContent = fmtDate(d, { weekday: 'short', month: 'short', day: 'numeric' });
         col.appendChild(hdr);
         state.appointments.filter(a => (a.occurrence_date || (a.start_time || '').slice(0, 10)) === key).forEach(a => {
           col.appendChild(apptPill(a));

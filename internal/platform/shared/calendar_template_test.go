@@ -82,6 +82,12 @@ func TestCalendarTemplateRendersPinnedIDs(t *testing.T) {
 	if !strings.Contains(body, `recur_until: document.getElementById('apptRecurUntil').value`) {
 		t.Error("rendered calendar template must submit recur_until from #apptRecurUntil")
 	}
+	if !strings.Contains(body, `document.documentElement.lang`) {
+		t.Error("rendered calendar template must pass active GoatFlow language to date formatting")
+	}
+	if strings.Contains(body, `toLocaleDateString(undefined, { weekday:`) || strings.Contains(body, `toLocaleDateString(undefined, { year:`) {
+		t.Error("rendered calendar template must format dates via fmtDate rather than browser-default locale")
+	}
 	if !strings.Contains(body, `data-view="day"`) || !strings.Contains(body, `data-view="week"`) || !strings.Contains(body, `data-view="month"`) {
 		t.Error("rendered calendar template missing view buttons")
 	}
