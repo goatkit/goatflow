@@ -82,10 +82,12 @@ func TestLoginPagePreservesNext(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), `name="next" value="/ui/calendar/"`)
 
-	// External targets are never echoed into the form.
+	// External targets are never echoed into the form. Assert on the hidden
+	// input element itself: the page JS legitimately contains the string
+	// input[name="next"] in a querySelector.
 	req = httptest.NewRequest(http.MethodGet, "/login?next=https://evil.example/x", nil)
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
-	assert.NotContains(t, w.Body.String(), `name="next"`)
+	assert.NotContains(t, w.Body.String(), `<input type="hidden" name="next"`)
 }

@@ -218,7 +218,7 @@ func TestSessionTerminationRevokesTokens(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodGet, "/auth/oidc/callback", nil)
-		createSession(c, &models.User{ID: uint(agentID), Login: agentLogin, Email: agentLogin, Role: "Agent"}, map[string]any{"method": methodOIDC}) // #nosec G115 -- test id
+		createSession(c, &models.User{ID: uint(agentID), Login: agentLogin, Email: agentLogin, Role: "Agent"}, map[string]any{"method": methodOIDC}, "") // #nosec G115 -- test id
 
 		assert.Equal(t, http.StatusFound, w.Code)
 		assert.Equal(t, "/dashboard", w.Header().Get("Location"))
@@ -234,5 +234,25 @@ func TestSessionTerminationRevokesTokens(t *testing.T) {
 		assert.Equal(t, http.StatusOK, send(http.MethodGet, "/api/v1/users/me", authCookie[0].Value, nil, "application/json").Code)
 		killSessionRow(t, sid)
 		assert.Equal(t, http.StatusUnauthorized, send(http.MethodGet, "/api/v1/users/me", authCookie[0].Value, nil, "application/json").Code)
+	})
+
+	t.Run("SSO login with next returns to the requested page", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/auth/oidc/callback", nil)
+		createSession(c, &models.User{ID: uint(agentID), Login: agentLogin, Email: agentLogin, Role: "Agent"}, map[string]any{"method": methodOIDC}, "/calendar") // #nosec G115 -- test id
+
+		assert.Equal(t, http.StatusFound, w.Code)
+		assert.Equal(t, "/calendar", w.Header().Get("Location"))
+	})
+
+	t.Run("SSO login with external next falls back to the landing page", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/auth/oidc/callback", nil)
+		createSession(c, &models.User{ID: uint(agentID), Login: agentLogin, Email: agentLogin, Role: "Agent"}, map[string]any{"method": methodOIDC}, "https://evil.example/x") // #nosec G115 -- test id
+
+		assert.Equal(t, http.StatusFound, w.Code)
+		assert.Equal(t, "/dashboard", w.Header().Get("Location"))
 	})
 }

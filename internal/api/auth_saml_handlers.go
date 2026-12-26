@@ -11,6 +11,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/audit"
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 	"github.com/goatkit/goatflow/internal/platform/models"
 	"github.com/goatkit/goatflow/internal/platform/shared"
 	"github.com/goatkit/goatflow/internal/repository"
@@ -74,6 +75,7 @@ func handleSAMLRedirect(c *gin.Context) {
 		ProviderType:   provider.ProviderType,
 		RequestID:      requestID,
 		BrowserBinding: bindSSOToBrowser(c, true),
+		Next:           middleware.SafeNextPath(c.Query("next")),
 	}
 	if err := stateStore.StoreState(state, entry); err != nil {
 		c.Redirect(http.StatusFound, "/login?error=server_error")
@@ -192,7 +194,7 @@ func handleSAMLCallback(c *gin.Context) {
 		return
 	}
 
-	createSession(c, user, ssoLoginDetails(methodSAML, provider, ""))
+	createSession(c, user, ssoLoginDetails(methodSAML, provider, ""), middleware.SafeNextPath(entry.Next))
 }
 
 // handleSAMLMetadata serves the SP metadata XML for auto-configuration in IdPs.

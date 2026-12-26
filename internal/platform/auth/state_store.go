@@ -27,6 +27,10 @@ type StateData struct {
 	// id_token returned at the callback must carry the same value, binding
 	// the token to this login attempt. Set by oidcProvider.StartAuthFlow.
 	Nonce string
+	// Next is the validated post-login destination carried from the
+	// /auth/:id?next=... start request, so SSO logins return to the page
+	// the user was sent to login from.
+	Next string
 }
 
 // StateStore manages SSO state tokens with TTL-based expiry.

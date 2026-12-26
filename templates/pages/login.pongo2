@@ -223,8 +223,14 @@
         if (passkeyBtn) passkeyBtn.disabled = true;
         clearError();
         try {
+            // Carry the post-login destination through the ceremony.
+            let beginUrl = '/api/auth/passkey/begin';
+            const nextInput = document.querySelector('input[name="next"]');
+            if (nextInput && nextInput.value) {
+                beginUrl += '?next=' + encodeURIComponent(nextInput.value);
+            }
             const data = await window.GoatFlowWebAuthn.passkeyLogin({
-                beginUrl: '/api/auth/passkey/begin',
+                beginUrl: beginUrl,
                 finishUrl: '/api/auth/passkey/finish'
             });
             setFailCount(0);

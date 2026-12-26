@@ -16,6 +16,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/constants"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/httpcookie"
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 	"github.com/goatkit/goatflow/internal/platform/routing"
 	"github.com/goatkit/goatflow/internal/platform/service"
 	"github.com/goatkit/goatflow/internal/platform/shared"
@@ -422,7 +423,24 @@ func beginPasskeyLogin(c *gin.Context, userType, cookieName string) {
 		return
 	}
 	httpcookie.SetAuth(c, cookieName, token, 300)
+	// Carry the post-login destination through the ceremony: the finish
+	// handler reads and clears this cookie, so a passkey login from
+	// /login?next=... returns to the requested page, not the landing page.
+	if nextPath := middleware.SafeNextPath(c.Query("next")); nextPath != "" {
+		httpcookie.SetAuth(c, "passkey_next", nextPath, 300)
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "options": options})
+}
+
+// takePasskeyNext reads and clears the passkey_next cookie set by
+// beginPasskeyLogin, returning the validated post-login destination.
+func takePasskeyNext(c *gin.Context) string {
+	next, err := c.Cookie("passkey_next")
+	httpcookie.SetAuth(c, "passkey_next", "", -1)
+	if err != nil {
+		return ""
+	}
+	return middleware.SafeNextPath(next)
 }
 
 func finishPasskeyLogin(c *gin.Context, userType, cookieName string) {
@@ -740,7 +758,11 @@ func completeAgentSecondFactorLogin(c *gin.Context, db *sql.DB, session *auth.Pe
 	}
 	httpcookie.SetAuth(c, "session_id", sessionID, sessionTimeout)
 	recordPasskeyLogin(c, session, secondFactor, 0)
-	c.JSON(http.StatusOK, gin.H{"success": true, "redirect": agentLandingRedirect(uint(session.UserID))})
+	target := agentLandingRedirect(uint(session.UserID))
+	if next := takePasskeyNext(c); next != "" {
+		target = next
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "redirect": target})
 }
 
 // completeCustomerSecondFactorLogin is completeAgentSecondFactorLogin for a
@@ -786,5 +808,9 @@ func completeCustomerSecondFactorLogin(c *gin.Context, db *sql.DB, session *auth
 	httpcookie.SetAuthState(c, "goatflow_customer_logged_in", "1", sessionTimeout)
 	httpcookie.SetAuth(c, "customer_session_id", sessionID, sessionTimeout)
 	recordPasskeyLogin(c, session, secondFactor, int64(userID))
-	c.JSON(http.StatusOK, gin.H{"success": true, "access_token": jwtToken, "redirect": customerLandingRedirect(session.UserLogin)})
+	target := customerLandingRedirect(session.UserLogin)
+	if next := takePasskeyNext(c); next != "" {
+		target = next
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "access_token": jwtToken, "redirect": target})
 }

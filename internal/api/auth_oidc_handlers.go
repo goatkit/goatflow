@@ -15,6 +15,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/auth"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/httpcookie"
+	"github.com/goatkit/goatflow/internal/platform/middleware"
 	"github.com/goatkit/goatflow/internal/platform/models"
 	"github.com/goatkit/goatflow/internal/platform/shared"
 	"github.com/goatkit/goatflow/internal/repository"
@@ -61,6 +62,7 @@ func handleOIDCRedirect(c *gin.Context) {
 			ProviderType:   provider.ProviderType,
 			CodeVerifier:   codeVerifier,
 			BrowserBinding: bindSSOToBrowser(c, false),
+			Next:           middleware.SafeNextPath(c.Query("next")),
 		}
 		if err := stateStore.StoreState(state, entry); err != nil {
 			c.Redirect(http.StatusFound, "/login?error=server_error")
@@ -123,6 +125,7 @@ func handleOIDCCallback(c *gin.Context) {
 		return
 	}
 	providerID, providerType := entry.ProviderID, entry.ProviderType
+	nextPath := middleware.SafeNextPath(entry.Next)
 
 	// Validate provider exists in DB
 	db, err := database.GetDB()
@@ -191,7 +194,7 @@ func handleOIDCCallback(c *gin.Context) {
 		return
 	}
 
-	createSession(c, user, ssoLoginDetails(methodOIDC, provider, ""))
+	createSession(c, user, ssoLoginDetails(methodOIDC, provider, ""), nextPath)
 }
 
 func generateState() string {
@@ -278,7 +281,9 @@ func redirect2FAStep(c *gin.Context, user *models.User) {
 // createSession completes an SSO (OIDC, SAML) login: it creates the sessions
 // row, so the login is listed and killable under /admin/sessions like a
 // password login, issues the token bound to it and records the sign-in.
-func createSession(c *gin.Context, user *models.User, details map[string]any) {
+func createSession(c *gin.Context, user *models.User, details map[string]any, nextPath string) {
+	// Only same-origin absolute paths are honoured as post-login targets.
+	nextPath = middleware.SafeNextPath(nextPath)
 	jwtMgr := shared.GetJWTManager()
 	isCustomer := strings.EqualFold(user.Role, "customer")
 	errLoginTarget := "/login?error=server_error"
@@ -321,7 +326,11 @@ func createSession(c *gin.Context, user *models.User, details map[string]any) {
 		httpcookie.SetAuth(c, "customer_session_id", sessionID, sessionTimeout)
 		httpcookie.SetAuthState(c, "goatflow_customer_logged_in", "1", sessionTimeout)
 		recordLogin(c, user, details)
-		c.Redirect(http.StatusFound, "/customer")
+		target := "/customer"
+		if nextPath != "" {
+			target = nextPath
+		}
+		c.Redirect(http.StatusFound, target)
 		return
 	}
 
@@ -333,7 +342,11 @@ func createSession(c *gin.Context, user *models.User, details map[string]any) {
 	httpcookie.SetAuth(c, "session_id", sessionID, sessionTimeout)
 	httpcookie.SetAuthState(c, "goatflow_logged_in", "1", sessionTimeout)
 	recordLogin(c, user, details)
-	c.Redirect(http.StatusFound, agentLandingRedirect(user.ID))
+	target := agentLandingRedirect(user.ID)
+	if nextPath != "" {
+		target = nextPath
+	}
+	c.Redirect(http.StatusFound, target)
 }
 
 // ssoLoginDetails are the audit details of an SSO sign-in through provider;

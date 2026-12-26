@@ -21,6 +21,29 @@ func TestStoreState(t *testing.T) {
 	}
 }
 
+func TestStoreState_NextRoundTrip(t *testing.T) {
+	t.Parallel()
+	store := NewMemoryStateStore()
+	want := StateData{ProviderID: 1, ProviderType: "oidc", CodeVerifier: "verifier456", BrowserBinding: "hash", Next: "/calendar"}
+	if err := store.StoreState("state-next", want); err != nil {
+		t.Fatalf("StoreState: %v", err)
+	}
+	got, ok := store.GetState("state-next")
+	if !ok {
+		t.Fatal("GetState returned ok=false")
+	}
+	if got != want {
+		t.Errorf("GetState = %+v, want %+v", got, want)
+	}
+	consumed, ok := store.ConsumeState("state-next")
+	if !ok {
+		t.Fatal("ConsumeState returned ok=false")
+	}
+	if consumed.Next != "/calendar" {
+		t.Errorf("ConsumeState Next = %q, want /calendar", consumed.Next)
+	}
+}
+
 func TestStoreState_Duplicate(t *testing.T) {
 	t.Parallel()
 	store := NewMemoryStateStore()
