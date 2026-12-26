@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/goatkit/goatflow/internal/platform/notifications"
@@ -29,6 +30,24 @@ func decodeDBArgs(args []any) ([]any, error) {
 		out[i] = arg
 	}
 	return out, nil
+}
+
+// safeReminderURL restricts in-app reminder navigation targets to same-origin
+// absolute paths (no external URLs, protocol-relative URLs, javascript: URIs,
+// backslashes or control characters).
+func safeReminderURL(raw string) string {
+	if raw == "" || !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return ""
+	}
+	if strings.Contains(raw, "\\") || strings.Contains(raw, "://") {
+		return ""
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return raw
 }
 
 // UnknownHostMethodError is returned when a plugin calls a host method name
@@ -203,7 +222,7 @@ func DispatchHostCall(ctx context.Context, host HostAPI, method string, args jso
 				startAt = parsed
 			}
 		}
-		remURL := req.URL
+		remURL := safeReminderURL(req.URL)
 		if remURL == "" {
 			remURL = "/calendar"
 		}

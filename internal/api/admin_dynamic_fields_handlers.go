@@ -5,8 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +20,17 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/shared"
 )
+
+const maxDynamicFieldImportBytes = 10 << 20 // 10 MiB
+
+func isSafeHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Host != ""
+}
 
 func handleAdminDynamicFields(c *gin.Context) {
 	renderer := shared.GetGlobalRenderer()
@@ -336,9 +350,13 @@ func parseDynamicFieldForm(c *gin.Context) (*DynamicField, error) {
 		fieldOrder = 1
 	}
 
-	validID, _ := strconv.Atoi(c.PostForm("valid_id")) //nolint:errcheck // Defaults to 1
-	if validID < 1 {
-		validID = 1
+	validID := 1
+	if validStr := strings.TrimSpace(c.PostForm("valid_id")); validStr != "" {
+		parsed, err := strconv.Atoi(validStr)
+		if err != nil || !isValidStandardValidID(parsed) {
+			return nil, fmt.Errorf("valid_id must be 1, 2, or 3")
+		}
+		validID = parsed
 	}
 
 	// Check if auto-config mode is enabled for supported field types
@@ -386,22 +404,50 @@ func parseDynamicFieldForm(c *gin.Context) (*DynamicField, error) {
 			}
 
 		case DFTypeDate, DFTypeDateTime:
-			config.YearsInPast, _ = strconv.Atoi(c.PostForm("years_in_past"))     //nolint:errcheck // Defaults to 0
-			config.YearsInFuture, _ = strconv.Atoi(c.PostForm("years_in_future")) //nolint:errcheck // Defaults to 0
+			if raw := strings.TrimSpace(c.PostForm("years_in_past")); raw != "" {
+				n, err := strconv.Atoi(raw)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("years_in_past must be a non-negative whole number")
+				}
+				config.YearsInPast = n
+			}
+			if raw := strings.TrimSpace(c.PostForm("years_in_future")); raw != "" {
+				n, err := strconv.Atoi(raw)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("years_in_future must be a non-negative whole number")
+				}
+				config.YearsInFuture = n
+			}
 			config.DateRestriction = c.PostForm("date_restriction")
 
 		case DFTypeText:
 			if regexStr := c.PostForm("regex_list"); regexStr != "" {
+				if _, err := regexp.Compile(regexStr); err != nil {
+					return nil, fmt.Errorf("invalid regex pattern")
+				}
 				config.RegExList = []RegEx{{Value: regexStr}}
 			}
-			config.Link = c.PostForm("link")
+			if link := strings.TrimSpace(c.PostForm("link")); link != "" {
+				if !isSafeHTTPURL(link) {
+					return nil, fmt.Errorf("link must be an http or https URL")
+				}
+				config.Link = link
+			}
 
 		case DFTypeTextArea:
-			if rows := c.PostForm("rows"); rows != "" {
-				config.Rows, _ = strconv.Atoi(rows) //nolint:errcheck // Defaults to 0
+			if rows := strings.TrimSpace(c.PostForm("rows")); rows != "" {
+				n, err := strconv.Atoi(rows)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("rows must be a non-negative whole number")
+				}
+				config.Rows = n
 			}
-			if cols := c.PostForm("cols"); cols != "" {
-				config.Cols, _ = strconv.Atoi(cols) //nolint:errcheck // Defaults to 0
+			if cols := strings.TrimSpace(c.PostForm("cols")); cols != "" {
+				n, err := strconv.Atoi(cols)
+				if err != nil || n < 0 {
+					return nil, fmt.Errorf("cols must be a non-negative whole number")
+				}
+				config.Cols = n
 			}
 
 		case DFTypeWebserviceDropdown, DFTypeWebserviceMultiselect:
@@ -535,9 +581,15 @@ func GetDynamicFieldsForScreen(objectType, screenKey string) ([]DynamicField, er
 func handleAdminDynamicFieldScreenConfig(c *gin.Context) {
 	objectType := c.DefaultQuery("object_type", "Ticket")
 
+	renderer := shared.GetGlobalRenderer()
 	matrix, err := GetScreenConfigMatrix(objectType)
 	if err != nil {
-		c.HTML(http.StatusInternalServerError, "error.html", gin.H{"Error": "Failed to load screen configuration"})
+		if renderer != nil {
+			renderer.HTML(c, http.StatusInternalServerError, "error.html", gin.H{"Error": "Failed to load screen configuration"})
+		} else {
+			c.Header("Content-Type", "text/html; charset=utf-8")
+			c.String(http.StatusInternalServerError, "<h1>Error</h1><p>Failed to load screen configuration</p>")
+		}
 		return
 	}
 
@@ -579,7 +631,6 @@ func handleAdminDynamicFieldScreenConfig(c *gin.Context) {
 		rows = append(rows, row)
 	}
 
-	renderer := shared.GetGlobalRenderer()
 	if renderer == nil {
 		c.Header("Content-Type", "text/html; charset=utf-8")
 		c.String(http.StatusOK, "<h1>Screen Configuration</h1>")
@@ -612,6 +663,26 @@ func handleAdminDynamicFieldScreenConfigSave(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid input"})
 		return
 	}
+	for k, v := range input.Configs {
+		if strings.TrimSpace(k) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Screen key is required"})
+			return
+		}
+		if v < 0 || v > 2 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid config_value (must be 0, 1, or 2)"})
+			return
+		}
+	}
+
+	existing, err := GetDynamicField(fieldID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to load field"})
+		return
+	}
+	if existing == nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Field not found"})
+		return
+	}
 
 	userID := getUserID(c)
 
@@ -639,6 +710,25 @@ func handleAdminDynamicFieldScreenConfigSingle(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid input"})
+		return
+	}
+	input.ScreenKey = strings.TrimSpace(input.ScreenKey)
+	if input.ScreenKey == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Screen key is required"})
+		return
+	}
+	if input.ConfigValue < 0 || input.ConfigValue > 2 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid config_value (must be 0, 1, or 2)"})
+		return
+	}
+
+	existing, err := GetDynamicField(fieldID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "Failed to load field"})
+		return
+	}
+	if existing == nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Field not found"})
 		return
 	}
 
@@ -720,7 +810,8 @@ func handleAdminDynamicFieldExportAction(c *gin.Context) {
 	// Generate filename with timestamp
 	filename := fmt.Sprintf("Export_DynamicFields_%s.yml", time.Now().Format("2006-01-02_15-04-05"))
 
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
+	c.Header("Content-Disposition", contentDisposition("attachment", filename))
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", "application/x-yaml")
 	c.Data(http.StatusOK, "application/x-yaml", yamlData)
 }
@@ -777,18 +868,25 @@ func handleAdminDynamicFieldImportAction(c *gin.Context) {
 	}
 	defer f.Close()
 
-	data := make([]byte, file.Size)
-	_, err = f.Read(data)
-	if err != nil {
+	data, err := io.ReadAll(io.LimitReader(f, maxDynamicFieldImportBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxDynamicFieldImportBytes {
+		msg := "Failed to read file content"
+		status := http.StatusBadRequest
+		if err == nil && len(data) == 0 {
+			msg = "Uploaded file is empty"
+		} else if err == nil && len(data) > maxDynamicFieldImportBytes {
+			msg = "Import file exceeds 10 MiB limit"
+			status = http.StatusRequestEntityTooLarge
+		}
 		if renderer != nil {
-			renderer.HTML(c, http.StatusBadRequest, "pages/admin/dynamic_field_import.pongo2", gin.H{
+			renderer.HTML(c, status, "pages/admin/dynamic_field_import.pongo2", gin.H{
 				"Title":      "Import Dynamic Field Configuration",
 				"ActivePage": "admin",
 				"ShowUpload": true,
-				"Error":      "Failed to read file content",
+				"Error":      msg,
 			})
 		} else {
-			c.String(http.StatusBadRequest, "Failed to read file content")
+			c.String(status, msg)
 		}
 		return
 	}

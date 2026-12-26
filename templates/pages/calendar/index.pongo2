@@ -430,8 +430,8 @@
           <a id="btnExportAppt" href="#" class="hidden gk-btn-secondary text-xs">{{ t("calendar.downloadIcs") }}</a>
         </div>
         <div class="flex gap-2 ml-auto">
-          <button type="button" onclick="closeApptModal()" class="gk-btn-secondary">{{ t("calendar.cancel") }}</button>
-          <button type="submit" class="gk-btn-neon">{{ t("calendar.saveAppointment") }}</button>
+          <button type="button" id="apptCancelBtn" onclick="closeApptModal()" class="gk-btn-secondary">{{ t("calendar.cancel") }}</button>
+          <button type="submit" id="apptSaveBtn" class="gk-btn-neon">{{ t("calendar.saveAppointment") }}</button>
         </div>
       </div>
     </form>
@@ -439,105 +439,105 @@
 </div>
 
 <script id="calendar-i18n" type="application/json">{
-    "title": "{{ t("calendar.title") }}",
-    "subtitle": "{{ t("calendar.subtitle") }}",
-    "newCalendar": "{{ t("calendar.newCalendar") }}",
-    "newAppointment": "{{ t("calendar.newAppointment") }}",
-    "calendars": "{{ t("calendar.calendars") }}",
-    "refresh": "{{ t("calendar.refresh") }}",
-    "searchPlaceholder": "{{ t("calendar.searchPlaceholder") }}",
-    "searchLabel": "{{ t("calendar.searchLabel") }}",
-    "all": "{{ t("calendar.all") }}",
-    "none": "{{ t("calendar.none") }}",
-    "visible": "{{ t("calendar.visible") }}",
-    "loadingCalendars": "{{ t("calendar.loadingCalendars") }}",
-    "noCalendars": "{{ t("calendar.noCalendars") }}",
-    "noMatch": "{{ t("calendar.noMatch") }}",
-    "pinned": "{{ t("calendar.pinned") }}",
-    "collapse": "{{ t("calendar.collapse") }}",
-    "expand": "{{ t("calendar.expand") }}",
-    "pin": "{{ t("calendar.pin") }}",
-    "unpin": "{{ t("calendar.unpin") }}",
-    "showInGrid": "{{ t("calendar.showInGrid") }}",
-    "detailsButton": "{{ t("calendar.detailsButton") }}",
-    "readOnly": "{{ t("calendar.readOnly") }}",
-    "accessLabel": "{{ t("calendar.accessLabel") }}",
-    "exportIcs": "{{ t("calendar.exportIcs") }}",
-    "shareRules": "{{ t("calendar.shareRules") }}",
-    "syncEscalations": "{{ t("calendar.syncEscalations") }}",
-    "subUrlLabel": "{{ t("calendar.subUrlLabel") }}",
-    "copy": "{{ t("calendar.copy") }}",
-    "rotateToken": "{{ t("calendar.rotateToken") }}",
-    "today": "{{ t("calendar.today") }}",
-    "viewDay": "{{ t("calendar.viewDay") }}",
-    "viewWeek": "{{ t("calendar.viewWeek") }}",
-    "viewMonth": "{{ t("calendar.viewMonth") }}",
-    "calendarView": "{{ t("calendar.calendarView") }}",
-    "newCalendarHeading": "{{ t("calendar.newCalendarHeading") }}",
-    "editCalendarHeading": "{{ t("calendar.editCalendarHeading") }}",
-    "calendarName": "{{ t("calendar.calendarName") }}",
-    "owningGroup": "{{ t("calendar.owningGroup") }}",
-    "color": "{{ t("calendar.color") }}",
-    "shareWithUsers": "{{ t("calendar.shareWithUsers") }}",
-    "shareWithGroups": "{{ t("calendar.shareWithGroups") }}",
-    "escalationField": "{{ t("calendar.escalationField") }}",
-    "escDisabled": "{{ t("calendar.escDisabled") }}",
-    "escAny": "{{ t("calendar.escAny") }}",
-    "escFirstResponse": "{{ t("calendar.escFirstResponse") }}",
-    "escUpdate": "{{ t("calendar.escUpdate") }}",
-    "escSolution": "{{ t("calendar.escSolution") }}",
-    "cancel": "{{ t("calendar.cancel") }}",
-    "saveCalendar": "{{ t("calendar.saveCalendar") }}",
-    "editAppointmentHeading": "{{ t("calendar.editAppointmentHeading") }}",
-    "newAppointmentHeading": "{{ t("calendar.newAppointmentHeading") }}",
-    "calendar": "{{ t("calendar.calendar") }}",
-    "apptTitle": "{{ t("calendar.apptTitle") }}",
-    "start": "{{ t("calendar.start") }}",
-    "end": "{{ t("calendar.end") }}",
-    "linkedTicket": "{{ t("calendar.linkedTicket") }}",
-    "noneOption": "{{ t("calendar.noneOption") }}",
-    "reminder": "{{ t("calendar.reminder") }}",
-    "remNone": "{{ t("calendar.remNone") }}",
-    "rem15": "{{ t("calendar.rem15") }}",
-    "rem30": "{{ t("calendar.rem30") }}",
-    "rem60": "{{ t("calendar.rem60") }}",
-    "rem1440": "{{ t("calendar.rem1440") }}",
-    "location": "{{ t("calendar.location") }}",
-    "allDay": "{{ t("calendar.allDay") }}",
-    "recurrence": "{{ t("calendar.recurrence") }}",
-    "doesNotRepeat": "{{ t("calendar.doesNotRepeat") }}",
-    "daily": "{{ t("calendar.daily") }}",
-    "weekly": "{{ t("calendar.weekly") }}",
-    "monthly": "{{ t("calendar.monthly") }}",
-    "everyN": "{{ t("calendar.everyN") }}",
-    "occurrences": "{{ t("calendar.occurrences") }}",
-    "occurrencesHint": "{{ t("calendar.occurrencesHint") }}",
-    "recurrenceUntil": "{{ t("calendar.recurrenceUntil") }}",
-    "description": "{{ t("calendar.description") }}",
-    "delete": "{{ t("calendar.delete") }}",
-    "downloadIcs": "{{ t("calendar.downloadIcs") }}",
-    "saveAppointment": "{{ t("calendar.saveAppointment") }}",
-    "allDayLabel": "{{ t("calendar.allDayLabel") }}",
-    "noApptsDay": "{{ t("calendar.noApptsDay") }}",
-    "noCalendarsSelected": "{{ t("calendar.noCalendarsSelected") }}",
-    "selectCalendarHint": "{{ t("calendar.selectCalendarHint") }}",
-    "userSuffix": "{{ t("calendar.userSuffix") }}",
-    "groupSuffix": "{{ t("calendar.groupSuffix") }}",
-    "optionsButton": "{{ t("calendar.optionsButton") }}",
-    "displayOnlyThis": "{{ t("calendar.displayOnlyThis") }}",
-    "copySubUrl": "{{ t("calendar.copySubUrl") }}",
-    "settingsAndSharing": "{{ t("calendar.settingsAndSharing") }}",
-    "detailsAndIcal": "{{ t("calendar.detailsAndIcal") }}",
-    "copied": "{{ t("calendar.copied") }}",
-    "subUrlCopied": "{{ t("calendar.subUrlCopied") }}",
-    "escalationsSynced": "{{ t("calendar.escalationsSynced") }}",
-    "tokenRotated": "{{ t("calendar.tokenRotated") }}",
-    "colorUpdated": "{{ t("calendar.colorUpdated") }}",
-    "quickColor": "{{ t("calendar.quickColor") }}",
-    "icalSectionHeading": "{{ t("calendar.icalSectionHeading") }}",
-    "close": "{{ t("calendar.close") }}",
-    "roBadge": "{{ t("calendar.roBadge") }}",
-    "rotateTokenConfirm": "{{ t("calendar.rotateTokenConfirm") }}"
+    "title": "{{ t("calendar.title")|escapejs }}",
+    "subtitle": "{{ t("calendar.subtitle")|escapejs }}",
+    "newCalendar": "{{ t("calendar.newCalendar")|escapejs }}",
+    "newAppointment": "{{ t("calendar.newAppointment")|escapejs }}",
+    "calendars": "{{ t("calendar.calendars")|escapejs }}",
+    "refresh": "{{ t("calendar.refresh")|escapejs }}",
+    "searchPlaceholder": "{{ t("calendar.searchPlaceholder")|escapejs }}",
+    "searchLabel": "{{ t("calendar.searchLabel")|escapejs }}",
+    "all": "{{ t("calendar.all")|escapejs }}",
+    "none": "{{ t("calendar.none")|escapejs }}",
+    "visible": "{{ t("calendar.visible")|escapejs }}",
+    "loadingCalendars": "{{ t("calendar.loadingCalendars")|escapejs }}",
+    "noCalendars": "{{ t("calendar.noCalendars")|escapejs }}",
+    "noMatch": "{{ t("calendar.noMatch")|escapejs }}",
+    "pinned": "{{ t("calendar.pinned")|escapejs }}",
+    "collapse": "{{ t("calendar.collapse")|escapejs }}",
+    "expand": "{{ t("calendar.expand")|escapejs }}",
+    "pin": "{{ t("calendar.pin")|escapejs }}",
+    "unpin": "{{ t("calendar.unpin")|escapejs }}",
+    "showInGrid": "{{ t("calendar.showInGrid")|escapejs }}",
+    "detailsButton": "{{ t("calendar.detailsButton")|escapejs }}",
+    "readOnly": "{{ t("calendar.readOnly")|escapejs }}",
+    "accessLabel": "{{ t("calendar.accessLabel")|escapejs }}",
+    "exportIcs": "{{ t("calendar.exportIcs")|escapejs }}",
+    "shareRules": "{{ t("calendar.shareRules")|escapejs }}",
+    "syncEscalations": "{{ t("calendar.syncEscalations")|escapejs }}",
+    "subUrlLabel": "{{ t("calendar.subUrlLabel")|escapejs }}",
+    "copy": "{{ t("calendar.copy")|escapejs }}",
+    "rotateToken": "{{ t("calendar.rotateToken")|escapejs }}",
+    "today": "{{ t("calendar.today")|escapejs }}",
+    "viewDay": "{{ t("calendar.viewDay")|escapejs }}",
+    "viewWeek": "{{ t("calendar.viewWeek")|escapejs }}",
+    "viewMonth": "{{ t("calendar.viewMonth")|escapejs }}",
+    "calendarView": "{{ t("calendar.calendarView")|escapejs }}",
+    "newCalendarHeading": "{{ t("calendar.newCalendarHeading")|escapejs }}",
+    "editCalendarHeading": "{{ t("calendar.editCalendarHeading")|escapejs }}",
+    "calendarName": "{{ t("calendar.calendarName")|escapejs }}",
+    "owningGroup": "{{ t("calendar.owningGroup")|escapejs }}",
+    "color": "{{ t("calendar.color")|escapejs }}",
+    "shareWithUsers": "{{ t("calendar.shareWithUsers")|escapejs }}",
+    "shareWithGroups": "{{ t("calendar.shareWithGroups")|escapejs }}",
+    "escalationField": "{{ t("calendar.escalationField")|escapejs }}",
+    "escDisabled": "{{ t("calendar.escDisabled")|escapejs }}",
+    "escAny": "{{ t("calendar.escAny")|escapejs }}",
+    "escFirstResponse": "{{ t("calendar.escFirstResponse")|escapejs }}",
+    "escUpdate": "{{ t("calendar.escUpdate")|escapejs }}",
+    "escSolution": "{{ t("calendar.escSolution")|escapejs }}",
+    "cancel": "{{ t("calendar.cancel")|escapejs }}",
+    "saveCalendar": "{{ t("calendar.saveCalendar")|escapejs }}",
+    "editAppointmentHeading": "{{ t("calendar.editAppointmentHeading")|escapejs }}",
+    "newAppointmentHeading": "{{ t("calendar.newAppointmentHeading")|escapejs }}",
+    "calendar": "{{ t("calendar.calendar")|escapejs }}",
+    "apptTitle": "{{ t("calendar.apptTitle")|escapejs }}",
+    "start": "{{ t("calendar.start")|escapejs }}",
+    "end": "{{ t("calendar.end")|escapejs }}",
+    "linkedTicket": "{{ t("calendar.linkedTicket")|escapejs }}",
+    "noneOption": "{{ t("calendar.noneOption")|escapejs }}",
+    "reminder": "{{ t("calendar.reminder")|escapejs }}",
+    "remNone": "{{ t("calendar.remNone")|escapejs }}",
+    "rem15": "{{ t("calendar.rem15")|escapejs }}",
+    "rem30": "{{ t("calendar.rem30")|escapejs }}",
+    "rem60": "{{ t("calendar.rem60")|escapejs }}",
+    "rem1440": "{{ t("calendar.rem1440")|escapejs }}",
+    "location": "{{ t("calendar.location")|escapejs }}",
+    "allDay": "{{ t("calendar.allDay")|escapejs }}",
+    "recurrence": "{{ t("calendar.recurrence")|escapejs }}",
+    "doesNotRepeat": "{{ t("calendar.doesNotRepeat")|escapejs }}",
+    "daily": "{{ t("calendar.daily")|escapejs }}",
+    "weekly": "{{ t("calendar.weekly")|escapejs }}",
+    "monthly": "{{ t("calendar.monthly")|escapejs }}",
+    "everyN": "{{ t("calendar.everyN")|escapejs }}",
+    "occurrences": "{{ t("calendar.occurrences")|escapejs }}",
+    "occurrencesHint": "{{ t("calendar.occurrencesHint")|escapejs }}",
+    "recurrenceUntil": "{{ t("calendar.recurrenceUntil")|escapejs }}",
+    "description": "{{ t("calendar.description")|escapejs }}",
+    "delete": "{{ t("calendar.delete")|escapejs }}",
+    "downloadIcs": "{{ t("calendar.downloadIcs")|escapejs }}",
+    "saveAppointment": "{{ t("calendar.saveAppointment")|escapejs }}",
+    "allDayLabel": "{{ t("calendar.allDayLabel")|escapejs }}",
+    "noApptsDay": "{{ t("calendar.noApptsDay")|escapejs }}",
+    "noCalendarsSelected": "{{ t("calendar.noCalendarsSelected")|escapejs }}",
+    "selectCalendarHint": "{{ t("calendar.selectCalendarHint")|escapejs }}",
+    "userSuffix": "{{ t("calendar.userSuffix")|escapejs }}",
+    "groupSuffix": "{{ t("calendar.groupSuffix")|escapejs }}",
+    "optionsButton": "{{ t("calendar.optionsButton")|escapejs }}",
+    "displayOnlyThis": "{{ t("calendar.displayOnlyThis")|escapejs }}",
+    "copySubUrl": "{{ t("calendar.copySubUrl")|escapejs }}",
+    "settingsAndSharing": "{{ t("calendar.settingsAndSharing")|escapejs }}",
+    "detailsAndIcal": "{{ t("calendar.detailsAndIcal")|escapejs }}",
+    "copied": "{{ t("calendar.copied")|escapejs }}",
+    "subUrlCopied": "{{ t("calendar.subUrlCopied")|escapejs }}",
+    "escalationsSynced": "{{ t("calendar.escalationsSynced")|escapejs }}",
+    "tokenRotated": "{{ t("calendar.tokenRotated")|escapejs }}",
+    "colorUpdated": "{{ t("calendar.colorUpdated")|escapejs }}",
+    "quickColor": "{{ t("calendar.quickColor")|escapejs }}",
+    "icalSectionHeading": "{{ t("calendar.icalSectionHeading")|escapejs }}",
+    "close": "{{ t("calendar.close")|escapejs }}",
+    "roBadge": "{{ t("calendar.roBadge")|escapejs }}",
+    "rotateTokenConfirm": "{{ t("calendar.rotateTokenConfirm")|escapejs }}"
 }</script>
 <script>
 (function() {
@@ -553,6 +553,8 @@
     menuCalID: 0,
     menuTriggerEl: null,
     editingCalID: 0,
+    editingApptWritable: true,
+    apptReqSeq: 0,
     appointments: [],
     options: { groups: [], users: [], queues: [], tickets: [] }
   };
@@ -736,6 +738,8 @@
 
     const rect = pointRect || (triggerEl ? triggerEl.getBoundingClientRect() : (row ? row.getBoundingClientRect() : { left: 16, right: 240, top: 80, bottom: 110 }));
     positionCalMenu(rect);
+    const firstItem = document.querySelector('#calActionMenu [role="menuitem"]:not(.hidden)');
+    if (firstItem) firstItem.focus();
   }
 
   async function quickUpdateCalendarColor(cal, hex) {
@@ -757,7 +761,12 @@
     document.getElementById('calVisCount').textContent = state.selectedCalIDs.size;
     closeCalMenu(false);
     if (!state.calendars.length) {
-      list.innerHTML = '<p class="text-xs" style="color: var(--gk-text-muted);">' + ci18n('noCalendars') + '</p>';
+      list.innerHTML = '';
+      const empty = document.createElement('p');
+      empty.className = 'text-xs';
+      empty.style.color = 'var(--gk-text-muted)';
+      empty.textContent = ci18n('noCalendars');
+      list.appendChild(empty);
       return;
     }
     const rowsFor = (cal) => {
@@ -856,7 +865,14 @@
       list.appendChild(headerFor(g || ci18n('calendars'), g));
       if (!state.collapsedGroups.has(g)) visible.filter(c => !state.pinnedCalIDs.has(c.id) && (c.group_name || '') === g).sort((a, b) => a.name.localeCompare(b.name)).forEach(c => list.appendChild(rowsFor(c)));
     });
-    if (!visible.length) list.innerHTML = '<p class="text-xs px-1" style="color: var(--gk-text-muted);">' + ci18n('noMatch') + ' \u201c' + escapeHTML(state.searchQuery) + '\u201d.</p>';
+    if (!visible.length) {
+      list.innerHTML = '';
+      const empty = document.createElement('p');
+      empty.className = 'text-xs px-1';
+      empty.style.color = 'var(--gk-text-muted)';
+      empty.textContent = ci18n('noMatch') + ' \u201c' + state.searchQuery + '\u201d.';
+      list.appendChild(empty);
+    }
   }
 
   function apptPill(ap) {
@@ -880,7 +896,14 @@
     document.getElementById('rangeTitle').textContent = label;
     const grid = document.getElementById('calendarGrid');
     grid.innerHTML = '';
-    if (!state.selectedCalIDs.size) { grid.innerHTML = '<div class="p-8 text-center text-sm" style="color: var(--gk-text-muted);">' + ci18n('noCalendarsSelected') + '</div>'; return; }
+    if (!state.selectedCalIDs.size) {
+      const empty = document.createElement('div');
+      empty.className = 'p-8 text-center text-sm';
+      empty.style.color = 'var(--gk-text-muted)';
+      empty.textContent = ci18n('noCalendarsSelected');
+      grid.appendChild(empty);
+      return;
+    }
 
     if (state.view === 'month') {
       const header = document.createElement('div');
@@ -951,7 +974,11 @@
     list.className = 'space-y-2';
     const dayItems = state.appointments.filter(a => (a.occurrence_date || (a.start_time || '').slice(0, 10)) === dayKey);
     if (!dayItems.length) {
-      list.innerHTML = '<div class="p-8 text-center text-sm" style="color: var(--gk-text-muted);">' + ci18n('noApptsDay') + ' ' + dayKey + '.</div>';
+      const empty = document.createElement('div');
+      empty.className = 'p-8 text-center text-sm';
+      empty.style.color = 'var(--gk-text-muted)';
+      empty.textContent = ci18n('noApptsDay') + ' ' + dayKey + '.';
+      list.appendChild(empty);
     } else {
       dayItems.forEach(ap => {
         const card = document.createElement('div');
@@ -960,7 +987,7 @@
         card.style.borderLeft = '4px solid ' + (ap.calendar_color || '#3b82f6');
         const info = document.createElement('div');
         info.innerHTML = '<div class="font-semibold text-sm" style="color: var(--gk-text-primary);">' + escapeHTML(ap.title) + '</div>' +
-          '<div class="text-xs" style="color: var(--gk-text-muted);">' + escapeHTML(ap.start_time.replace('T', ' ')) + ' \u2013 ' + escapeHTML(ap.end_time.replace('T', ' ')) + (ap.location ? ' · ' + escapeHTML(ap.location) : '') + '</div>';
+          '<div class="text-xs" style="color: var(--gk-text-muted);">' + escapeHTML((ap.start_time || '').replace('T', ' ')) + ' \u2013 ' + escapeHTML((ap.end_time || '').replace('T', ' ')) + (ap.location ? ' · ' + escapeHTML(ap.location) : '') + '</div>';
         const links = document.createElement('div');
         links.className = 'flex items-center gap-2';
         if (ap.ticket_id > 0) {
@@ -1046,6 +1073,7 @@
   }
 
   async function loadAppointments() {
+    const seq = ++state.apptReqSeq;
     const { start, end } = viewRange();
     const ids = Array.from(state.selectedCalIDs).join(',');
     if (!ids) {
@@ -1053,10 +1081,16 @@
       renderGrid();
       return;
     }
-    const qs = new URLSearchParams({ start: ymd(start) + ' 00:00:00', end: ymd(end) + ' 00:00:00', calendar_ids: ids });
-    const data = await api('/api/plugins/calendar/appointments?' + qs.toString());
-    state.appointments = data.appointments || [];
-    renderGrid();
+    try {
+      const qs = new URLSearchParams({ start: ymd(start) + ' 00:00:00', end: ymd(end) + ' 00:00:00', calendar_ids: ids });
+      const data = await api('/api/plugins/calendar/appointments?' + qs.toString());
+      if (seq !== state.apptReqSeq) return;
+      state.appointments = data.appointments || [];
+      renderGrid();
+    } catch (err) {
+      if (seq !== state.apptReqSeq) return;
+      showToast(err.message, true);
+    }
   }
 
   function setCalModalWritable(isRW) {
@@ -1098,7 +1132,7 @@
       syncShareSelects('calShareGroupSelect', 'calShareGroups', cal.shared_groups || [], 'group_id');
       document.getElementById('calEscField').value = (cal.escalation_rules && cal.escalation_rules[0]) ? cal.escalation_rules[0].escalation_field : '';
     }
-    document.getElementById('calSubURL').value = window.location.origin + cal.subscribe_path;
+    document.getElementById('calSubURL').value = cal.subscribe_path ? (window.location.origin + cal.subscribe_path) : '';
     document.getElementById('calExportLink').href = '/api/plugins/calendar/calendars/' + cal.id + '/export.ics';
     document.getElementById('calRotateTokenBtn').classList.toggle('hidden', !isRW);
     document.getElementById('calIcalSection').classList.remove('hidden');
@@ -1120,10 +1154,25 @@
     return anyRW ? anyRW.id : 0;
   }
 
+  function setApptModalWritable(isRW) {
+    state.editingApptWritable = !!isRW;
+    [
+      'apptCalendar', 'apptTitle', 'apptStart', 'apptEnd', 'apptTicket',
+      'apptNotify', 'apptLocation', 'apptAllDay', 'apptRecur',
+      'apptRecurInterval', 'apptRecurCount', 'apptRecurUntil', 'apptDescription'
+    ].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !isRW;
+    });
+    document.getElementById('apptSaveBtn').classList.toggle('hidden', !isRW);
+    document.getElementById('apptCancelBtn').textContent = isRW ? ci18n('cancel') : ci18n('close');
+  }
+
   function openNewApptOnDate(dateKey) {
     closeCalMenu(false);
     document.getElementById('apptId').value = '';
     document.getElementById('apptModalHeading').textContent = ci18n('newAppointmentHeading');
+    setApptModalWritable(true);
     const defID = defaultWritableCalendarID();
     if (defID) {
       const calEl = document.getElementById('apptCalendar');
@@ -1149,26 +1198,37 @@
     document.getElementById('apptModal').classList.remove('hidden');
   }
 
-  function openEditAppt(ap) {
-    document.getElementById('apptId').value = ap.parent_appointment_id || ap.id;
-    document.getElementById('apptModalHeading').textContent = ci18n('editAppointmentHeading');
-    document.getElementById('apptCalendar').value = ap.calendar_id;
-    document.getElementById('apptTitle').value = ap.title;
-    document.getElementById('apptStart').value = toLocalInput(ap.start_time);
-    document.getElementById('apptEnd').value = toLocalInput(ap.end_time);
-    document.getElementById('apptTicket').value = ap.ticket_id ? String(ap.ticket_id) : '';
-    document.getElementById('apptNotify').value = String(ap.notify_before_minutes || 0);
-    document.getElementById('apptLocation').value = ap.location || '';
-    document.getElementById('apptAllDay').checked = !!ap.all_day;
-    document.getElementById('apptRecur').value = ap.recur_type || '';
-    document.getElementById('apptRecurInterval').value = ap.recur_interval || 1;
-    document.getElementById('apptRecurCount').value = ap.recur_count || 0;
-    document.getElementById('apptRecurUntil').value = ap.recur_until || '';
-    document.getElementById('apptDescription').value = ap.description || '';
+  async function openEditAppt(ap) {
+    closeCalMenu(false);
+    const masterID = ap.parent_appointment_id || ap.id;
+    let src = ap;
+    if (ap.is_occurrence && masterID) {
+      try {
+        const res = await api('/api/plugins/calendar/appointments/' + masterID);
+        if (res && res.appointment) src = res.appointment;
+      } catch (e) { /* fall back to occurrence payload */ }
+    }
+    const isRW = !!src.can_edit;
+    document.getElementById('apptId').value = masterID;
+    document.getElementById('apptModalHeading').textContent = isRW ? ci18n('editAppointmentHeading') : (src.title + ' ' + ci18n('readOnly'));
+    setApptModalWritable(isRW);
+    document.getElementById('apptCalendar').value = src.calendar_id;
+    document.getElementById('apptTitle').value = src.title;
+    document.getElementById('apptStart').value = toLocalInput(src.start_time);
+    document.getElementById('apptEnd').value = toLocalInput(src.end_time);
+    document.getElementById('apptTicket').value = src.ticket_id ? String(src.ticket_id) : '';
+    document.getElementById('apptNotify').value = String(src.notify_before_minutes || 0);
+    document.getElementById('apptLocation').value = src.location || '';
+    document.getElementById('apptAllDay').checked = !!src.all_day;
+    document.getElementById('apptRecur').value = src.recur_type || '';
+    document.getElementById('apptRecurInterval').value = src.recur_interval || 1;
+    document.getElementById('apptRecurCount').value = src.recur_count || 0;
+    document.getElementById('apptRecurUntil').value = (src.recur_until || '').slice(0, 10);
+    document.getElementById('apptDescription').value = src.description || '';
     const delBtn = document.getElementById('btnDeleteAppt');
-    delBtn.classList.toggle('hidden', !ap.can_edit);
+    delBtn.classList.toggle('hidden', !isRW);
     const expBtn = document.getElementById('btnExportAppt');
-    expBtn.href = '/api/plugins/calendar/appointments/' + (ap.parent_appointment_id || ap.id) + '/export.ics';
+    expBtn.href = '/api/plugins/calendar/appointments/' + masterID + '/export.ics';
     expBtn.classList.remove('hidden');
     document.getElementById('apptErr').classList.add('hidden');
     document.getElementById('apptModal').classList.remove('hidden');
@@ -1197,11 +1257,22 @@
         }
       } else {
         await api('/api/plugins/calendar/calendars/' + id, { method: 'PUT', body: JSON.stringify(body) });
+        const dedupeGrants = (selId, key) => {
+          const byID = new Map();
+          Array.from(document.getElementById(selId).selectedOptions).forEach(o => {
+            const [rawID, permission] = o.value.split(':');
+            const numID = parseInt(rawID, 10);
+            if (!numID) return;
+            const prev = byID.get(numID);
+            if (!prev || permission === 'rw') byID.set(numID, permission);
+          });
+          return Array.from(byID.entries()).map(([numID, permission]) => ({ [key]: numID, permission }));
+        };
         await api('/api/plugins/calendar/calendars/' + id + '/share', {
           method: 'PUT',
           body: JSON.stringify({
-            shared_users: Array.from(document.getElementById('calShareUserSelect').selectedOptions).map(o => { const [id, permission] = o.value.split(':'); return { user_id: parseInt(id, 10), permission }; }),
-            shared_groups: Array.from(document.getElementById('calShareGroupSelect').selectedOptions).map(o => { const [id, permission] = o.value.split(':'); return { group_id: parseInt(id, 10), permission }; })
+            shared_users: dedupeGrants('calShareUserSelect', 'user_id'),
+            shared_groups: dedupeGrants('calShareGroupSelect', 'group_id')
           })
         });
         const escField = document.getElementById('calEscField').value;
@@ -1220,6 +1291,7 @@
 
   document.getElementById('apptForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!state.editingApptWritable) { closeApptModal(); return; }
     const id = document.getElementById('apptId').value;
     const body = {
       calendar_id: parseInt(document.getElementById('apptCalendar').value, 10),
@@ -1257,9 +1329,13 @@
   document.getElementById('btnDeleteAppt').addEventListener('click', async () => {
     const id = document.getElementById('apptId').value;
     if (!id) return;
-    await api('/api/plugins/calendar/appointments/' + id, { method: 'DELETE' });
-    closeApptModal();
-    await loadAppointments();
+    try {
+      await api('/api/plugins/calendar/appointments/' + id, { method: 'DELETE' });
+      closeApptModal();
+      await loadAppointments();
+    } catch (err) {
+      const el = document.getElementById('apptErr'); el.textContent = err.message; el.classList.remove('hidden');
+    }
   });
 
   async function syncCalendarEscalations(calID) {
@@ -1275,7 +1351,9 @@
 
   document.getElementById('btnNewCalendar').addEventListener('click', openNewCalendar);
   document.getElementById('btnNewAppt').addEventListener('click', () => openNewApptOnDate(ymd(state.cursor)));
-  document.getElementById('btnRefreshCal').addEventListener('click', loadCalendars);
+  document.getElementById('btnRefreshCal').addEventListener('click', () => {
+    loadCalendars().catch(err => showToast(err.message, true));
+  });
 
   // Popover menu actions
   document.getElementById('calMenuSolo').addEventListener('click', () => {
@@ -1299,9 +1377,10 @@
   document.getElementById('calMenuCopySub').addEventListener('click', async () => {
     const cal = state.calendars.find(c => c.id === state.menuCalID);
     closeCalMenu(false);
-    if (!cal) return;
-    await copyText(window.location.origin + cal.subscribe_path);
-    showToast(ci18n('subUrlCopied'));
+    if (!cal || !cal.subscribe_path) return;
+    if (await copyText(window.location.origin + cal.subscribe_path)) {
+      showToast(ci18n('subUrlCopied'));
+    }
   });
   document.getElementById('calMenuExport').addEventListener('click', () => closeCalMenu(false));
   document.getElementById('calMenuSync').addEventListener('click', async () => {
@@ -1311,7 +1390,29 @@
   });
   document.getElementById('calMenuSettings').addEventListener('click', () => {
     const cal = state.calendars.find(c => c.id === state.menuCalID);
+    closeCalMenu(false);
     if (cal) openEditCalendar(cal);
+  });
+
+  document.getElementById('calActionMenu').addEventListener('keydown', (e) => {
+    const items = Array.from(document.querySelectorAll('#calActionMenu [role="menuitem"]:not(.hidden)'));
+    if (!items.length) return;
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(idx + 1 + items.length) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (e.key === 'Tab') {
+      closeCalMenu(false);
+    }
   });
 
   // Unified calendar settings modal actions
@@ -1320,8 +1421,9 @@
   });
   document.getElementById('calCopySubBtn').addEventListener('click', async () => {
     const inp = document.getElementById('calSubURL');
+    if (!inp.value) return;
     inp.select();
-    await copyText(inp.value);
+    if (!(await copyText(inp.value))) return;
     const btn = document.getElementById('calCopySubBtn');
     const orig = btn.textContent;
     btn.textContent = ci18n('copied');
@@ -1367,13 +1469,13 @@
   document.getElementById('btnPrev').addEventListener('click', () => {
     if (state.view === 'day') state.cursor.setDate(state.cursor.getDate() - 1);
     else if (state.view === 'week') state.cursor.setDate(state.cursor.getDate() - 7);
-    else state.cursor.setMonth(state.cursor.getMonth() - 1);
+    else state.cursor = new Date(state.cursor.getFullYear(), state.cursor.getMonth() - 1, 1);
     loadAppointments();
   });
   document.getElementById('btnNext').addEventListener('click', () => {
     if (state.view === 'day') state.cursor.setDate(state.cursor.getDate() + 1);
     else if (state.view === 'week') state.cursor.setDate(state.cursor.getDate() + 7);
-    else state.cursor.setMonth(state.cursor.getMonth() + 1);
+    else state.cursor = new Date(state.cursor.getFullYear(), state.cursor.getMonth() + 1, 1);
     loadAppointments();
   });
   document.querySelectorAll('.cal-view-btn').forEach(btn => {
@@ -1384,8 +1486,12 @@
   document.getElementById('calAllBtn').addEventListener('click', () => { state.calendars.forEach(c => state.selectedCalIDs.add(c.id)); lsSave(); renderCalendarSidebar(); loadAppointments(); });
   document.getElementById('calNoneBtn').addEventListener('click', () => { state.selectedCalIDs.clear(); lsSave(); renderCalendarSidebar(); loadAppointments(); });
   (async function init() {
-    await loadOptions();
-    await loadCalendars();
+    try {
+      await loadOptions();
+      await loadCalendars();
+    } catch (err) {
+      showToast(err.message, true);
+    }
   })();
 })();
 </script>

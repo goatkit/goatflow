@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -57,18 +58,20 @@ func handleOIDCRedirect(c *gin.Context) {
 	codeVerifier := generateCodeVerifier()
 
 	stateStore := auth.GetStateStore()
-	if stateStore != nil {
-		entry := auth.StateData{
-			ProviderID:     uint(providerID),
-			ProviderType:   provider.ProviderType,
-			CodeVerifier:   codeVerifier,
-			BrowserBinding: bindSSOToBrowser(c, false),
-			Next:           middleware.SafeNextPath(c.Query("next")),
-		}
-		if err := stateStore.StoreState(state, entry); err != nil {
-			c.Redirect(http.StatusFound, "/login?error=server_error")
-			return
-		}
+	if stateStore == nil {
+		c.Redirect(http.StatusFound, "/login?error=server_error")
+		return
+	}
+	entry := auth.StateData{
+		ProviderID:     uint(providerID),
+		ProviderType:   provider.ProviderType,
+		CodeVerifier:   codeVerifier,
+		BrowserBinding: bindSSOToBrowser(c, false),
+		Next:           middleware.SafeNextPath(c.Query("next")),
+	}
+	if err := stateStore.StoreState(state, entry); err != nil {
+		c.Redirect(http.StatusFound, "/login?error=server_error")
+		return
 	}
 
 	// Build provider config from DB
@@ -92,6 +95,7 @@ func handleOIDCRedirect(c *gin.Context) {
 
 	authURL, err := prov.StartAuthFlow(c.Request.Context(), state, codeVerifier)
 	if err != nil {
+		stateStore.ConsumeState(state)
 		log.Printf("OIDC StartAuthFlow failed for provider %d: %v", providerID, err)
 		c.Redirect(http.StatusFound, "/login?error=auth_failed")
 		return
@@ -139,17 +143,20 @@ func handleOIDCCallback(c *gin.Context) {
 	repo := repository.NewIdentityProviderRepository(db)
 	provider, err := repo.GetProvider(uint(providerID))
 	if err != nil {
+		stateStore.ConsumeState(state)
 		c.Redirect(http.StatusFound, "/login?error=provider_not_found")
 		return
 	}
 
 	if !provider.Enabled {
+		stateStore.ConsumeState(state)
 		c.Redirect(http.StatusFound, "/login?error=provider_disabled")
 		return
 	}
 
 	// Verify provider type matches
 	if providerType != provider.ProviderType {
+		stateStore.ConsumeState(state)
 		c.Redirect(http.StatusFound, "/login?error=provider_mismatch")
 		return
 	}
@@ -303,12 +310,22 @@ func createSession(c *gin.Context, user *models.User, details map[string]any, ne
 	}
 
 	sessionUserType := "User"
-	role := user.Role
-	isAdmin := user.Role == "Admin"
+	role := "Customer"
+	isAdmin := false
 	if isCustomer {
 		sessionUserType = "Customer"
-		role = "Customer"
-		isAdmin = false
+	} else {
+		var err error
+		role, isAdmin, err = resolveUserRole(user.ID)
+		if errors.Is(err, errUserNotActive) {
+			c.Redirect(http.StatusFound, "/login?error=auth_failed")
+			return
+		}
+		if err != nil {
+			log.Printf("sso login: %v", err)
+			c.Redirect(http.StatusFound, errLoginTarget)
+			return
+		}
 	}
 
 	sessionID, err := newLoginSession(c, int(user.ID), user.Login, sessionUserType) // #nosec G115 -- users.id fits int
@@ -327,7 +344,9 @@ func createSession(c *gin.Context, user *models.User, details map[string]any, ne
 	if isCustomer {
 		httpcookie.SetAuth(c, "access_token", "", -1)
 		httpcookie.SetAuth(c, "auth_token", "", -1)
+		httpcookie.SetAuth(c, "refresh_token", "", -1)
 		httpcookie.SetAuth(c, "session_id", "", -1)
+		httpcookie.SetAuthState(c, "goatflow_logged_in", "", -1)
 		httpcookie.SetAuth(c, "customer_access_token", token, sessionTimeout)
 		httpcookie.SetAuth(c, "customer_auth_token", token, sessionTimeout)
 		httpcookie.SetAuth(c, "customer_session_id", sessionID, sessionTimeout)
@@ -344,6 +363,7 @@ func createSession(c *gin.Context, user *models.User, details map[string]any, ne
 	httpcookie.SetAuth(c, "customer_access_token", "", -1)
 	httpcookie.SetAuth(c, "customer_auth_token", "", -1)
 	httpcookie.SetAuth(c, "customer_session_id", "", -1)
+	httpcookie.SetAuthState(c, "goatflow_customer_logged_in", "", -1)
 	httpcookie.SetAuth(c, "access_token", token, sessionTimeout)
 	httpcookie.SetAuth(c, "auth_token", token, sessionTimeout)
 	httpcookie.SetAuth(c, "session_id", sessionID, sessionTimeout)

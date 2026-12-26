@@ -484,9 +484,15 @@ func getCustomerLogin(c *gin.Context) string {
 		return ""
 	}
 
-	// For authenticated customers, login is stored in "username"
+	// For authenticated customers, login is stored in "username" (customer
+	// portal middleware) or "customer_login" (routing auth middleware).
 	if val, exists := c.Get("username"); exists {
-		if s, ok := val.(string); ok {
+		if s, ok := val.(string); ok && s != "" {
+			return s
+		}
+	}
+	if val, exists := c.Get("customer_login"); exists {
+		if s, ok := val.(string); ok && s != "" {
 			return s
 		}
 	}

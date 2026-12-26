@@ -67,14 +67,9 @@ var HandleAuthLogin = func(c *gin.Context) {
 	provider = strings.ToLower(provider)
 
 	// Post-login destination carried from a ?next= redirect by the auth
-	// middleware. Only same-origin absolute paths are honoured.
-	nextPath := middleware.SafeNextPath(c.PostForm("next"))
-	if nextPath == "" {
-		nextPath = middleware.SafeNextPath(jsonNext)
-	}
-	if nextPath == "" {
-		nextPath = middleware.SafeNextPath(c.Query("next"))
-	}
+	// middleware. First non-empty source wins; unsafe values fail closed
+	// without falling through to lower-precedence sources.
+	nextPath := middleware.NextFromRequest(c, jsonNext)
 
 	if username == "" || password == "" {
 		if strings.Contains(contentType, "application/json") {
@@ -279,7 +274,9 @@ var HandleAuthLogin = func(c *gin.Context) {
 	if isCustomer {
 		httpcookie.SetAuth(c, "access_token", "", -1)
 		httpcookie.SetAuth(c, "auth_token", "", -1)
+		httpcookie.SetAuth(c, "refresh_token", "", -1)
 		httpcookie.SetAuth(c, "session_id", "", -1)
+		httpcookie.SetAuthState(c, "goatflow_logged_in", "", -1)
 		httpcookie.SetAuth(c, "customer_access_token", accessToken, sessionTimeout)
 		httpcookie.SetAuth(c, "customer_auth_token", accessToken, sessionTimeout)
 		httpcookie.SetAuth(c, "customer_session_id", sessionID, sessionTimeout)
@@ -288,6 +285,7 @@ var HandleAuthLogin = func(c *gin.Context) {
 		httpcookie.SetAuth(c, "customer_access_token", "", -1)
 		httpcookie.SetAuth(c, "customer_auth_token", "", -1)
 		httpcookie.SetAuth(c, "customer_session_id", "", -1)
+		httpcookie.SetAuthState(c, "goatflow_customer_logged_in", "", -1)
 		httpcookie.SetAuth(c, "auth_token", accessToken, sessionTimeout)
 		httpcookie.SetAuth(c, "access_token", accessToken, sessionTimeout)
 		httpcookie.SetAuth(c, "refresh_token", refreshToken, constants.RefreshTokenTimeout)

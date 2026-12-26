@@ -42,13 +42,21 @@ func isAuthenticated(c *gin.Context) bool {
 // denyPrincipal answers an authorization refusal: 401 when nobody is
 // authenticated, 403 otherwise. Browser page requests are redirected to the
 // matching login page instead of getting a JSON body.
+func resolveLoginPath(c *gin.Context) string {
+	if v, ok := c.Get(LoginPathContextKey); ok {
+		if p, isStr := v.(string); isStr && (p == "/login" || p == "/customer/login") {
+			return p
+		}
+	}
+	if strings.HasPrefix(c.Request.URL.Path, "/customer") || config.CustomerFEOnly() {
+		return "/customer/login"
+	}
+	return "/login"
+}
+
 func denyPrincipal(c *gin.Context, status int, msg string) {
 	if c.Request.Method == http.MethodGet && wantsHTMLPage(c) {
-		login := "/login"
-		if strings.HasPrefix(c.Request.URL.Path, "/customer") {
-			login = "/customer/login"
-		}
-		c.Redirect(http.StatusSeeOther, login)
+		c.Redirect(http.StatusSeeOther, resolveLoginPath(c))
 		c.Abort()
 		return
 	}
@@ -115,13 +123,9 @@ func NextFromRequest(c *gin.Context, jsonNext string) string {
 // returns the user there. A UI-role-specific login path set on the context
 // wins over path-prefix and CustomerFEOnly heuristics.
 func LoginRedirectURL(c *gin.Context) string {
-	loginPath := "/login"
-	if v, ok := c.Get(LoginPathContextKey); ok {
-		if p, isStr := v.(string); isStr && (p == "/login" || p == "/customer/login") {
-			loginPath = p
-		}
-	} else if strings.HasPrefix(c.Request.URL.Path, "/customer") || config.CustomerFEOnly() {
-		loginPath = "/customer/login"
+	loginPath := resolveLoginPath(c)
+	if c.Request.URL.Path == loginPath {
+		return loginPath
 	}
 	if next := SafeNextPath(c.Request.URL.RequestURI()); next != "" && next != loginPath {
 		return loginPath + "?next=" + url.QueryEscape(next)

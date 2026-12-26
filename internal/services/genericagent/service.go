@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/lookups"
 	"github.com/goatkit/goatflow/internal/repository"
+	"github.com/goatkit/goatflow/internal/storage"
 	"github.com/goatkit/goatflow/internal/ticketutil"
 )
 
@@ -22,7 +24,6 @@ import (
 type Service struct {
 	db          *sql.DB
 	jobRepo     *repository.GenericAgentRepository
-	ticketRepo  *repository.TicketRepository
 	articleRepo *repository.ArticleRepository
 	logger      *log.Logger
 	now         func() time.Time
@@ -33,12 +34,20 @@ type Option func(*Service)
 
 // WithLogger sets a custom logger.
 func WithLogger(l *log.Logger) Option {
-	return func(s *Service) { s.logger = l }
+	return func(s *Service) {
+		if l != nil {
+			s.logger = l
+		}
+	}
 }
 
 // WithNowFunc sets a custom time function (for testing).
 func WithNowFunc(fn func() time.Time) Option {
-	return func(s *Service) { s.now = fn }
+	return func(s *Service) {
+		if fn != nil {
+			s.now = fn
+		}
+	}
 }
 
 // NewService creates a new Generic Agent service.
@@ -46,13 +55,14 @@ func NewService(db *sql.DB, opts ...Option) *Service {
 	s := &Service{
 		db:          db,
 		jobRepo:     repository.NewGenericAgentRepository(db),
-		ticketRepo:  repository.NewTicketRepository(db),
 		articleRepo: repository.NewArticleRepository(db),
 		logger:      log.Default(),
 		now:         time.Now,
 	}
 	for _, opt := range opts {
-		opt(s)
+		if opt != nil {
+			opt(s)
+		}
 	}
 	return s
 }
@@ -60,6 +70,9 @@ func NewService(db *sql.DB, opts ...Option) *Service {
 // ExecuteAllDueJobs finds and executes all jobs that are due to run.
 // This is called by the scheduler every minute.
 func (s *Service) ExecuteAllDueJobs(ctx context.Context) error {
+	if s == nil || s.db == nil || s.jobRepo == nil {
+		return fmt.Errorf("genericagent service not initialized")
+	}
 	jobs, err := s.jobRepo.GetValidJobs(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get valid jobs: %w", err)
@@ -97,6 +110,9 @@ func (s *Service) ExecuteAllDueJobs(ctx context.Context) error {
 
 // shouldRun checks if a job should run based on its schedule and last run time.
 func (s *Service) shouldRun(job *models.GenericAgentJob, now time.Time) bool {
+	if job == nil {
+		return false
+	}
 	days := job.ScheduleDays()
 	hours := job.ScheduleHours()
 	minutes := job.ScheduleMinutes()
@@ -137,8 +153,14 @@ func (s *Service) shouldRun(job *models.GenericAgentJob, now time.Time) bool {
 
 // ExecuteJob runs a specific job immediately.
 func (s *Service) ExecuteJob(ctx context.Context, job *models.GenericAgentJob, userID int) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("genericagent service not initialized")
+	}
 	if job == nil {
 		return fmt.Errorf("job is nil")
+	}
+	if userID <= 0 {
+		userID = 1
 	}
 
 	s.logger.Printf("genericagent: executing job %q", job.Name)
@@ -391,6 +413,10 @@ func (s *Service) matchTickets(ctx context.Context, job *models.GenericAgentJob)
 
 // applyActions applies the configured actions to a ticket.
 func (s *Service) applyActions(ctx context.Context, ticketID int, actions *models.GenericAgentActions, userID int) error {
+	if actions.Delete() {
+		return s.deleteTicketCascade(ctx, ticketID)
+	}
+
 	now := s.now()
 
 	// Build update query dynamically
@@ -398,8 +424,13 @@ func (s *Service) applyActions(ctx context.Context, ticketID int, actions *model
 	var args []interface{}
 
 	// Track if we're setting a pending state so we can ensure pending_until is set
-	var newStateIsPending bool
+	// or cleared when transitioning away from pending.
+	var (
+		stateChanging     bool
+		newStateIsPending bool
+	)
 	if id := actions.NewStateID(); id != nil {
+		stateChanging = true
 		setClauses = append(setClauses, "ticket_state_id = ?")
 		args = append(args, *id)
 		// Check if new state is a pending state
@@ -480,13 +511,28 @@ func (s *Service) applyActions(ctx context.Context, ticketID int, actions *model
 	}
 
 	// If we're transitioning to a pending state but no explicit pending time was set,
-	// use the default (now + 24h) to ensure pending tickets always have a deadline
+	// use the default (now + 24h) from the service clock so pending tickets always have a deadline.
+	// If transitioning to a non-pending state without an explicit pending time, clear until_time.
 	if newStateIsPending && !pendingTimeSet {
-		defaultPendingTime := ticketutil.EnsurePendingTime(0)
+		defaultPendingTime := now.UTC().Add(ticketutil.DefaultPendingDuration).Unix()
 		setClauses = append(setClauses, "until_time = ?")
 		args = append(args, defaultPendingTime)
 		s.logger.Printf("genericagent: setting default pending time for ticket %d (now + 24h)", ticketID)
+	} else if stateChanging && !newStateIsPending && !pendingTimeSet {
+		setClauses = append(setClauses, "until_time = ?")
+		args = append(args, 0)
 	}
+
+	noteBody := actions.NoteBody()
+	if len(setClauses) == 0 && noteBody == "" {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin ticket action transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 
 	// Always update change_time and change_by
 	if len(setClauses) > 0 {
@@ -495,13 +541,17 @@ func (s *Service) applyActions(ctx context.Context, ticketID int, actions *model
 
 		query := fmt.Sprintf("UPDATE ticket SET %s WHERE id = ?", strings.Join(setClauses, ", ")) //nolint:gk-sql-sprintf // internal schema identifier; values bound via ?
 
-		if _, err := s.db.ExecContext(ctx, database.ConvertPlaceholders(query), args...); err != nil {
+		res, err := tx.ExecContext(ctx, database.ConvertPlaceholders(query), args...)
+		if err != nil {
 			return fmt.Errorf("failed to update ticket: %w", err)
+		}
+		if rows, err := res.RowsAffected(); err == nil && rows == 0 {
+			return fmt.Errorf("failed to update ticket %d: %w", ticketID, sql.ErrNoRows)
 		}
 	}
 
 	// Add note if configured
-	if body := actions.NoteBody(); body != "" {
+	if noteBody != "" {
 		subject := actions.NoteSubject()
 		if subject == "" {
 			subject = "Generic Agent Note"
@@ -514,24 +564,109 @@ func (s *Service) applyActions(ctx context.Context, ticketID int, actions *model
 			CommunicationChannelID: constants.CommunicationChannelInternal,
 			IsVisibleForCustomer:   0, // Internal note
 			Subject:                subject,
-			Body:                   body,
+			Body:                   noteBody,
 			MimeType:               "text/plain",
 			CreateBy:               userID,
 			ChangeBy:               userID,
 		}
 
-		if err := s.articleRepo.Create(article); err != nil {
+		if err := s.articleRepo.CreateTx(tx, article); err != nil {
 			return fmt.Errorf("failed to create note: %w", err)
 		}
 	}
 
-	// Handle delete action
-	if actions.Delete() {
-		if err := s.ticketRepo.Delete(uint(ticketID)); err != nil {
-			return fmt.Errorf("failed to delete ticket: %w", err)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit ticket actions: %w", err)
+	}
+
+	return nil
+}
+
+// deleteTicketCascade removes a ticket and all its dependent rows and article
+// storage content in a single transaction so foreign-key constraints do not
+// block Generic Agent delete jobs.
+func (s *Service) deleteTicketCascade(ctx context.Context, ticketID int) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin ticket delete transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const ticketArticles = "SELECT id FROM article WHERE ticket_id = ?"
+	rows, err := tx.QueryContext(ctx, database.ConvertPlaceholders(ticketArticles), ticketID)
+	if err != nil {
+		return fmt.Errorf("failed to list articles for ticket %d: %w", ticketID, err)
+	}
+	var articleIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("failed to scan article id for ticket %d: %w", ticketID, err)
+		}
+		articleIDs = append(articleIDs, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	store := storage.ForDB(s.db).WithTx(tx)
+	for _, aid := range articleIDs {
+		if err := store.DeleteArticle(ctx, aid); err != nil {
+			return fmt.Errorf("failed to delete storage for article %d: %w", aid, err)
 		}
 	}
 
+	stmts := []string{
+		"DELETE FROM article_data_mime_send_error WHERE article_id IN (" + ticketArticles + ")",
+		"DELETE FROM article_data_mime WHERE article_id IN (" + ticketArticles + ")",
+		"DELETE FROM article_data_otrs_chat WHERE article_id IN (" + ticketArticles + ")",
+		"DELETE FROM article_flag WHERE article_id IN (" + ticketArticles + ")",
+		"DELETE FROM mail_queue WHERE article_id IN (" + ticketArticles + ")",
+		"DELETE FROM dynamic_field_value WHERE object_id IN (" + ticketArticles + ")" +
+			" AND field_id IN (SELECT id FROM dynamic_field WHERE object_type = 'Article')",
+		"DELETE FROM article_search_index WHERE ticket_id = ?",
+		"DELETE FROM ticket_history WHERE ticket_id = ?",
+		"DELETE FROM time_accounting WHERE ticket_id = ?",
+		"DELETE FROM mention WHERE ticket_id = ?",
+		"DELETE FROM article WHERE ticket_id = ?",
+		"DELETE FROM ticket_flag WHERE ticket_id = ?",
+		"DELETE FROM ticket_watcher WHERE ticket_id = ?",
+		"DELETE FROM ticket_index WHERE ticket_id = ?",
+		"DELETE FROM ticket_lock_index WHERE ticket_id = ?",
+		"DELETE FROM calendar_appointment_ticket WHERE ticket_id = ?",
+		"DELETE FROM dynamic_field_value WHERE object_id = ?" +
+			" AND field_id IN (SELECT id FROM dynamic_field WHERE object_type = 'Ticket')",
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(stmt), ticketID); err != nil {
+			return fmt.Errorf("failed to delete ticket %d dependencies: %w", ticketID, err)
+		}
+	}
+
+	key := strconv.Itoa(ticketID)
+	if _, err := tx.ExecContext(ctx, database.ConvertPlaceholders(`
+		DELETE FROM link_relation
+		WHERE (source_key = ? AND source_object_id IN (SELECT id FROM link_object WHERE name = 'Ticket'))
+		   OR (target_key = ? AND target_object_id IN (SELECT id FROM link_object WHERE name = 'Ticket'))`),
+		key, key); err != nil {
+		return fmt.Errorf("failed to delete links for ticket %d: %w", ticketID, err)
+	}
+
+	res, err := tx.ExecContext(ctx, database.ConvertPlaceholders("DELETE FROM ticket WHERE id = ?"), ticketID)
+	if err != nil {
+		return fmt.Errorf("failed to delete ticket: %w", err)
+	}
+	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
+		return fmt.Errorf("failed to delete ticket %d: %w", ticketID, sql.ErrNoRows)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit ticket delete: %w", err)
+	}
 	return nil
 }
 

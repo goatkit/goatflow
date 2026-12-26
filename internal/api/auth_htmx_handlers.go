@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/flosch/pongo2/v6"
@@ -64,24 +65,34 @@ func resolveUserRole(userID uint) (role string, isAdmin bool, err error) {
 
 // handleLoginPage shows the login page.
 func handleLoginPage(c *gin.Context) {
-	if strings.HasPrefix(c.Request.URL.Path, "/customer") {
-		c.Redirect(http.StatusFound, "/customer/login")
-		return
-	}
-
-	if config.CustomerFEOnly() {
-		c.Redirect(http.StatusFound, "/customer/login")
-		return
-	}
-
 	nextPath := middleware.SafeNextPath(c.Query("next"))
-	if cookie, err := c.Cookie("access_token"); err == nil && cookie != "" {
-		if nextPath != "" {
-			c.Redirect(http.StatusFound, nextPath)
-			return
+	if strings.HasPrefix(c.Request.URL.Path, "/customer") || config.CustomerFEOnly() {
+		target := "/customer/login"
+		if nextPath != "" && nextPath != "/customer/login" {
+			target += "?next=" + url.QueryEscape(nextPath)
 		}
-		c.Redirect(http.StatusFound, "/dashboard")
+		c.Redirect(http.StatusFound, target)
 		return
+	}
+
+	if cookie, err := c.Cookie("access_token"); err == nil && cookie != "" {
+		jwtManager := shared.GetJWTManager()
+		if jwtManager != nil {
+			if claims, err := jwtManager.ValidateToken(cookie); err == nil && claims.Role != "Customer" && middleware.VerifySession(c, claims) {
+				if nextPath != "" {
+					c.Redirect(http.StatusFound, nextPath)
+					return
+				}
+				c.Redirect(http.StatusFound, "/dashboard")
+				return
+			}
+		}
+		// Stale, expired, or revoked cookie: clear it so the browser does not
+		// bounce in a redirect loop between /login and protected routes.
+		httpcookie.SetAuth(c, "access_token", "", -1)
+		httpcookie.SetAuth(c, "auth_token", "", -1)
+		httpcookie.SetAuth(c, "session_id", "", -1)
+		httpcookie.SetAuthState(c, "goatflow_logged_in", "", -1)
 	}
 
 	cfg := config.Get()
@@ -161,6 +172,9 @@ func handleCustomerLoginPage(c *gin.Context) {
 	if cookie, err := c.Cookie("access_token"); err == nil && cookie != "" {
 		httpcookie.SetAuth(c, "access_token", "", -1)
 		httpcookie.SetAuth(c, "auth_token", "", -1)
+		httpcookie.SetAuth(c, "refresh_token", "", -1)
+		httpcookie.SetAuth(c, "session_id", "", -1)
+		httpcookie.SetAuthState(c, "goatflow_logged_in", "", -1)
 	}
 
 	errorMsg := c.Query("error")
@@ -370,7 +384,7 @@ func handle2FAVerify(jwtManager *auth.JWTManager) gin.HandlerFunc {
 		// SECURITY: Get user data from server-side session manager, NOT cookies
 		sessionMgr := auth.GetTOTPSessionManager()
 		session := sessionMgr.ValidateAndGetSession(pendingToken, c.ClientIP(), c.Request.UserAgent())
-		if session == nil {
+		if session == nil || session.IsCustomer {
 			httpcookie.SetAuth(c, "2fa_pending", "", -1)
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"success": false,

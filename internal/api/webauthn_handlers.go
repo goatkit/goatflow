@@ -192,6 +192,10 @@ func handleWebAuthnLoginFinish(c *gin.Context) {
 	if !ok {
 		return
 	}
+	limiterKey := twoFactorLimiterKey(false, session.Username)
+	if rejectSecondFactorIfBlocked(c, session, limiterKey) {
+		return
+	}
 	db, ok := webAuthnDB(c)
 	if !ok {
 		return
@@ -202,10 +206,19 @@ func handleWebAuthnLoginFinish(c *gin.Context) {
 		return
 	}
 	if err := wa.FinishLogin(service.WebAuthnUserTypeAgent, service.AgentWebAuthnUserKey(session.UserID), session.Username, c.Request); err != nil {
+		auth.DefaultLoginRateLimiter.RecordFailure(c.ClientIP(), limiterKey)
 		remaining := secondFactorFailed(c, session, token, methodPasskey)
+		if remaining <= 0 {
+			auth.GetTOTPSessionManager().InvalidateSession(token)
+			httpcookie.SetAuth(c, "2fa_pending", "", -1)
+			httpcookie.SetAuth(c, "passkey_next", "", -1)
+			c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "too many failed attempts, please login again"})
+			return
+		}
 		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "security key verification failed", "attempts_remaining": remaining})
 		return
 	}
+	auth.DefaultLoginRateLimiter.RecordSuccess(c.ClientIP(), limiterKey)
 	auth.GetTOTPSessionManager().InvalidateSession(token)
 	httpcookie.SetAuth(c, "2fa_pending", "", -1)
 	completeAgentSecondFactorLogin(c, db, session, true)
@@ -363,6 +376,10 @@ func handleCustomerWebAuthnLoginFinish(c *gin.Context) {
 	if !ok {
 		return
 	}
+	limiterKey := twoFactorLimiterKey(true, session.UserLogin)
+	if rejectSecondFactorIfBlocked(c, session, limiterKey) {
+		return
+	}
 	db, ok := webAuthnDB(c)
 	if !ok {
 		return
@@ -373,10 +390,19 @@ func handleCustomerWebAuthnLoginFinish(c *gin.Context) {
 		return
 	}
 	if err := wa.FinishLogin(service.WebAuthnUserTypeCustomer, session.UserLogin, session.UserLogin, c.Request); err != nil {
+		auth.DefaultLoginRateLimiter.RecordFailure(c.ClientIP(), limiterKey)
 		remaining := secondFactorFailed(c, session, token, methodPasskey)
+		if remaining <= 0 {
+			auth.GetTOTPSessionManager().InvalidateSession(token)
+			httpcookie.SetAuth(c, "customer_2fa_pending", "", -1)
+			httpcookie.SetAuth(c, "passkey_next", "", -1)
+			c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "too many failed attempts, please login again"})
+			return
+		}
 		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "error": "security key verification failed", "attempts_remaining": remaining})
 		return
 	}
+	auth.DefaultLoginRateLimiter.RecordSuccess(c.ClientIP(), limiterKey)
 	auth.GetTOTPSessionManager().InvalidateSession(token)
 	httpcookie.SetAuth(c, "customer_2fa_pending", "", -1)
 	completeCustomerSecondFactorLogin(c, db, session, true)
@@ -436,6 +462,10 @@ func beginPasskeyLogin(c *gin.Context, userType, cookieName string) {
 func storePasskeyNext(c *gin.Context) {
 	if nextPath := middleware.SafeNextPath(c.Query("next")); nextPath != "" {
 		httpcookie.SetAuth(c, "passkey_next", nextPath, 300)
+	} else if _, err := c.Cookie("passkey_next"); err == nil {
+		// Clear a stale cookie left by an earlier aborted ceremony so the new
+		// login cannot inherit an outdated destination.
+		httpcookie.SetAuth(c, "passkey_next", "", -1)
 	}
 }
 
@@ -620,7 +650,11 @@ func renameWebAuthnCredential(c *gin.Context, userType, userKey string) {
 	if !ok {
 		return
 	}
-	wa, _ := service.NewWebAuthnService(db, c.Request)
+	wa, err := service.NewWebAuthnService(db, c.Request)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": "security key management unavailable"})
+		return
+	}
 	if err := wa.RenameCredential(userType, userKey, id, req.Name); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "failed to rename security key"})
 		return

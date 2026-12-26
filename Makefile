@@ -1971,7 +1971,7 @@ db-dump:
 			echo "❌ goatflow-mariadb is not running. Start it with: make up-d" >&2; exit 1; \
 		fi; \
 		if [ -n "$(DB_DUMP_DB)" ]; then \
-			$(COMPOSE_CMD) exec -T mariadb sh -c 'mariadb-dump -uroot -p"$$MYSQL_ROOT_PASSWORD" --routines --triggers --events $(DB_DUMP_DB)'; \
+			$(COMPOSE_CMD) exec -T mariadb sh -c 'mariadb-dump -uroot -p"$$MYSQL_ROOT_PASSWORD" --routines --triggers --events "$$1"' -- "$(DB_DUMP_DB)"; \
 		else \
 			$(COMPOSE_CMD) exec -T mariadb sh -c 'mariadb-dump -uroot -p"$$MYSQL_ROOT_PASSWORD" --routines --triggers --events --all-databases'; \
 		fi; \

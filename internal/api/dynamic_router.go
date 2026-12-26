@@ -7,6 +7,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 
@@ -36,7 +37,12 @@ var (
 // is missing, not under pages/, contains "..", or no renderer is available.
 func tryRenderPluginTemplate(c *gin.Context, response map[string]any) bool {
 	tmpl, ok := response["template"].(string)
-	if !ok || !strings.HasPrefix(tmpl, "pages/") || strings.Contains(tmpl, "..") {
+	if !ok ||
+		!strings.HasPrefix(tmpl, "pages/") ||
+		!strings.HasSuffix(tmpl, ".pongo2") ||
+		strings.Contains(tmpl, "..") ||
+		strings.ContainsAny(tmpl, "\\\x00") ||
+		path.Clean(tmpl) != tmpl {
 		return false
 	}
 	renderer := getPongo2Renderer()

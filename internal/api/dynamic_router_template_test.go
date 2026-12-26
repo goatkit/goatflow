@@ -30,7 +30,17 @@ func TestTryRenderPluginTemplate(t *testing.T) {
 		}
 	})
 
-	for _, bad := range []string{"../secret.pongo2", "pages/../layouts/base.pongo2", "layouts/base.pongo2", "plugin_wrapper.pongo2", ""} {
+	for _, bad := range []string{
+		"../secret.pongo2",
+		"pages/../layouts/base.pongo2",
+		"pages/..\\layouts\\base.pongo2",
+		"pages/calendar//index.pongo2",
+		"pages/calendar/index.html",
+		"pages/calendar/index.pongo2\x00.txt",
+		"layouts/base.pongo2",
+		"plugin_wrapper.pongo2",
+		"",
+	} {
 		t.Run("invalid template falls through: "+bad, func(t *testing.T) {
 			c, w := newCtx()
 			if tryRenderPluginTemplate(c, map[string]any{"template": bad, "html": "<p>fallback</p>"}) {

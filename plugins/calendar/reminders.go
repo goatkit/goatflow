@@ -44,7 +44,8 @@ func buildReminderEmail(r map[string]any, loc *time.Location) (string, string) {
 	locStr := asString(r["location"])
 	tn := asString(r["ticket_number"])
 
-	subject := fmt.Sprintf("Reminder: %s (%s)", title, startStr)
+	safeTitle := sanitizeReminderHeader(title)
+	subject := fmt.Sprintf("Reminder: %s (%s)", safeTitle, startStr)
 	var body strings.Builder
 	body.WriteString(fmt.Sprintf("Appointment: %s\n", title))
 	body.WriteString(fmt.Sprintf("Calendar: %s\n", calName))
@@ -56,6 +57,14 @@ func buildReminderEmail(r map[string]any, loc *time.Location) (string, string) {
 		body.WriteString(fmt.Sprintf("Linked Ticket: #%s\n", tn))
 	}
 	return subject, body.String()
+}
+
+// sanitizeReminderHeader strips CR/LF bytes so an appointment title
+// cannot inject extra email headers into the reminder subject.
+func sanitizeReminderHeader(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return strings.TrimSpace(s)
 }
 
 // sortedRecipientIDs flattens a recipient ID set into a stable order
@@ -93,10 +102,32 @@ func runRemindersJob() string {
 		return jsonString(map[string]any{"sent": 0, "error": err.Error()})
 	}
 
-	sentCount := 0
+	// Deduplicate joined rows by appointment ID so an appointment linked
+	// to multiple tickets is notified once with the union of recipients.
+	type groupedReminder struct {
+		row        map[string]any
+		recipients map[int64]bool
+	}
+	var grouped []*groupedReminder
+	byApptID := map[int64]*groupedReminder{}
 	for _, r := range rows {
 		apptID := asInt64(r["id"])
-		recipients := reminderRecipientsFor(r)
+		g, ok := byApptID[apptID]
+		if !ok {
+			g = &groupedReminder{row: r, recipients: map[int64]bool{}}
+			byApptID[apptID] = g
+			grouped = append(grouped, g)
+		}
+		for uid := range reminderRecipientsFor(r) {
+			g.recipients[uid] = true
+		}
+	}
+
+	sentCount := 0
+	for _, g := range grouped {
+		r := g.row
+		apptID := asInt64(r["id"])
+		recipients := g.recipients
 		prefs := lookupNotificationPrefs(recipients)
 		subject, body := buildReminderEmail(r, serverLocation())
 
@@ -182,7 +213,7 @@ func runRemindersJob() string {
 			sentCount += delivered
 		}
 	}
-	return jsonString(map[string]any{"processed": len(rows), "sent": sentCount})
+	return jsonString(map[string]any{"processed": len(grouped), "sent": sentCount})
 }
 
 // notificationPrefs holds one recipient's NotificationEmail,
@@ -223,7 +254,7 @@ func lookupNotificationPrefs(idSet map[int64]bool) map[int64]notificationPrefs {
 	}
 	for _, r := range rows {
 		p := out[asInt64(r["user_id"])]
-		if asString(r["preferences_value"]) == "0" {
+		if strings.TrimSpace(asString(r["preferences_value"])) == "0" {
 			switch asString(r["preferences_key"]) {
 			case "NotificationEmail":
 				p.email = false

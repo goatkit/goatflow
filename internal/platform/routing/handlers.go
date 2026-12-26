@@ -31,6 +31,17 @@ func wantsHTMLResponse(c *gin.Context) bool {
 	return strings.Contains(accept, "text/html") || strings.Contains(accept, "*/*")
 }
 
+func clearRoutingAuthCookies(c *gin.Context) {
+	for _, name := range []string{
+		"auth_token", "access_token", "session_id",
+		"customer_auth_token", "customer_access_token", "customer_session_id",
+	} {
+		httpcookie.SetAuth(c, name, "", -1)
+	}
+	httpcookie.SetAuthState(c, "goatflow_logged_in", "", -1)
+	httpcookie.SetAuthState(c, "goatflow_customer_logged_in", "", -1)
+}
+
 func nullable(val sql.NullString) string {
 	if val.Valid {
 		return val.String
@@ -110,11 +121,7 @@ func RegisterExistingHandlers(registry *HandlerRegistry) {
 			jwtManager := shared.GetJWTManager()
 			claims, err := jwtManager.ValidateToken(token)
 			if err != nil {
-				// Clear invalid cookies (both standard and customer-specific)
-				httpcookie.SetAuth(c, "auth_token", "", -1)
-				httpcookie.SetAuth(c, "access_token", "", -1)
-				httpcookie.SetAuth(c, "customer_auth_token", "", -1)
-				httpcookie.SetAuth(c, "customer_access_token", "", -1)
+				clearRoutingAuthCookies(c)
 				if wantsHTMLResponse(c) {
 					c.Redirect(http.StatusSeeOther, middleware.LoginRedirectURL(c))
 				} else {
@@ -126,10 +133,7 @@ func RegisterExistingHandlers(registry *HandlerRegistry) {
 
 			// A killed session revokes the token, whatever the client sends.
 			if !middleware.VerifySession(c, claims) {
-				for _, name := range []string{"auth_token", "access_token", "session_id",
-					"customer_auth_token", "customer_access_token", "customer_session_id"} {
-					httpcookie.SetAuth(c, name, "", -1)
-				}
+				clearRoutingAuthCookies(c)
 				if wantsHTMLResponse(c) {
 					c.Redirect(http.StatusSeeOther, middleware.LoginRedirectURL(c))
 				} else {

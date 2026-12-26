@@ -3,8 +3,10 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"strconv"
@@ -17,12 +19,39 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 )
 
+const maxStandardAttachmentBytes = 10 << 20 // 10 MiB
+
+var errAttachmentTooLarge = errors.New("attachment exceeds 10 MiB limit")
+
 // jsonError sends a JSON error response.
 func jsonError(c *gin.Context, status int, message string) {
 	c.JSON(status, gin.H{"success": false, "error": message})
 }
 
-// readFormFile reads a file from the multipart form.
+// sanitizeAttachmentFilename strips directory components (POSIX and Windows)
+// and control bytes from a client-supplied upload filename.
+func sanitizeAttachmentFilename(raw string) string {
+	name := strings.ReplaceAll(raw, "\\", "/")
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(name))
+	if name == "" || name == "." || name == ".." {
+		return "attachment"
+	}
+	return name
+}
+
+func isValidStandardValidID(id int) bool {
+	return id >= 1 && id <= 3
+}
+
+// readFormFile reads a file from the multipart form, enforcing the size cap.
 func readFormFile(c *gin.Context, fieldName string) ([]byte, *multipart.FileHeader, error) {
 	file, header, err := c.Request.FormFile(fieldName)
 	if err != nil {
@@ -30,9 +59,12 @@ func readFormFile(c *gin.Context, fieldName string) ([]byte, *multipart.FileHead
 	}
 	defer file.Close()
 
-	content, err := io.ReadAll(file)
+	content, err := io.ReadAll(io.LimitReader(file, maxStandardAttachmentBytes+1))
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(content) > maxStandardAttachmentBytes {
+		return nil, nil, errAttachmentTooLarge
 	}
 	return content, header, nil
 }
@@ -137,7 +169,13 @@ func handleAdminAttachment(c *gin.Context) {
 	}
 
 	// Render the template
-	getPongo2Renderer().HTML(c, http.StatusOK, "pages/admin/attachment.pongo2", pongo2.Context{
+	renderer := getPongo2Renderer()
+	if renderer == nil {
+		c.Header("Content-Type", "text/html; charset=utf-8")
+		c.String(http.StatusOK, "<h1>Standard Attachment Management</h1>")
+		return
+	}
+	renderer.HTML(c, http.StatusOK, "pages/admin/attachment.pongo2", pongo2.Context{
 		"Title":        "Standard Attachment Management",
 		"Attachments":  attachments,
 		"SearchQuery":  searchQuery,
@@ -150,29 +188,36 @@ func handleAdminAttachment(c *gin.Context) {
 
 // handleAdminAttachmentCreate creates a new standard attachment.
 func handleAdminAttachmentCreate(c *gin.Context) {
-	if err := c.Request.ParseMultipartForm(10 << 20); err != nil {
+	if err := c.Request.ParseMultipartForm(maxStandardAttachmentBytes); err != nil {
 		jsonError(c, http.StatusBadRequest, "Failed to parse form")
 		return
 	}
 
-	name := c.PostForm("name")
+	name := strings.TrimSpace(c.PostForm("name"))
 	comments := c.PostForm("comments")
-	validIDStr := c.PostForm("valid_id")
+	validIDStr := strings.TrimSpace(c.PostForm("valid_id"))
 
 	validID := 1
 	if validIDStr != "" {
-		if parsed, err := strconv.Atoi(validIDStr); err == nil {
-			validID = parsed
+		parsed, err := strconv.Atoi(validIDStr)
+		if err != nil || !isValidStandardValidID(parsed) {
+			jsonError(c, http.StatusBadRequest, "Invalid valid_id")
+			return
 		}
+		validID = parsed
 	}
 
-	if strings.TrimSpace(name) == "" {
+	if name == "" {
 		jsonError(c, http.StatusBadRequest, "Name is required")
 		return
 	}
 
 	content, header, err := readFormFile(c, "file")
 	if err != nil {
+		if errors.Is(err, errAttachmentTooLarge) {
+			jsonError(c, http.StatusRequestEntityTooLarge, err.Error())
+			return
+		}
 		jsonError(c, http.StatusBadRequest, "File is required")
 		return
 	}
@@ -205,15 +250,22 @@ func handleAdminAttachmentCreate(c *gin.Context) {
 		commentsPtr = &comments
 	}
 
+	filename := sanitizeAttachmentFilename(header.Filename)
+	contentType := strings.TrimSpace(header.Header.Get("Content-Type"))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+
 	id, err := database.GetAdapter().InsertWithReturning(db, database.ConvertPlaceholders(`
 		INSERT INTO standard_attachment
 			(name, filename, content_type, content, comments, valid_id,
 			 create_time, create_by, change_time, change_by)
-		VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, NOW(), ?)
+		VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP, ?)
 		RETURNING id
-	`), name, header.Filename, header.Header.Get("Content-Type"), content, commentsPtr, validID, actorID, actorID)
+	`), name, filename, contentType, content, commentsPtr, validID, actorID, actorID)
 	if err != nil {
-		jsonError(c, http.StatusInternalServerError, "Failed to create attachment: "+err.Error())
+		log.Printf("create standard attachment %q: %v", name, err)
+		jsonError(c, http.StatusInternalServerError, "Failed to create attachment")
 		return
 	}
 
@@ -221,7 +273,7 @@ func handleAdminAttachmentCreate(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "Attachment created successfully",
-		"data":    gin.H{"id": id, "name": name, "filename": header.Filename},
+		"data":    gin.H{"id": id, "name": name, "filename": filename},
 	})
 }
 
@@ -233,7 +285,7 @@ func handleAdminAttachmentUpdate(c *gin.Context) {
 		return
 	}
 
-	_ = c.Request.ParseMultipartForm(10 << 20) //nolint:errcheck // file is optional
+	_ = c.Request.ParseMultipartForm(maxStandardAttachmentBytes) //nolint:errcheck // file is optional
 
 	actorID, ok := auditUserID(c)
 	if !ok {
@@ -249,7 +301,23 @@ func handleAdminAttachmentUpdate(c *gin.Context) {
 	updates := []string{"change_time = CURRENT_TIMESTAMP", "change_by = ?"}
 	args := []interface{}{actorID}
 
-	if name := c.PostForm("name"); name != "" {
+	if rawName, hasName := c.GetPostForm("name"); hasName {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			jsonError(c, http.StatusBadRequest, "Name cannot be empty")
+			return
+		}
+		var exists bool
+		dupeQuery := database.ConvertPlaceholders(
+			"SELECT EXISTS(SELECT 1 FROM standard_attachment WHERE name = ? AND id != ?)")
+		if err := db.QueryRow(dupeQuery, name, id).Scan(&exists); err != nil {
+			jsonError(c, http.StatusInternalServerError, "Failed to check for duplicate")
+			return
+		}
+		if exists {
+			jsonError(c, http.StatusBadRequest, "Attachment with this name already exists")
+			return
+		}
 		updates = append(updates, "name = ?")
 		args = append(args, name)
 	}
@@ -262,20 +330,34 @@ func handleAdminAttachmentUpdate(c *gin.Context) {
 		args = append(args, nil)
 	}
 
-	if validIDStr := c.PostForm("valid_id"); validIDStr != "" {
-		if parsedValidID, err := strconv.Atoi(validIDStr); err == nil {
-			updates = append(updates, "valid_id = ?")
-			args = append(args, parsedValidID)
+	if validIDStr := strings.TrimSpace(c.PostForm("valid_id")); validIDStr != "" {
+		parsedValidID, err := strconv.Atoi(validIDStr)
+		if err != nil || !isValidStandardValidID(parsedValidID) {
+			jsonError(c, http.StatusBadRequest, "Invalid valid_id")
+			return
 		}
+		updates = append(updates, "valid_id = ?")
+		args = append(args, parsedValidID)
 	}
 
 	if content, header, err := readFormFile(c, "file"); err == nil {
+		filename := sanitizeAttachmentFilename(header.Filename)
+		contentType := strings.TrimSpace(header.Header.Get("Content-Type"))
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
 		updates = append(updates, "filename = ?")
-		args = append(args, header.Filename)
+		args = append(args, filename)
 		updates = append(updates, "content_type = ?")
-		args = append(args, header.Header.Get("Content-Type"))
+		args = append(args, contentType)
 		updates = append(updates, "content = ?")
 		args = append(args, content)
+	} else if errors.Is(err, errAttachmentTooLarge) {
+		jsonError(c, http.StatusRequestEntityTooLarge, err.Error())
+		return
+	} else if !errors.Is(err, http.ErrMissingFile) && !errors.Is(err, http.ErrNotMultipart) {
+		jsonError(c, http.StatusBadRequest, "Failed to read file")
+		return
 	}
 
 	args = append(args, id)
@@ -285,7 +367,8 @@ func handleAdminAttachmentUpdate(c *gin.Context) {
 
 	result, err := db.Exec(database.ConvertPlaceholders(query), args...)
 	if err != nil {
-		jsonError(c, http.StatusInternalServerError, "Failed to update attachment: "+err.Error())
+		log.Printf("update standard attachment %d: %v", id, err)
+		jsonError(c, http.StatusInternalServerError, "Failed to update attachment")
 		return
 	}
 
@@ -472,6 +555,13 @@ func handleAdminAttachmentToggle(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
 			"error":   "Invalid input",
+		})
+		return
+	}
+	if !isValidStandardValidID(input.ValidID) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "Invalid valid_id",
 		})
 		return
 	}

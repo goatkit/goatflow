@@ -10,10 +10,12 @@ import (
 	"log"
 	"mime"
 	stdmail "net/mail"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gomessage "github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
@@ -23,10 +25,12 @@ import (
 	"github.com/goatkit/goatflow/internal/email/inbound/filters"
 	"github.com/goatkit/goatflow/internal/models"
 	"github.com/goatkit/goatflow/internal/platform/constants"
+	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/email/inbound/connector"
 	"github.com/goatkit/goatflow/internal/platform/lookups"
 	"github.com/goatkit/goatflow/internal/service"
 	"github.com/goatkit/goatflow/internal/storage"
+	"github.com/goatkit/goatflow/internal/ticketutil"
 )
 
 type ticketCreator interface {
@@ -241,11 +245,16 @@ func (tp *TicketProcessor) Process(ctx context.Context, msg *connector.FetchedMe
 	}
 
 	env := tp.extractEnvelope(msg)
+	if env.LoopReason != "" {
+		tp.logf("postmaster: ignoring message %s (%s)", msg.UID, env.LoopReason)
+		return Result{Action: "ignored"}, nil
+	}
 	tp.applyAnnotationOverrides(meta, &env)
 	title := strings.TrimSpace(env.Subject)
 	if title == "" {
 		title = tp.defaultSubject(msg)
 	}
+	title = truncateUTF8Bytes(title, 255)
 	env.Subject = title
 	if res, handled, err := tp.tryFollowUp(ctx, msg, meta, &env); handled {
 		return res, err
@@ -253,12 +262,18 @@ func (tp *TicketProcessor) Process(ctx context.Context, msg *connector.FetchedMe
 
 	mimeType := tp.resolveMimeType(env.ContentType)
 	charset := tp.resolveCharset(env.Charset)
+	body := env.Body
+	if strings.TrimSpace(body) == "" && len(env.Attachments) > 0 {
+		// TicketService skips initial article creation when Body is blank, which
+		// would drop all attachments; preserve a non-empty placeholder body.
+		body = "[No message body - see attachment(s)]"
+	}
 	visible := true
 	input := service.CreateTicketInput{
 		Title:                         title,
 		QueueID:                       queueID,
 		UserID:                        tp.systemUserID,
-		Body:                          env.Body,
+		Body:                          body,
 		ArticleSubject:                title,
 		ArticleSenderTypeID:           constants.ArticleSenderCustomer,
 		ArticleTypeID:                 constants.ArticleTypeEmailExternal,
@@ -280,16 +295,23 @@ func (tp *TicketProcessor) Process(ctx context.Context, msg *connector.FetchedMe
 	}
 	input.TypeID = tp.lookupAnnotation(ctx, meta, filters.AnnotationTypeOverride, lookups.TicketTypeTable)
 	input.StateID = tp.lookupAnnotation(ctx, meta, filters.AnnotationStateOverride, lookups.StateLookup)
+	if input.StateID > 0 && tp.db != nil {
+		if typeName, err := lookups.StateTypeNameOfState(ctx, tp.db, input.StateID); err == nil && lookups.IsPendingStateType(typeName) {
+			input.PendingUntil = ticketutil.EnsurePendingTime(0)
+		}
+	}
 
 	ticket, err := tp.tickets.Create(ctx, input)
 	if err != nil {
 		return Result{Action: "error", Err: err}, err
 	}
-	if articleID := tp.resolveArticleID(ticket.ID); articleID > 0 {
+	articleID := tp.resolveArticleID(ticket.ID)
+	if articleID > 0 {
+		tp.storeThreadingHeaders(ctx, articleID, &env)
 		tp.storeAttachments(ctx, ticket.ID, articleID, env.Attachments)
 	}
 
-	return Result{TicketID: ticket.ID, Action: "new_ticket"}, nil
+	return Result{TicketID: ticket.ID, ArticleID: articleID, Action: "new_ticket"}, nil
 }
 
 type envelope struct {
@@ -300,7 +322,9 @@ type envelope struct {
 	ContentType    string
 	Charset        string
 	MessageID      string
+	InReplyTo      string
 	ReferenceIDs   []string
+	LoopReason     string
 	Attachments    []attachmentPart
 }
 
@@ -316,6 +340,9 @@ func (tp *TicketProcessor) applyAnnotationOverrides(meta *filters.MessageContext
 	}
 	if customer := annotationString(meta, filters.AnnotationCustomerUserOverride); customer != "" {
 		env.CustomerUserID = customer
+		if env.CustomerID == "" {
+			env.CustomerID = tp.domainFromAddress(customer)
+		}
 	}
 }
 
@@ -370,8 +397,10 @@ func (tp *TicketProcessor) extractEnvelope(msg *connector.FetchedMessage) envelo
 	env.CustomerID = tp.domainFromAddress(env.CustomerUserID)
 	env.ContentType, env.Charset = tp.contentTypeFromHeader(&reader.Header)
 	env.MessageID = normalizeMessageID(reader.Header.Get("Message-Id"))
+	env.LoopReason = detectAutoReplyOrLoop(reader.Header.Get)
 	referenceValues := reader.Header.Values("References")
 	if inReply := reader.Header.Get("In-Reply-To"); inReply != "" {
+		env.InReplyTo = normalizeMessageID(inReply)
 		referenceValues = append(referenceValues, inReply)
 	}
 	env.ReferenceIDs = uniqueMessageIDs(referenceValues...)
@@ -387,6 +416,12 @@ func (tp *TicketProcessor) extractEnvelope(msg *connector.FetchedMessage) envelo
 		if charset != "" {
 			env.Charset = charset
 		}
+		return env
+	}
+	// Structured MIME parsing already succeeded; do not fall back to raw MIME bytes
+	// when the message is multipart or attachment-only, or raw boundaries/base64
+	// would leak into the ticket body.
+	if len(env.Attachments) > 0 || strings.HasPrefix(env.ContentType, "multipart/") {
 		return env
 	}
 	// Fallback to legacy parser when structured parsing does not yield a body
@@ -406,6 +441,9 @@ func (tp *TicketProcessor) extractEnvelope(msg *connector.FetchedMessage) envelo
 	}
 	if env.Charset == "" {
 		env.Charset = legacy.Charset
+	}
+	if env.LoopReason == "" {
+		env.LoopReason = legacy.LoopReason
 	}
 	if len(env.Attachments) == 0 {
 		env.Attachments = nil
@@ -429,6 +467,8 @@ func (tp *TicketProcessor) legacyEnvelope(msg *connector.FetchedMessage) envelop
 	env.CustomerID = tp.domainFromAddress(env.CustomerUserID)
 	env.ContentType, env.Charset = tp.parseContentType(reader.Header.Get("Content-Type"))
 	env.MessageID = normalizeMessageID(reader.Header.Get("Message-Id"))
+	env.InReplyTo = normalizeMessageID(reader.Header.Get("In-Reply-To"))
+	env.LoopReason = detectAutoReplyOrLoop(reader.Header.Get)
 	env.ReferenceIDs = uniqueMessageIDs(reader.Header.Get("References"), reader.Header.Get("In-Reply-To"))
 	body, err := io.ReadAll(io.LimitReader(reader.Body, tp.bodyLimit()))
 	if err != nil {
@@ -578,7 +618,11 @@ func (tp *TicketProcessor) extractAttachment(part *gomail.Part, header *gomail.A
 		return nil
 	}
 	filename, err := header.Filename()
-	if err != nil || strings.TrimSpace(filename) == "" {
+	if err != nil {
+		filename = ""
+	}
+	filename = sanitizeAttachmentFilename(filename)
+	if filename == "" {
 		filename = fmt.Sprintf("attachment-%d.bin", time.Now().UnixNano())
 	}
 	mimeType, _, ctErr := header.ContentType()
@@ -623,12 +667,21 @@ func (tp *TicketProcessor) readPartBody(src io.Reader) (string, error) {
 	return string(data), nil
 }
 
+var errAttachmentTooLarge = errors.New("attachment exceeds maximum size limit")
+
 func (tp *TicketProcessor) readAttachmentBody(src io.Reader) ([]byte, error) {
 	if src == nil {
 		return nil, nil
 	}
 	limit := tp.attachmentLimitBytes()
-	return io.ReadAll(io.LimitReader(src, limit))
+	data, err := io.ReadAll(io.LimitReader(src, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w (%d bytes)", errAttachmentTooLarge, limit)
+	}
+	return data, nil
 }
 
 func (tp *TicketProcessor) decodeHeader(value string) string {
@@ -782,6 +835,12 @@ func (tp *TicketProcessor) storeAttachments(ctx context.Context, ticketID, artic
 	}
 }
 
+const (
+	followUpPolicyPossible  = 1
+	followUpPolicyReject    = 2
+	followUpPolicyNewTicket = 3
+)
+
 func (tp *TicketProcessor) tryFollowUp(ctx context.Context, msg *connector.FetchedMessage, meta *filters.MessageContext, env *envelope) (Result, bool, error) {
 	if tp == nil || env == nil || tp.articleStore == nil {
 		return Result{}, false, nil
@@ -790,8 +849,12 @@ func (tp *TicketProcessor) tryFollowUp(ctx context.Context, msg *connector.Fetch
 	if ticket == nil {
 		return Result{}, false, nil
 	}
-	if !tp.followUpAllowed(ticket.QueueID) {
+	switch tp.followUpAction(ctx, ticket) {
+	case followUpPolicyReject:
 		tp.logf("postmaster: queue %d rejects follow-up for ticket %d", ticket.QueueID, ticket.ID)
+		return Result{TicketID: ticket.ID, Action: "rejected"}, true, nil
+	case followUpPolicyNewTicket:
+		tp.logf("postmaster: queue %d opens new ticket instead of follow-up for ticket %d", ticket.QueueID, ticket.ID)
 		return Result{}, false, nil
 	}
 	article := tp.buildFollowUpArticle(ticket.ID, env, msg)
@@ -801,30 +864,53 @@ func (tp *TicketProcessor) tryFollowUp(ctx context.Context, msg *connector.Fetch
 	if err := tp.articleStore.Create(article); err != nil {
 		return Result{}, true, err
 	}
+	tp.storeThreadingHeaders(ctx, article.ID, env)
 	tp.storeAttachments(ctx, ticket.ID, article.ID, env.Attachments)
 	tp.logf("postmaster: appended follow-up to ticket %d", ticket.ID)
 	return Result{TicketID: ticket.ID, ArticleID: article.ID, Action: "follow_up"}, true, nil
 }
 
-func (tp *TicketProcessor) followUpAllowed(queueID int) bool {
-	if queueID <= 0 {
-		return false
+// followUpAction resolves the queue's follow-up policy (1=possible, 2=reject,
+// 3=new ticket). Per OTRS semantics, reject / new-ticket restrictions apply to
+// closed tickets when ticket state is available from the database.
+func (tp *TicketProcessor) followUpAction(ctx context.Context, ticket *models.Ticket) int {
+	if ticket == nil || ticket.QueueID <= 0 {
+		return followUpPolicyNewTicket
 	}
 	if tp.queueFinder == nil {
-		return true
+		return followUpPolicyPossible
 	}
-	queue, err := tp.queueFinder.GetByID(uint(queueID))
+	queue, err := tp.queueFinder.GetByID(uint(ticket.QueueID))
 	if err != nil {
-		tp.logf("postmaster: queue lookup failed for %d: %v", queueID, err)
-		return true
+		tp.logf("postmaster: queue lookup failed for %d: %v", ticket.QueueID, err)
+		return followUpPolicyPossible
 	}
 	if queue == nil {
-		return false
+		return followUpPolicyNewTicket
 	}
-	if queue.FollowUpID == 0 || queue.FollowUpID == 1 {
-		return true
+	if queue.FollowUpID == 0 || queue.FollowUpID == followUpPolicyPossible {
+		return followUpPolicyPossible
 	}
-	return false
+	// If we have a DB, check whether the ticket is actually closed; open tickets
+	// always accept follow-ups even when closed-ticket follow-ups are restricted.
+	if tp.db != nil {
+		stateID := ticket.TicketStateID
+		if stateID == 0 && ticket.ID > 0 {
+			_ = tp.db.QueryRowContext(ctx, database.ConvertPlaceholders(
+				"SELECT ticket_state_id FROM ticket WHERE id = ?"), ticket.ID).Scan(&stateID)
+		}
+		if stateID > 0 {
+			if typeName, err := lookups.StateTypeNameOfState(ctx, tp.db, stateID); err == nil {
+				if !strings.EqualFold(typeName, "closed") {
+					return followUpPolicyPossible
+				}
+			}
+		}
+	}
+	if queue.FollowUpID == followUpPolicyReject {
+		return followUpPolicyReject
+	}
+	return followUpPolicyNewTicket
 }
 
 func (tp *TicketProcessor) resolveFollowUpTicket(ctx context.Context, meta *filters.MessageContext, env *envelope) *models.Ticket {
@@ -867,12 +953,120 @@ func (tp *TicketProcessor) resolveFollowUpTicketFromReferences(ctx context.Conte
 			tp.logf("postmaster: references lookup failed for message-id %s: %v", id, err)
 			return nil
 		}
+		if ticket == nil {
+			ticket, err = tp.messageLookup.FindTicketByMessageID(ctx, "<"+id+">")
+			if err != nil {
+				tp.logf("postmaster: references lookup failed for message-id <%s>: %v", id, err)
+				return nil
+			}
+		}
 		if ticket != nil {
 			tp.logf("postmaster: matched follow-up via message-id %s", id)
 			return ticket
 		}
 	}
 	return nil
+}
+
+// storeThreadingHeaders persists Message-ID, In-Reply-To, References, and From
+// on article_data_mime so subsequent replies thread via References/In-Reply-To.
+func (tp *TicketProcessor) storeThreadingHeaders(ctx context.Context, articleID int, env *envelope) {
+	if tp == nil || tp.db == nil || articleID <= 0 || env == nil {
+		return
+	}
+	if env.MessageID == "" && env.InReplyTo == "" && len(env.ReferenceIDs) == 0 && env.CustomerUserID == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	refs := ""
+	if len(env.ReferenceIDs) > 0 {
+		bracketed := make([]string, 0, len(env.ReferenceIDs))
+		for _, id := range env.ReferenceIDs {
+			bracketed = append(bracketed, "<"+id+">")
+		}
+		refs = strings.Join(bracketed, " ")
+	}
+	inReplyTo := ""
+	if env.InReplyTo != "" {
+		inReplyTo = "<" + env.InReplyTo + ">"
+	}
+	if _, err := tp.db.ExecContext(ctx, database.ConvertPlaceholders(`
+		UPDATE article_data_mime
+		SET a_message_id = COALESCE(NULLIF(?, ''), a_message_id),
+		    a_in_reply_to = COALESCE(NULLIF(?, ''), a_in_reply_to),
+		    a_references = COALESCE(NULLIF(?, ''), a_references),
+		    a_from = COALESCE(NULLIF(?, ''), a_from),
+		    change_time = CURRENT_TIMESTAMP,
+		    change_by = ?
+		WHERE article_id = ?`),
+		env.MessageID, inReplyTo, refs, env.CustomerUserID, tp.systemUserID, articleID); err != nil {
+		tp.logf("postmaster: failed to store threading headers for article %d: %v", articleID, err)
+	}
+}
+
+// detectAutoReplyOrLoop returns a non-empty reason when headers indicate an
+// automated reply or mail loop (RFC 3834 Auto-Submitted, X-Loop, etc.).
+func detectAutoReplyOrLoop(get func(string) string) string {
+	if get == nil {
+		return ""
+	}
+	if autoSub := strings.ToLower(strings.TrimSpace(get("Auto-Submitted"))); autoSub != "" && autoSub != "no" {
+		return "auto-submitted: " + autoSub
+	}
+	for _, hdr := range []string{"X-Loop", "X-GoatFlow-Loop", "X-OTRS-Loop"} {
+		val := strings.ToLower(strings.TrimSpace(get(hdr)))
+		if val != "" && val != "no" && val != "false" && val != "0" {
+			return strings.ToLower(hdr) + ": " + val
+		}
+	}
+	if prec := strings.ToLower(strings.TrimSpace(get("Precedence"))); prec == "auto_reply" || prec == "auto-reply" {
+		return "precedence: " + prec
+	}
+	for _, hdr := range []string{"X-Autoreply", "X-Autorespond"} {
+		val := strings.ToLower(strings.TrimSpace(get(hdr)))
+		if val == "yes" || val == "true" || val == "1" {
+			return strings.ToLower(hdr) + ": " + val
+		}
+	}
+	return ""
+}
+
+// sanitizeAttachmentFilename strips path components and control bytes from a
+// MIME attachment filename.
+func sanitizeAttachmentFilename(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r == 0 || r == '\r' || r == '\n' {
+			return -1
+		}
+		if r == '\\' {
+			return '/'
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	name = path.Base(name)
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return ""
+	}
+	return name
+}
+
+// truncateUTF8Bytes shortens s to at most maxBytes without splitting a UTF-8 rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func (tp *TicketProcessor) buildFollowUpArticle(ticketID int, env *envelope, msg *connector.FetchedMessage) *models.Article {

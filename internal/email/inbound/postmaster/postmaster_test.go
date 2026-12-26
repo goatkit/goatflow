@@ -66,3 +66,16 @@ func TestServiceHandlePropagatesFilterError(t *testing.T) {
 		t.Fatalf("expected filter error to propagate")
 	}
 }
+
+func TestServiceHandleNilGuards(t *testing.T) {
+	svc := Service{Handler: &stubProcessor{}}
+	if err := svc.Handle(context.Background(), nil); err == nil {
+		t.Fatalf("expected error for nil message")
+	}
+
+	noHandler := Service{}
+	msg := &connector.FetchedMessage{Raw: []byte("Subject: hi\r\n\r\nBody")}
+	if err := noHandler.Handle(context.Background(), msg); err == nil {
+		t.Fatalf("expected error for nil handler")
+	}
+}

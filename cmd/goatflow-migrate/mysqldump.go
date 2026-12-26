@@ -63,33 +63,27 @@ func openMySQLDump(path string) (*mysqlDump, error) {
 	// by magic bytes and decompress to a temp file first; plain dumps
 	// are indexed directly.
 	var magic [2]byte
-	n, _ := src.Read(magic[:])
-	if n == 2 && bytes.Equal(magic[:], gzipMagic) {
-		if _, err := src.Seek(0, io.SeekStart); err != nil {
-			_ = src.Close()
-			return nil, fmt.Errorf("rewind SQL dump: %w", err)
-		}
-		tmp, err := decompressDump(src, path)
-		if err != nil {
-			_ = src.Close()
-			return nil, err
-		}
+	n, err := io.ReadFull(src, magic[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		_ = src.Close()
-		f, err := os.Open(tmp)
+		return nil, fmt.Errorf("read SQL dump: %w", err)
+	}
+	if n == 2 && bytes.Equal(magic[:], gzipMagic) {
+		f, tmp, err := decompressDump(io.MultiReader(bytes.NewReader(magic[:n]), src), path)
+		_ = src.Close()
 		if err != nil {
-			_ = os.Remove(tmp)
-			return nil, fmt.Errorf("open decompressed SQL dump: %w", err)
+			return nil, err
 		}
 		d.file = f
 		d.tmpPath = tmp
 	} else {
-		if _, err := src.Seek(0, io.SeekStart); err != nil {
-			_ = src.Close()
-			return nil, fmt.Errorf("rewind SQL dump: %w", err)
-		}
 		if strings.HasSuffix(strings.ToLower(path), ".gz") {
 			_ = src.Close()
 			return nil, fmt.Errorf("SQL dump %s has a .gz extension but is not gzip-compressed", path)
+		}
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			_ = src.Close()
+			return nil, fmt.Errorf("rewind SQL dump: %w", err)
 		}
 		d.file = src
 	}
@@ -100,35 +94,53 @@ func openMySQLDump(path string) (*mysqlDump, error) {
 	return d, nil
 }
 
-// decompressDump streams a gzip dump to a temp file and returns its path.
-func decompressDump(r io.Reader, path string) (string, error) {
+// decompressDump streams a gzip dump to a temp file, rewinds it to offset 0,
+// and returns the open file handle and its path. On any error the temp file is
+// closed and removed before returning.
+func decompressDump(r io.Reader, path string) (*os.File, string, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
-		return "", fmt.Errorf("open gzip SQL dump %s: %w", path, err)
+		return nil, "", fmt.Errorf("open gzip SQL dump %s: %w", path, err)
 	}
 	tmp, err := os.CreateTemp("", "goatflow-dump-*.sql")
 	if err != nil {
 		_ = gz.Close()
-		return "", fmt.Errorf("create temp file for decompressed SQL dump: %w", err)
+		return nil, "", fmt.Errorf("create temp file for decompressed SQL dump: %w", err)
 	}
-	if _, err := io.Copy(tmp, gz); err != nil {
+	tmpPath := tmp.Name()
+	cleanup := func() {
 		_ = gz.Close()
 		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return "", fmt.Errorf("decompress SQL dump %s: %w", path, err)
+		_ = os.Remove(tmpPath)
 	}
-	_ = gz.Close()
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return "", fmt.Errorf("close decompressed SQL dump: %w", err)
+	if _, err := io.Copy(tmp, gz); err != nil {
+		cleanup()
+		return nil, "", fmt.Errorf("decompress SQL dump %s: %w", path, err)
 	}
-	return tmp.Name(), nil
+	if err := gz.Close(); err != nil {
+		cleanup()
+		return nil, "", fmt.Errorf("close gzip SQL dump %s: %w", path, err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, "", fmt.Errorf("rewind decompressed SQL dump %s: %w", path, err)
+	}
+	return tmp, tmpPath, nil
 }
 
 func (d *mysqlDump) Close() error {
-	err := d.file.Close()
+	if d == nil {
+		return nil
+	}
+	var err error
+	if d.file != nil {
+		err = d.file.Close()
+		d.file = nil
+	}
 	if d.tmpPath != "" {
-		if rerr := os.Remove(d.tmpPath); err == nil {
+		tmp := d.tmpPath
+		d.tmpPath = ""
+		if rerr := os.Remove(tmp); rerr != nil && !os.IsNotExist(rerr) && err == nil {
 			err = rerr
 		}
 	}

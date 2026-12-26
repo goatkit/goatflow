@@ -14,7 +14,10 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/webhook"
 )
 
-const pushMaxAttempts = 3
+const (
+	pushMaxAttempts   = 3
+	maxPushRetryDelay = 10 * time.Second
+)
 
 // Test seams: the real sender signs and encrypts via webpush; tests stub
 // these to drive status-code retries without a live push service.
@@ -54,32 +57,42 @@ func ValidateEndpoint(raw string) error {
 
 // pushRetryDelay returns how long to wait before the next attempt: the
 // server's Retry-After when present (seconds, or an HTTP date), otherwise
-// exponential backoff capped at 10s.
+// exponential backoff. Both are capped at maxPushRetryDelay so a remote push
+// service cannot stall a worker goroutine indefinitely.
 func pushRetryDelay(resp *http.Response, attempt int) time.Duration {
 	if resp != nil {
 		if v := strings.TrimSpace(resp.Header.Get("Retry-After")); v != "" {
 			if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+				maxSecs := int(maxPushRetryDelay / time.Second)
+				if secs >= maxSecs {
+					return maxPushRetryDelay
+				}
 				return time.Duration(secs) * time.Second
 			}
 			if when, err := http.ParseTime(v); err == nil {
-				if d := time.Until(when); d > 0 {
-					return d
+				d := time.Until(when)
+				if d <= 0 {
+					return 0
 				}
-				return 0
+				if d > maxPushRetryDelay {
+					return maxPushRetryDelay
+				}
+				return d
 			}
 		}
 	}
 	d := 500 * time.Millisecond << attempt
-	if d > 10*time.Second {
-		d = 10 * time.Second
+	if d > maxPushRetryDelay {
+		d = maxPushRetryDelay
 	}
 	return d
 }
 
 // Send delivers a push notification to a single subscription, retrying
 // transient 429/5xx responses (up to pushMaxAttempts) with backoff that
-// honours Retry-After. 404/410 and other 4xx are final.
+// honours Retry-After. 404/410 and other non-2xx responses are final.
 func Send(sub Subscription, payload []byte, vapidPublicKey, vapidPrivateKey, vapidContact string) error {
+	sub.Endpoint = strings.TrimSpace(sub.Endpoint)
 	if err := ValidateEndpoint(sub.Endpoint); err != nil {
 		return err
 	}
@@ -123,6 +136,11 @@ func Send(sub Subscription, payload []byte, vapidPublicKey, vapidPrivateKey, vap
 				continue
 			}
 			return lastErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return fmt.Errorf("webpush returned unexpected HTTP %d for %s", resp.StatusCode, sub.Endpoint)
 		}
 		_ = resp.Body.Close()
 		return nil

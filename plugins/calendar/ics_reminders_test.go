@@ -575,3 +575,100 @@ func TestRemindersJobDispatchesInAppAndCalendarPushURL(t *testing.T) {
 		t.Fatalf("notify_sent = %v, want 1", f.appointments[0]["notify_sent"])
 	}
 }
+
+func TestBuildReminderEmailSanitizesCRLFInSubject(t *testing.T) {
+	subject, body := buildReminderEmail(map[string]any{
+		"title":         "Urgent\r\nBcc: attacker@example.com\nLine3",
+		"calendar_name": "Support",
+		"start_time":    "2026-01-20 09:00:00",
+	}, testLoc)
+	if strings.ContainsAny(subject, "\r\n") {
+		t.Fatalf("subject contains CR/LF header injection: %q", subject)
+	}
+	if !strings.Contains(subject, "Urgent") || !strings.Contains(subject, "2026-01-20 09:00:00") {
+		t.Fatalf("unexpected sanitized subject: %q", subject)
+	}
+	if !strings.Contains(body, "Calendar: Support") {
+		t.Fatalf("unexpected body: %q", body)
+	}
+}
+
+type dupReminderHost struct {
+	*fakeHost
+}
+
+func (d *dupReminderHost) Query(query string, args ...any) ([]map[string]any, error) {
+	rows, err := d.fakeHost.Query(query, args...) // sql-converted: in-memory fakeHost wrapper for WASM plugin test
+	if err != nil {
+		return nil, err
+	}
+	q := strings.Join(strings.Fields(query), " ")
+	if strings.Contains(q, "SELECT a.id, a.calendar_id, a.title") && len(rows) == 1 {
+		// Simulate an appointment joined to two ticket links with different ticket owners.
+		first := copyRow(rows[0])
+		first["ticket_owner_id"] = int64(2)
+		second := copyRow(rows[0])
+		second["ticket_owner_id"] = int64(3)
+		return []map[string]any{first, second}, nil
+	}
+	return rows, nil
+}
+
+func TestRemindersJobDeduplicatesMultiTicketAppointment(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(10, "Support", 1, 7, "")
+	f.seedUser(7, "creator@example.com")
+	f.seedUser(2, "owner1@example.com")
+	f.seedUser(3, "owner2@example.com")
+	f.seedAppointment(2000, 10, "2026-01-15 13:00:00", "2026-01-15 14:00:00")
+	f.appointments[0]["notify_time"] = "2026-01-15 11:45:00"
+	f.appointments[0]["create_by"] = int64(7)
+	f.appointments[0]["title"] = "Multi-Ticket Call"
+	f.pushResult = 1
+	f.inAppResult = 1
+
+	prevHost, prevLoc, prevEnsured := host, cachedServerLoc, notifySentColumnEnsured
+	host, cachedServerLoc, notifySentColumnEnsured = &dupReminderHost{fakeHost: f}, nil, false
+	t.Cleanup(func() {
+		host, cachedServerLoc, notifySentColumnEnsured = prevHost, prevLoc, prevEnsured
+	})
+
+	got := decodeJSONMap(t, runRemindersJob())
+	if got["processed"] != float64(1) {
+		t.Fatalf("processed = %v, want 1 deduplicated appointment", got["processed"])
+	}
+	if len(f.emails) != 3 {
+		t.Fatalf("sent %d emails, want 3 (one each for creator + 2 ticket owners, no duplicates): %+v", len(f.emails), f.emails)
+	}
+	if len(f.pushCalls) != 1 || len(f.pushCalls[0].userIDs) != 3 {
+		t.Fatalf("pushCalls = %+v, want 1 call with 3 unique userIDs", f.pushCalls)
+	}
+	if len(f.inAppCalls) != 1 || len(f.inAppCalls[0].userIDs) != 3 {
+		t.Fatalf("inAppCalls = %+v, want 1 call with 3 unique userIDs", f.inAppCalls)
+	}
+	if asInt(f.appointments[0]["notify_sent"]) != 1 {
+		t.Fatalf("notify_sent = %v, want 1", f.appointments[0]["notify_sent"])
+	}
+}
+
+func TestRemindersJobNotificationPrefTrimsWhitespace(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.seedNotificationPref(7, "NotificationEmail", " 0 ")
+	f.seedNotificationPref(7, "NotificationPush", " 0 ")
+	f.seedNotificationPref(7, "RemindersEnabled", " 0 ")
+	f.pushResult = 1
+	f.inAppResult = 1
+	installFake(t, f)
+
+	got := decodeJSONMap(t, runRemindersJob())
+	if got["processed"] != float64(1) || got["sent"] != float64(0) {
+		t.Fatalf("trimmed-0 prefs run: %v, want processed=1 sent=0", got)
+	}
+	if len(f.emails) != 0 || len(f.pushCalls) != 0 || len(f.inAppCalls) != 0 {
+		t.Fatalf("expected zero deliveries when all prefs are whitespace-padded 0")
+	}
+	if asInt(f.appointments[0]["notify_sent"]) != 1 {
+		t.Fatalf("notify_sent = %v, want 1", f.appointments[0]["notify_sent"])
+	}
+}

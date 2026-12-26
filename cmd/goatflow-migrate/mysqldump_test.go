@@ -268,6 +268,175 @@ func TestOpenMySQLDumpCorruptGzip(t *testing.T) {
 		t.Error("truncated gzip: expected error, got nil (would index zero tables)")
 	}
 }
+
+func assertNoLeakedDumpTemps(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "goatflow-dump-") {
+			t.Errorf("leaked temp decompression file: %s", e.Name())
+		}
+	}
+}
+
+func TestOpenMySQLDumpGzipEdgeCasesAndNoTempLeaks(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+
+	t.Run("empty plain dump succeeds", func(t *testing.T) {
+		d, err := openMySQLDump(writeDumpFile(t, ""))
+		if err != nil {
+			t.Fatalf("empty plain dump: %v", err)
+		}
+		defer d.Close()
+		if d.tmpPath != "" {
+			t.Errorf("plain dump should not create tmpPath, got %q", d.tmpPath)
+		}
+		if len(d.tables()) != 0 {
+			t.Errorf("expected 0 tables, got %d", len(d.tables()))
+		}
+	})
+
+	t.Run("empty .gz file rejected with no temp leak", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "empty.sql.gz")
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openMySQLDump(p); err == nil || !strings.Contains(err.Error(), "not gzip-compressed") {
+			t.Errorf("empty .gz file: got %v, want not gzip-compressed error", err)
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+	})
+
+	t.Run("1-byte gzip-prefix file handled without misdetection", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "onebyte.sql.gz")
+		if err := os.WriteFile(p, []byte{0x1f}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openMySQLDump(p); err == nil || !strings.Contains(err.Error(), "not gzip-compressed") {
+			t.Errorf("1-byte .gz file: got %v", err)
+		}
+		pPlain := writeDumpFile(t, "\x1f")
+		d, err := openMySQLDump(pPlain)
+		if err != nil {
+			t.Fatalf("1-byte plain file: %v", err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+	})
+
+	t.Run("directory path fails with read error even if named .gz", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "not-a-file.sql.gz")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := openMySQLDump(dir)
+		if err == nil {
+			t.Fatal("expected error opening directory")
+		}
+		if !strings.Contains(err.Error(), "read SQL dump") {
+			t.Errorf("directory error = %v, want read SQL dump error (not misdetected .gz)", err)
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+	})
+
+	t.Run("empty valid gzip stream succeeds and cleans temp on double Close", func(t *testing.T) {
+		d, err := openMySQLDump(writeGzippedDumpFile(t, ""))
+		if err != nil {
+			t.Fatalf("empty valid gzip: %v", err)
+		}
+		if len(d.tables()) != 0 {
+			t.Errorf("expected 0 tables, got %d", len(d.tables()))
+		}
+		if err := d.Close(); err != nil {
+			t.Fatalf("first Close: %v", err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatalf("second Close must be idempotent, got: %v", err)
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+	})
+
+	t.Run("valid gzip with malformed SQL cleans temp file on index error", func(t *testing.T) {
+		p := writeGzippedDumpFile(t, "INSERT INTO `unclosed VALUES (1);\n")
+		if _, err := openMySQLDump(p); err == nil || !strings.Contains(err.Error(), "malformed INSERT") {
+			t.Errorf("malformed SQL inside gzip: got %v", err)
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+	})
+
+	t.Run("corrupt gzip and trailing garbage clean temp file", func(t *testing.T) {
+		// Corrupt payload after valid gzip header
+		corrupt := filepath.Join(t.TempDir(), "bad.sql.gz")
+		if err := os.WriteFile(corrupt, append([]byte{0x1f, 0x8b, 0x08, 0x00}, []byte("garbage")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openMySQLDump(corrupt); err == nil {
+			t.Error("expected error for corrupt gzip")
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+
+		// Valid gzip followed by non-gzip trailing garbage
+		validPath := writeGzippedDumpFile(t, "INSERT INTO `x` (`id`) VALUES (1);\n")
+		raw, err := os.ReadFile(validPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trailing := filepath.Join(t.TempDir(), "trailing.sql.gz")
+		if err := os.WriteFile(trailing, append(raw, []byte("not-gzip-trailer")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openMySQLDump(trailing); err == nil {
+			t.Error("expected error for trailing non-gzip garbage")
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+	})
+
+	t.Run("multi-member concatenated gzip reads all members", func(t *testing.T) {
+		p1 := writeGzippedDumpFile(t, "CREATE TABLE `m` (\n  `id` int\n);\nINSERT INTO `m` VALUES (1);\n")
+		p2 := writeGzippedDumpFile(t, "INSERT INTO `m` VALUES (2);\n")
+		b1, err := os.ReadFile(p1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b2, err := os.ReadFile(p2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		multi := filepath.Join(t.TempDir(), "multi.sql.gz")
+		if err := os.WriteFile(multi, append(b1, b2...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, err := openMySQLDump(multi)
+		if err != nil {
+			t.Fatalf("multi-member gzip: %v", err)
+		}
+		n, err := d.count("m")
+		if err != nil || n != 2 {
+			t.Errorf("multi-member count = %d, %v (want 2)", n, err)
+		}
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		assertNoLeakedDumpTemps(t, tmpDir)
+	})
+
+	t.Run("nil receiver and nil file Close are safe", func(t *testing.T) {
+		var nilDump *mysqlDump
+		if err := nilDump.Close(); err != nil {
+			t.Errorf("nil Close: %v", err)
+		}
+		empty := &mysqlDump{}
+		if err := empty.Close(); err != nil {
+			t.Errorf("empty Close: %v", err)
+		}
+	})
+}
 func TestOpenMySQLDumpErrors(t *testing.T) {
 	if _, err := openMySQLDump(filepath.Join(t.TempDir(), "missing.sql")); err == nil {
 		t.Error("missing dump file: no error")

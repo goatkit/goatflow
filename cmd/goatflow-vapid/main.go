@@ -15,20 +15,32 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/goatkit/goatflow/internal/platform/push"
 )
 
 func main() {
-	out := flag.String("out", "", "also write the environment block to this file (created 0600); by default nothing is written to disk")
-	flag.Usage = usage
-	flag.Parse()
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("goatflow-vapid", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	out := fs.String("out", "", "also write the environment block to this file (created 0600); by default nothing is written to disk")
+	fs.Usage = func() { writeUsage(stderr) }
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
 
 	pub, priv, err := generate()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "goatflow-vapid: generate key pair:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "goatflow-vapid: generate key pair:", err)
+		return 1
 	}
 
 	block := fmt.Sprintf(`GOATFLOW_PUSH_VAPID_PUBLIC_KEY=%s
@@ -36,34 +48,44 @@ GOATFLOW_PUSH_VAPID_PRIVATE_KEY=%s
 GOATFLOW_PUSH_VAPID_CONTACT=mailto:you@example.com
 `, pub, priv)
 
-	fmt.Println("Public key  (served to browsers):")
-	fmt.Println(" ", pub)
-	fmt.Println("Private key (signs push requests — SECRET):")
-	fmt.Println(" ", priv)
-	fmt.Println("Environment block (edit the contact, then set these in .env / your deployment secrets):")
-	fmt.Println(block)
-	fmt.Fprintln(os.Stderr,
+	fmt.Fprintln(stdout, "Public key  (served to browsers):")
+	fmt.Fprintln(stdout, " ", pub)
+	fmt.Fprintln(stdout, "Private key (signs push requests — SECRET):")
+	fmt.Fprintln(stdout, " ", priv)
+	fmt.Fprintln(stdout, "Environment block (edit the contact, then set these in .env / your deployment secrets):")
+	fmt.Fprintln(stdout, block)
+	fmt.Fprintln(stderr,
 		"WARNING: the private key is a secret. Never commit it to git or bake it into images;")
-	fmt.Fprintln(os.Stderr,
+	fmt.Fprintln(stderr,
 		"set it only via .env / deployment secrets. These keys are generated once per deployment;")
-	fmt.Fprintln(os.Stderr,
+	fmt.Fprintln(stderr,
 		"rotating the private key invalidates existing browser push subscriptions.")
 
 	if *out != "" {
-		if err := os.WriteFile(*out, []byte(block), 0o600); err != nil {
-			fmt.Fprintln(os.Stderr, "goatflow-vapid: write", *out+":", err)
-			os.Exit(1)
+		if err := writeSecretFile(*out, []byte(block)); err != nil {
+			fmt.Fprintln(stderr, "goatflow-vapid: write", *out+":", err)
+			return 1
 		}
-		fmt.Fprintf(os.Stderr, "Wrote env block to %s (mode 0600).\n", *out)
+		fmt.Fprintf(stderr, "Wrote env block to %s (mode 0600).\n", *out)
 	}
+	return 0
+}
+
+// writeSecretFile writes data to path and ensures mode 0600 even if path
+// already existed with broader permissions.
+func writeSecretFile(path string, data []byte) error {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
 }
 
 func generate() (publicKey, privateKey string, err error) {
 	return push.GenerateVAPIDKeys()
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, `Usage: goatflow-vapid [-out FILE]
+func writeUsage(w io.Writer) {
+	fmt.Fprintln(w, `Usage: goatflow-vapid [-out FILE]
 
 Generates a fresh VAPID key pair (ECDSA P-256 / ES256, per RFC 8292) for
 GoatFlow's Web Push notifications and prints it as a GOATFLOW_* env block.

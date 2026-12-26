@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +101,63 @@ func TestPrivateKeySignsJWTVerifiesWithPublicKey(t *testing.T) {
 	}
 	if !ecdsa.Verify(pub, digest[:], r, s) {
 		t.Fatal("ecdsa verify failed")
+	}
+}
+
+func TestRunWritesEnvBlockAndTightensExistingFileMode(t *testing.T) {
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "vapid.env")
+	// Pre-create with permissive mode 0644 to prove run() tightens to 0600.
+	if err := os.WriteFile(outPath, []byte("old"), 0o644); err != nil {
+		t.Fatalf("seed existing file: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-out", outPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(-out) exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "GOATFLOW_PUSH_VAPID_PUBLIC_KEY=") ||
+		!strings.Contains(stdout.String(), "GOATFLOW_PUSH_VAPID_PRIVATE_KEY=") {
+		t.Fatalf("stdout missing env keys: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "WARNING:") || !strings.Contains(stderr.String(), "mode 0600") {
+		t.Fatalf("stderr missing warning/confirmation: %s", stderr.String())
+	}
+	info, err := os.Stat(outPath)
+	if err != nil {
+		t.Fatalf("stat output: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("output permissions = %04o, want 0600", got)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	if !strings.Contains(string(raw), "GOATFLOW_PUSH_VAPID_PRIVATE_KEY=") {
+		t.Fatalf("output file missing private key: %s", string(raw))
+	}
+}
+
+func TestRunFlagsAndErrorPaths(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("-h exit=%d, want 0", code)
+	}
+	if !strings.Contains(stderr.String(), "Usage: goatflow-vapid") {
+		t.Fatalf("-h did not print usage: %s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"-bogus-flag"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("unknown flag exit=%d, want 2", code)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	badOut := filepath.Join(t.TempDir(), "missing-dir", "vapid.env")
+	if code := run([]string{"-out", badOut}, &stdout, &stderr); code != 1 {
+		t.Fatalf("unwritable -out exit=%d, want 1", code)
 	}
 }

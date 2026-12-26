@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"regexp"
 	"slices"
@@ -26,11 +27,11 @@ type SandboxedHostAPI struct {
 	policyMu   sync.RWMutex
 	policy     *ResourcePolicy // pointer for live updates
 
-	// Rate limiting
-	dbQueries      rateLimiter
-	httpRequests   rateLimiter
-	callRate       rateLimiter
-	emailRateLimit rateLimiter
+	// Rate limiting (pointers swapped under policyMu; individual limiters have their own mutex)
+	dbQueries      *rateLimiter
+	httpRequests   *rateLimiter
+	callRate       *rateLimiter
+	emailRateLimit *rateLimiter
 
 	// Accounting
 	stats PluginStats
@@ -117,7 +118,7 @@ func (s *SandboxedHostAPI) UpdatePolicy(policy ResourcePolicy) {
 		if policy.MaxDBQueriesPerMin > 0 {
 			s.dbQueries = newRateLimiter(policy.MaxDBQueriesPerMin, time.Minute)
 		} else {
-			s.dbQueries = rateLimiter{disabled: true}
+			s.dbQueries = &rateLimiter{disabled: true}
 		}
 	}
 
@@ -125,7 +126,7 @@ func (s *SandboxedHostAPI) UpdatePolicy(policy ResourcePolicy) {
 		if policy.MaxHTTPReqPerMin > 0 {
 			s.httpRequests = newRateLimiter(policy.MaxHTTPReqPerMin, time.Minute)
 		} else {
-			s.httpRequests = rateLimiter{disabled: true}
+			s.httpRequests = &rateLimiter{disabled: true}
 		}
 	}
 
@@ -133,9 +134,23 @@ func (s *SandboxedHostAPI) UpdatePolicy(policy ResourcePolicy) {
 		if policy.MaxCallsPerSecond > 0 {
 			s.callRate = newRateLimiter(policy.MaxCallsPerSecond, time.Second)
 		} else {
-			s.callRate = rateLimiter{disabled: true}
+			s.callRate = &rateLimiter{disabled: true}
 		}
 	}
+}
+
+func (s *SandboxedHostAPI) allowDBQuery() bool {
+	s.policyMu.RLock()
+	rl := s.dbQueries
+	s.policyMu.RUnlock()
+	return rl == nil || !rl.enabled() || rl.allow()
+}
+
+func (s *SandboxedHostAPI) allowHTTPRequest() bool {
+	s.policyMu.RLock()
+	rl := s.httpRequests
+	s.policyMu.RUnlock()
+	return rl == nil || !rl.enabled() || rl.allow()
 }
 
 // --- Permission checks ---
@@ -227,12 +242,17 @@ func (s *SandboxedHostAPI) checkDBTableAccess(query string) error {
 	if err := s.checkPrivilegedFileAccess(query); err != nil {
 		return err
 	}
-	upper := strings.ToUpper(strings.TrimSpace(query))
 
-	// Block dangerous DDL statements unless plugin has write access
+	// Block dangerous DDL statements unless plugin has write access.
+	// Tokenized lexically so whitespace variants (DROP\nTABLE, CREATE\tTABLE)
+	// are caught and string literals/comments do not cause false positives.
 	if !s.hasPermission("db", "write") {
-		for _, keyword := range []string{"DROP ", "ALTER ", "TRUNCATE ", "CREATE ", "GRANT ", "REVOKE "} {
-			if strings.Contains(upper, keyword) {
+		for _, tok := range sqllex.Tokenize(query) {
+			if tok.Kind != 'w' {
+				continue
+			}
+			switch tok.Text {
+			case "DROP", "ALTER", "TRUNCATE", "CREATE", "GRANT", "REVOKE":
 				return fmt.Errorf("plugin %q: DDL statements not permitted", s.pluginName)
 			}
 		}
@@ -344,7 +364,7 @@ func (s *SandboxedHostAPI) DBQuery(ctx context.Context, query string, args ...an
 		s.stats.Errors.Add(1)
 		return nil, err
 	}
-	if s.dbQueries.enabled() && !s.dbQueries.allow() {
+	if !s.allowDBQuery() {
 		s.stats.Errors.Add(1)
 		return nil, fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
 	}
@@ -369,7 +389,7 @@ func (s *SandboxedHostAPI) DBExec(ctx context.Context, query string, args ...any
 		s.stats.Errors.Add(1)
 		return 0, err
 	}
-	if s.dbQueries.enabled() && !s.dbQueries.allow() {
+	if !s.allowDBQuery() {
 		s.stats.Errors.Add(1)
 		return 0, fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
 	}
@@ -426,7 +446,7 @@ func (s *SandboxedHostAPI) HTTPRequest(ctx context.Context, method, url string, 
 		s.stats.Errors.Add(1)
 		return 0, nil, err
 	}
-	if s.httpRequests.enabled() && !s.httpRequests.allow() {
+	if !s.allowHTTPRequest() {
 		s.stats.Errors.Add(1)
 		return 0, nil, fmt.Errorf("plugin %q: HTTP request rate limit exceeded", s.pluginName)
 	}
@@ -560,8 +580,8 @@ type rateLimiter struct {
 	disabled bool
 }
 
-func newRateLimiter(max int, window time.Duration) rateLimiter {
-	return rateLimiter{
+func newRateLimiter(max int, window time.Duration) *rateLimiter {
+	return &rateLimiter{
 		max:    max,
 		window: window,
 		tokens: make([]time.Time, 0, max),
@@ -569,7 +589,7 @@ func newRateLimiter(max int, window time.Duration) rateLimiter {
 }
 
 func (r *rateLimiter) enabled() bool {
-	return !r.disabled && r.max > 0
+	return r != nil && !r.disabled && r.max > 0
 }
 
 func (r *rateLimiter) allow() bool {
@@ -752,7 +772,7 @@ func (s *SandboxedHostAPI) CustomFieldsGet(ctx context.Context, entityType strin
 		s.stats.Errors.Add(1)
 		return nil, fmt.Errorf("plugin %q: database read access not granted", s.pluginName)
 	}
-	if s.dbQueries.enabled() && !s.dbQueries.allow() {
+	if !s.allowDBQuery() {
 		s.stats.Errors.Add(1)
 		return nil, fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
 	}
@@ -783,7 +803,7 @@ func (s *SandboxedHostAPI) CustomFieldsSet(ctx context.Context, entityType strin
 		s.stats.Errors.Add(1)
 		return fmt.Errorf("plugin %q: database write access not granted", s.pluginName)
 	}
-	if s.dbQueries.enabled() && !s.dbQueries.allow() {
+	if !s.allowDBQuery() {
 		s.stats.Errors.Add(1)
 		return fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
 	}
@@ -809,7 +829,7 @@ func (s *SandboxedHostAPI) CustomFieldsQuery(ctx context.Context, entityType str
 		s.stats.Errors.Add(1)
 		return nil, fmt.Errorf("plugin %q: database read access not granted", s.pluginName)
 	}
-	if s.dbQueries.enabled() && !s.dbQueries.allow() {
+	if !s.allowDBQuery() {
 		s.stats.Errors.Add(1)
 		return nil, fmt.Errorf("plugin %q: DB query rate limit exceeded", s.pluginName)
 	}
@@ -1039,22 +1059,36 @@ func (s *SandboxedHostAPI) filterOwnPrefix(m map[string]any) map[string]any {
 
 // isEmailRecipientAllowed checks if an email recipient is allowed based on the email permission scope.
 func (s *SandboxedHostAPI) isEmailRecipientAllowed(recipient string) bool {
+	// Reject header-injection control characters and multi-recipient lists
+	// before checking scope: a comma-separated recipient like
+	// "evil@attacker.com,ok@example.com" must never pass a domain suffix check.
+	if strings.ContainsAny(recipient, "\r\n,") {
+		return false
+	}
+	trimmed := strings.TrimSpace(recipient)
+	if trimmed == "" {
+		return false
+	}
+	parsed, err := mail.ParseAddress(trimmed)
+	if err != nil || parsed.Address == "" || strings.ContainsAny(parsed.Address, "\r\n,") {
+		return false
+	}
+	addr := strings.ToLower(parsed.Address)
+
 	scope, all, _ := s.grant("email", "")
 	if all {
-		return true // No restrictions
+		return true // No scope restrictions
 	}
 
-	recipient = strings.ToLower(recipient)
-
 	for _, pattern := range scope {
-		pattern = strings.ToLower(pattern)
+		pattern = strings.ToLower(strings.TrimSpace(pattern))
 
-		// Domain pattern: @example.com matches any user at example.com
+		// Domain pattern: @example.com matches any user with a non-empty local part at example.com
 		if strings.HasPrefix(pattern, "@") {
-			if strings.HasSuffix(recipient, pattern) {
+			if len(addr) > len(pattern) && strings.HasSuffix(addr, pattern) {
 				return true
 			}
-		} else if pattern == recipient {
+		} else if pattern == addr {
 			// Exact email match
 			return true
 		}

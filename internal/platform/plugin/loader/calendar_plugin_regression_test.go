@@ -117,6 +117,7 @@ func seedCalendarReg(t *testing.T) *calendarRegEnv {
 		_, _ = e.mgr.Call(ctx, "calendar", "api_delete_calendar", []byte(fmt.Sprintf(`{"_user_id":1,"_is_admin":true,"_user_role":"Admin","id":%d}`, calID)))
 		_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM calendar_appointment_ticket WHERE ticket_id = ?"), ticketID)
 		_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM ticket WHERE id = ?"), ticketID)
+		_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM user_preferences WHERE user_id IN (?, ?)"), ownerID, otherID)
 		_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM group_user WHERE user_id IN (?, ?)"), ownerID, otherID)
 		_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM queue WHERE id = ?"), queueID)
 		_, _ = db.Exec(database.ConvertPlaceholders("DELETE FROM `groups` WHERE id IN (?, ?)"), calGrp, otherGrp)

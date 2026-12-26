@@ -2,7 +2,9 @@ package api
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -16,6 +18,10 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/shared"
 )
+
+const maxTemplateImportBytes = 10 << 20 // 10 MiB
+
+var errTemplateNotFound = errors.New("template not found")
 
 // StandardTemplate represents a response template in the system.
 type StandardTemplate struct {
@@ -303,9 +309,13 @@ func UpdateStandardTemplate(t *StandardTemplate, userID int) error {
 	}
 	if t.ContentType != "" {
 		contentType = t.ContentType
+	} else {
+		contentType = "text/plain"
 	}
 	if t.TemplateType != "" {
 		templateType = t.TemplateType
+	} else {
+		templateType = "Answer"
 	}
 	if t.Comments != "" {
 		comments = t.Comments
@@ -325,15 +335,21 @@ func UpdateStandardTemplate(t *StandardTemplate, userID int) error {
 	return err
 }
 
-// DeleteStandardTemplate deletes a template and its relationships.
+// DeleteStandardTemplate deletes a template and its relationships atomically.
 func DeleteStandardTemplate(id int) error {
 	db, err := database.GetDB()
 	if err != nil {
 		return err
 	}
 
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Delete queue relationships
-	_, err = db.Exec(database.ConvertPlaceholders(
+	_, err = tx.Exec(database.ConvertPlaceholders(
 		`DELETE FROM queue_standard_template WHERE standard_template_id = ?`,
 	), id)
 	if err != nil {
@@ -341,7 +357,7 @@ func DeleteStandardTemplate(id int) error {
 	}
 
 	// Delete attachment relationships
-	_, err = db.Exec(database.ConvertPlaceholders(
+	_, err = tx.Exec(database.ConvertPlaceholders(
 		`DELETE FROM standard_template_attachment WHERE standard_template_id = ?`,
 	), id)
 	if err != nil {
@@ -349,14 +365,14 @@ func DeleteStandardTemplate(id int) error {
 	}
 
 	// Delete the template
-	_, err = db.Exec(database.ConvertPlaceholders(
+	_, err = tx.Exec(database.ConvertPlaceholders(
 		`DELETE FROM standard_template WHERE id = ?`,
 	), id)
 	if err != nil {
 		return fmt.Errorf("failed to delete template: %w", err)
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 // Queue relationship functions
@@ -391,29 +407,47 @@ func GetTemplateQueues(templateID int) ([]int, error) {
 	return queueIDs, nil
 }
 
-// SetTemplateQueues sets the queue assignments for a template.
+func dedupePositiveInts(ids []int) []int {
+	seen := make(map[int]struct{}, len(ids))
+	out := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// SetTemplateQueues sets the queue assignments for a template atomically.
 func SetTemplateQueues(templateID int, queueIDs []int, userID int) error {
 	db, err := database.GetDB()
 	if err != nil {
 		return err
 	}
 
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Delete existing assignments
-	_, err = db.Exec(database.ConvertPlaceholders(
+	_, err = tx.Exec(database.ConvertPlaceholders(
 		`DELETE FROM queue_standard_template WHERE standard_template_id = ?`,
 	), templateID)
 	if err != nil {
 		return err
 	}
 
-	if len(queueIDs) == 0 {
-		return nil
-	}
-
-	// Insert new assignments
+	uniqueIDs := dedupePositiveInts(queueIDs)
 	now := time.Now()
-	for _, queueID := range queueIDs {
-		_, err = db.Exec(database.ConvertPlaceholders(`
+	for _, queueID := range uniqueIDs {
+		_, err = tx.Exec(database.ConvertPlaceholders(`
 			INSERT INTO queue_standard_template
 				(queue_id, standard_template_id, create_time, create_by, change_time, change_by)
 			VALUES (?, ?, ?, ?, ?, ?)
@@ -423,7 +457,7 @@ func SetTemplateQueues(templateID int, queueIDs []int, userID int) error {
 		}
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 // Attachment relationship functions
@@ -493,29 +527,31 @@ func GetTemplateAttachments(templateID int) ([]int, error) {
 	return attachmentIDs, nil
 }
 
-// SetTemplateAttachments sets the attachment assignments for a template.
+// SetTemplateAttachments sets the attachment assignments for a template atomically.
 func SetTemplateAttachments(templateID int, attachmentIDs []int, userID int) error {
 	db, err := database.GetDB()
 	if err != nil {
 		return err
 	}
 
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Delete existing assignments
-	_, err = db.Exec(database.ConvertPlaceholders(
+	_, err = tx.Exec(database.ConvertPlaceholders(
 		`DELETE FROM standard_template_attachment WHERE standard_template_id = ?`,
 	), templateID)
 	if err != nil {
 		return err
 	}
 
-	if len(attachmentIDs) == 0 {
-		return nil
-	}
-
-	// Insert new assignments
+	uniqueIDs := dedupePositiveInts(attachmentIDs)
 	now := time.Now()
-	for _, attachmentID := range attachmentIDs {
-		_, err = db.Exec(database.ConvertPlaceholders(`
+	for _, attachmentID := range uniqueIDs {
+		_, err = tx.Exec(database.ConvertPlaceholders(`
 			INSERT INTO standard_template_attachment
 				(standard_attachment_id, standard_template_id, create_time, create_by, change_time, change_by)
 			VALUES (?, ?, ?, ?, ?, ?)
@@ -525,7 +561,7 @@ func SetTemplateAttachments(templateID int, attachmentIDs []int, userID int) err
 		}
 	}
 
-	return nil
+	return tx.Commit()
 }
 
 // TemplateExport represents a single template for YAML export.
@@ -554,7 +590,7 @@ func ExportTemplate(id int) (*TemplateExport, error) {
 		return nil, err
 	}
 	if template == nil {
-		return nil, fmt.Errorf("template not found")
+		return nil, errTemplateNotFound
 	}
 
 	export := &TemplateExport{
@@ -569,14 +605,14 @@ func ExportTemplate(id int) (*TemplateExport, error) {
 	// Get queue names
 	queueIDs, err := GetTemplateQueues(id)
 	if err == nil && len(queueIDs) > 0 {
-		db, _ := database.GetDB() //nolint:errcheck // Graceful degradation
-		for _, qid := range queueIDs {
-			var queueName string
-			err := db.QueryRow(database.ConvertPlaceholders(
-				`SELECT name FROM queue WHERE id = ?`,
-			), qid).Scan(&queueName)
-			if err == nil {
-				export.Queues = append(export.Queues, queueName)
+		if db, dbErr := database.GetDB(); dbErr == nil && db != nil {
+			for _, qid := range queueIDs {
+				var queueName string
+				if err := db.QueryRow(database.ConvertPlaceholders(
+					`SELECT name FROM queue WHERE id = ?`,
+				), qid).Scan(&queueName); err == nil {
+					export.Queues = append(export.Queues, queueName)
+				}
 			}
 		}
 	}
@@ -584,14 +620,14 @@ func ExportTemplate(id int) (*TemplateExport, error) {
 	// Get attachment names
 	attachmentIDs, err := GetTemplateAttachments(id)
 	if err == nil && len(attachmentIDs) > 0 {
-		db, _ := database.GetDB() //nolint:errcheck // Graceful degradation
-		for _, aid := range attachmentIDs {
-			var attachmentName string
-			err := db.QueryRow(database.ConvertPlaceholders(
-				`SELECT name FROM standard_attachment WHERE id = ?`,
-			), aid).Scan(&attachmentName)
-			if err == nil {
-				export.Attachments = append(export.Attachments, attachmentName)
+		if db, dbErr := database.GetDB(); dbErr == nil && db != nil {
+			for _, aid := range attachmentIDs {
+				var attachmentName string
+				if err := db.QueryRow(database.ConvertPlaceholders(
+					`SELECT name FROM standard_attachment WHERE id = ?`,
+				), aid).Scan(&attachmentName); err == nil {
+					export.Attachments = append(export.Attachments, attachmentName)
+				}
 			}
 		}
 	}
@@ -638,6 +674,7 @@ func ImportTemplates(data []byte, overwrite bool, userID int) (imported int, ski
 	}
 
 	for _, te := range exportFile.Templates {
+		te.Name = strings.TrimSpace(te.Name)
 		if te.Name == "" {
 			errors = append(errors, "Skipped template with empty name")
 			skipped++
@@ -673,9 +710,9 @@ func ImportTemplates(data []byte, overwrite bool, userID int) (imported int, ski
 
 		var templateID int
 		if exists && overwrite {
-			// Get existing ID
+			// Get existing ID (case-insensitive to match CheckTemplateNameExists)
 			err := db.QueryRow(database.ConvertPlaceholders(
-				`SELECT id FROM standard_template WHERE name = ?`,
+				`SELECT id FROM standard_template WHERE LOWER(name) = LOWER(?)`,
 			), te.Name).Scan(&templateID)
 			if err != nil {
 				errors = append(errors, fmt.Sprintf("Error finding template '%s': %v", te.Name, err))
@@ -1064,7 +1101,7 @@ func handleUpdateTemplateAssociations(
 	var ids []int
 	if err := c.Request.ParseForm(); err == nil {
 		for _, idStr := range c.Request.Form[formKey] {
-			if aid, err := strconv.Atoi(idStr); err == nil {
+			if aid, err := strconv.Atoi(strings.TrimSpace(idStr)); err == nil && aid > 0 {
 				ids = append(ids, aid)
 			}
 		}
@@ -1214,12 +1251,12 @@ func parseTemplateForm(c *gin.Context) (*StandardTemplate, error) {
 	}
 
 	// Parse valid_id
-	if validStr := c.Request.FormValue("valid_id"); validStr != "" {
-		if v, err := strconv.Atoi(validStr); err == nil {
-			t.ValidID = v
-		} else {
-			t.ValidID = 1
+	if validStr := strings.TrimSpace(c.Request.FormValue("valid_id")); validStr != "" {
+		v, err := strconv.Atoi(validStr)
+		if err != nil || !isValidStandardValidID(v) {
+			return nil, fmt.Errorf("invalid valid_id")
 		}
+		t.ValidID = v
 	} else {
 		t.ValidID = 1
 	}
@@ -1237,6 +1274,10 @@ func handleExportStandardTemplate(c *gin.Context) {
 	}
 
 	template, err := ExportTemplate(id)
+	if errors.Is(err, errTemplateNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Template not found"})
+		return
+	}
 	if err != nil {
 		log.Printf("standard template export %d: %v", id, err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to export template"})
@@ -1255,8 +1296,10 @@ func handleExportStandardTemplate(c *gin.Context) {
 		return
 	}
 
-	filename := fmt.Sprintf("template_%s.yaml", strings.ReplaceAll(strings.ToLower(template.Name), " ", "_"))
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
+	safeName := sanitizeAttachmentFilename(strings.ReplaceAll(strings.ToLower(template.Name), " ", "_"))
+	filename := fmt.Sprintf("template_%s.yaml", safeName)
+	c.Header("Content-Disposition", contentDisposition("attachment", filename))
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", "application/x-yaml")
 	c.Data(http.StatusOK, "application/x-yaml", data)
 }
@@ -1277,7 +1320,8 @@ func handleExportAllStandardTemplates(c *gin.Context) {
 	}
 
 	filename := fmt.Sprintf("templates_export_%s.yaml", time.Now().Format("20060102_150405"))
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filename))
+	c.Header("Content-Disposition", contentDisposition("attachment", filename))
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Type", "application/x-yaml")
 	c.Data(http.StatusOK, "application/x-yaml", data)
 }
@@ -1312,10 +1356,17 @@ func handleImportStandardTemplates(c *gin.Context) {
 	}
 	defer f.Close()
 
-	data := make([]byte, file.Size)
-	_, err = f.Read(data)
+	data, err := io.ReadAll(io.LimitReader(f, maxTemplateImportBytes+1))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read file content"})
+		return
+	}
+	if len(data) > maxTemplateImportBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Import file exceeds 10 MiB limit"})
+		return
+	}
+	if len(data) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Uploaded file is empty"})
 		return
 	}
 

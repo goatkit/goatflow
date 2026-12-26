@@ -20,6 +20,7 @@ var ErrSubscriptionOwnedByOther = errors.New("push subscription endpoint already
 // SaveSubscription stores or updates a push subscription. An endpoint
 // already owned by another user is rejected instead of reassigned.
 func SaveSubscription(ctx context.Context, db *sql.DB, userID int, userType, endpoint, p256dh, auth string) error {
+	endpoint = strings.TrimSpace(endpoint)
 	if err := ValidateEndpoint(endpoint); err != nil {
 		return err
 	}
@@ -69,6 +70,7 @@ func SaveSubscription(ctx context.Context, db *sql.DB, userID int, userType, end
 
 // DeleteSubscriptionByEndpoint removes a push subscription by endpoint URL.
 func DeleteSubscriptionByEndpoint(ctx context.Context, db *sql.DB, endpoint string) error {
+	endpoint = strings.TrimSpace(endpoint)
 	_, err := db.ExecContext(ctx, database.ConvertPlaceholders(`DELETE FROM gk_push_subscription WHERE endpoint = ?`), endpoint)
 	if err != nil {
 		return fmt.Errorf("delete push subscription: %w", err)
@@ -79,6 +81,7 @@ func DeleteSubscriptionByEndpoint(ctx context.Context, db *sql.DB, endpoint stri
 // DeleteUserSubscription removes the caller's own push subscription for an
 // endpoint. A subscription owned by another user is left untouched.
 func DeleteUserSubscription(ctx context.Context, db *sql.DB, userID int, userType, endpoint string) error {
+	endpoint = strings.TrimSpace(endpoint)
 	_, err := db.ExecContext(ctx, database.ConvertPlaceholders(
 		`DELETE FROM gk_push_subscription WHERE endpoint = ? AND user_id = ? AND user_type = ?`),
 		endpoint, userID, userType)

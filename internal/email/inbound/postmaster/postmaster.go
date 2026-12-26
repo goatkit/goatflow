@@ -3,6 +3,7 @@ package postmaster
 
 import (
 	"context"
+	"errors"
 
 	"github.com/goatkit/goatflow/internal/email/inbound/filters"
 	"github.com/goatkit/goatflow/internal/platform/email/inbound/connector"
@@ -29,6 +30,12 @@ type Service struct {
 
 // Handle implements connector.Handler by running the filter chain then processor.
 func (s Service) Handle(ctx context.Context, msg *connector.FetchedMessage) error {
+	if msg == nil {
+		return errors.New("postmaster: message required")
+	}
+	if s.Handler == nil {
+		return errors.New("postmaster: processor unavailable")
+	}
 	ctxMsg := &filters.MessageContext{
 		Account:     msg.AccountSnapshot(),
 		Message:     msg,
