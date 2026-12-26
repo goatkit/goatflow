@@ -48,6 +48,9 @@ func NewSchemaDiscovery(db *sql.DB) *SchemaDiscovery {
 
 // GetTables retrieves all tables from the database.
 func (sd *SchemaDiscovery) GetTables() ([]TableInfo, error) {
+	if sd == nil || sd.db == nil {
+		return nil, fmt.Errorf("failed to query tables: database not initialized")
+	}
 	var query string
 	if database.IsMySQL() {
 		query = database.ConvertPlaceholders(`
@@ -94,6 +97,9 @@ func (sd *SchemaDiscovery) GetTables() ([]TableInfo, error) {
 
 // GetTableColumns retrieves column information for a specific table.
 func (sd *SchemaDiscovery) GetTableColumns(tableName string) ([]ColumnInfo, error) {
+	if sd == nil || sd.db == nil {
+		return nil, fmt.Errorf("failed to query columns: database not initialized")
+	}
 	var query string
 	if database.IsMySQL() {
 		query = database.ConvertPlaceholders(`
@@ -193,6 +199,9 @@ func (sd *SchemaDiscovery) GetTableColumns(tableName string) ([]ColumnInfo, erro
 
 // GetTableConstraints retrieves constraint information for a table.
 func (sd *SchemaDiscovery) GetTableConstraints(tableName string) ([]ConstraintInfo, error) {
+	if sd == nil || sd.db == nil {
+		return nil, fmt.Errorf("failed to query constraints: database not initialized")
+	}
 	schemaExpr := "current_schema()"
 	if database.IsMySQL() {
 		schemaExpr = "DATABASE()"

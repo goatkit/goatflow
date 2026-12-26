@@ -118,7 +118,13 @@ func importOrder(tables []tablePlan, schema targetSchema) ([]tablePlan, error) {
 			}
 			ready := true
 			if p.name != "users" {
-				for _, ref := range schema[p.name].refs {
+				// A plan table absent from the target schema has no known
+				// foreign keys; treat it as ready rather than deref nil.
+				var refs map[string]string
+				if tt := schema[p.name]; tt != nil {
+					refs = tt.refs
+				}
+				for _, ref := range refs {
 					if ref != p.name && ref != "users" && pending[ref] {
 						ready = false
 						break

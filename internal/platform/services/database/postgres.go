@@ -22,8 +22,15 @@ type PostgresService struct {
 	metrics *registry.ServiceMetrics
 }
 
+// postgresOpenSQL opens a *sql.DB; a package-level seam so tests can substitute
+// a mock driver without a live PostgreSQL server.
+var postgresOpenSQL = tracing.OpenSQL
+
 // NewPostgresService creates a new PostgreSQL service instance.
 func NewPostgresService(config *registry.ServiceConfig) (DatabaseService, error) {
+	if config == nil {
+		return nil, fmt.Errorf("service configuration cannot be nil")
+	}
 	return &PostgresService{
 		config: config,
 		health: &registry.ServiceHealth{
@@ -48,7 +55,7 @@ func (s *PostgresService) Connect(ctx context.Context) error {
 
 	connStr := buildPostgresConnectionString(cfg)
 
-	db, err := tracing.OpenSQL("postgres", connStr)
+	db, err := postgresOpenSQL("postgres", connStr)
 	if err != nil {
 		s.mu.Lock()
 		s.health.Status = registry.StatusUnhealthy

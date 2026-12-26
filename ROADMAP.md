@@ -4,7 +4,7 @@ Current status, upcoming releases, and future plans for GoatFlow. Full release h
 
 ## 🚀 Current Status
 
-**Version**: 0.20.0 (released 2026-12-21). Previous release: 0.11.2 (2026-12-06).
+**Version**: 0.20.0 (released 2026-12-26). Previous release: 0.11.2 (2026-12-06).
 
 0.20.0 theme: OTRS-compatible core process engine (YAML import/export, agent and customer activity dialogs, conditional transitions, automated actions, multi-stage pipelines replacing `goatkit-workflows`, per-step SLAs, ticket templates), first-party Process Designer WASM plugin (forms + visual drag-and-drop SVG canvas) and Calendar & Appointments WASM plugin, security hardening & performance (general authenticated API rate limiting, OWASP Top 10 fixes, OpenTelemetry tracing, circuit breakers, 1000-VU k6 baseline, Go 1.26.12 & dependency updates), full 163-endpoint OpenAPI 3.0 coverage, and Playwright full-page coverage.
 
@@ -296,7 +296,7 @@ Performance and observability:
 
 #### 0.13.0 - Documentation and quality
 
-- [x] API reference (OpenAPI 3.0) for every v1 endpoint — [api/openapi.yaml](api/openapi.yaml) (`163` operations, version `0.13.0`), [api/openapi.bundle.yaml](api/openapi.bundle.yaml), `TestOpenAPISpecMatchesRoutes`, `make openapi-lint` in CI
+- [x] API reference (OpenAPI 3.0) for every v1 endpoint — [api/openapi.yaml](api/openapi.yaml) (`163` operations, version `0.20.0`), [api/openapi.bundle.yaml](api/openapi.bundle.yaml), `TestOpenAPISpecMatchesRoutes`, `make openapi-lint` in CI
 - [x] Administrator guide with best practices — [docs/admin-guide/README.md](docs/admin-guide/README.md), [docs/admin-guide/BEST_PRACTICES.md](docs/admin-guide/BEST_PRACTICES.md)
 - [x] Troubleshooting guide with common issues — [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 - [x] Plugin development guide (custom fields, UIs, enterprise plugin patterns) — [docs/plugins/ADVANCED_PATTERNS.md](docs/plugins/ADVANCED_PATTERNS.md), [docs/plugins/AUTHOR_GUIDE.md](docs/plugins/AUTHOR_GUIDE.md), [docs/PLUGIN_PLATFORM.md](docs/PLUGIN_PLATFORM.md)
@@ -418,7 +418,7 @@ Enterprise plugins are paid, reusable horizontal capabilities built on GoatKit c
 |---------|------|--------|-------|
 | 1.0.0 | — | 🔮 Future | Production Release (the 1.0.0-rc, once it has held up) |
 | 1.0.0-rc | — | 🔮 Future | Release candidate: OTRS module check, third-party audit fixes, 85% coverage, chaos tests |
-| 0.20.0 | Unreleased | 🚧 In review | Process designer plugin, visual (consolidates 0.12.0–0.20.0 milestones) |
+| 0.20.0 | Dec 2026 | 🚀 Current | Process designer plugin, visual (consolidates 0.12.0–0.20.0 milestones) |
 | 0.19.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process designer plugin, basic |
 | 0.18.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process SLAs and templates |
 | 0.17.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process transitions and actions; goatkit-workflows into core |

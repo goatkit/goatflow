@@ -31,6 +31,9 @@ type MySQLService struct {
 
 // NewMySQLService creates a new MySQL service instance.
 func NewMySQLService(config *registry.ServiceConfig) (DatabaseService, error) {
+	if config == nil {
+		return nil, fmt.Errorf("service configuration cannot be nil")
+	}
 	return &MySQLService{
 		config: config,
 		health: &registry.ServiceHealth{

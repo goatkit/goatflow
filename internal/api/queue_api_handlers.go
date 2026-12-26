@@ -197,6 +197,13 @@ func HandleAPIQueueStatus(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
 		return
 	}
+	// queue.valid_id is a foreign key into the seeded `valid` lookup
+	// (1=valid, 2=invalid, 3=invalid-temporarily); 0 and other values
+	// violate the FK and would surface as a 500.
+	if req.ValidID < 1 || req.ValidID > 3 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid valid_id: must be 1, 2 or 3"})
+		return
+	}
 
 	db, err := database.GetDB()
 	if err != nil {

@@ -121,6 +121,9 @@ func (p *oidcProvider) Authenticate(ctx context.Context, username, password stri
 
 // GetUser looks up a user by identifier (email or login).
 func (p *oidcProvider) GetUser(ctx context.Context, identifier string) (*models.User, error) {
+	if p.userRepo == nil {
+		return nil, fmt.Errorf("user repository not available")
+	}
 	return p.userRepo.GetByLogin(identifier)
 }
 

@@ -37,6 +37,13 @@ func NewRepositoryWithDB(db *sql.DB) *Repository {
 	return &Repository{db: db}
 }
 
+func (r *Repository) errNoDB() error {
+	if r == nil || r.db == nil {
+		return fmt.Errorf("database not initialized")
+	}
+	return nil
+}
+
 // --- Recycle Bin ---
 
 // AddToRecycleBin adds an entry to the recycle bin.
@@ -46,6 +53,9 @@ func (r *Repository) AddToRecycleBin(entry *RecycleBinEntry) (int64, error) {
 
 // AddToRecycleBinCtx adds an entry through q (a *sql.DB or *sql.Tx).
 func (r *Repository) AddToRecycleBinCtx(ctx context.Context, q querier, entry *RecycleBinEntry) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, fmt.Errorf("add to recycle bin: database not initialized")
+	}
 	query := database.ConvertPlaceholders(`
 		INSERT INTO gk_recycle_bin (entity_type, entity_id, entity_name, deleted_by, deleted_at, expires_at, org_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
@@ -69,6 +79,9 @@ func (r *Repository) AddToRecycleBinCtx(ctx context.Context, q querier, entry *R
 
 // ListRecycleBin lists entries in the recycle bin, optionally filtered by entity type.
 func (r *Repository) ListRecycleBin(entityType string, orgID int64) ([]RecycleBinEntry, error) {
+	if err := r.errNoDB(); err != nil {
+		return nil, err
+	}
 	query := "SELECT id, entity_type, entity_id, entity_name, deleted_by, deleted_at, expires_at, org_id FROM gk_recycle_bin"
 	var args []any
 	var conditions []string
@@ -123,6 +136,9 @@ func (r *Repository) GetRecycleBinEntry(entityType string, entityID int64, orgID
 // GetRecycleBinEntryCtx is GetRecycleBinEntry through q (a *sql.DB or
 // *sql.Tx), so Restore can re-check the entry inside its transaction.
 func (r *Repository) GetRecycleBinEntryCtx(ctx context.Context, q querier, entityType string, entityID int64, orgID int64) (*RecycleBinEntry, error) {
+	if q == nil {
+		return nil, fmt.Errorf("get recycle bin entry: database not initialized")
+	}
 	query := "SELECT id, entity_type, entity_id, entity_name, deleted_by, deleted_at, expires_at, org_id FROM gk_recycle_bin WHERE entity_type = ? AND entity_id = ?"
 	args := []any{entityType, entityID}
 	if orgID > 0 {
@@ -153,6 +169,9 @@ func (r *Repository) RemoveFromRecycleBin(entityType string, entityID int64, org
 
 // RemoveFromRecycleBinCtx is RemoveFromRecycleBin through q (a *sql.DB or *sql.Tx).
 func (r *Repository) RemoveFromRecycleBinCtx(ctx context.Context, q querier, entityType string, entityID int64, orgID int64) error {
+	if q == nil {
+		return fmt.Errorf("remove from recycle bin: database not initialized")
+	}
 	query := "DELETE FROM gk_recycle_bin WHERE entity_type = ? AND entity_id = ?"
 	args := []any{entityType, entityID}
 	if orgID > 0 {
@@ -173,6 +192,9 @@ func (r *Repository) RemoveFromRecycleBinCtx(ctx context.Context, q querier, ent
 
 // ListExpired returns recycle bin entries that have passed their expiry date.
 func (r *Repository) ListExpired() ([]RecycleBinEntry, error) {
+	if err := r.errNoDB(); err != nil {
+		return nil, err
+	}
 	query := database.ConvertPlaceholders(
 		"SELECT id, entity_type, entity_id, entity_name, deleted_by, deleted_at, expires_at, org_id FROM gk_recycle_bin WHERE expires_at IS NOT NULL AND expires_at < ?")
 	rows, err := r.db.Query(query, time.Now())
@@ -202,6 +224,9 @@ func (r *Repository) LogDeletion(entry *DeletionLog) error {
 
 // LogDeletionCtx writes a tombstone through q (a *sql.DB or *sql.Tx).
 func (r *Repository) LogDeletionCtx(ctx context.Context, q querier, entry *DeletionLog) error {
+	if q == nil {
+		return fmt.Errorf("log deletion: database not initialized")
+	}
 	query := database.ConvertPlaceholders(`
 		INSERT INTO gk_deletion_log (entity_type, entity_id, action, deleted_by, deleted_at, org_id, reason)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -217,6 +242,9 @@ func (r *Repository) LogDeletionCtx(ctx context.Context, q querier, entry *Delet
 
 // GetDeletionLog retrieves deletion history for an entity.
 func (r *Repository) GetDeletionLog(entityType string, entityID int64) ([]DeletionLog, error) {
+	if err := r.errNoDB(); err != nil {
+		return nil, err
+	}
 	query := database.ConvertPlaceholders(
 		"SELECT id, entity_type, entity_id, action, deleted_by, deleted_at, org_id, reason FROM gk_deletion_log WHERE entity_type = ? AND entity_id = ? ORDER BY deleted_at DESC")
 	rows, err := r.db.Query(query, entityType, entityID)
@@ -247,6 +275,9 @@ func (r *Repository) AnonymiseEntity(entityType string, entityID int64) error {
 // AnonymiseEntityCtx anonymises through q (a *sql.DB or *sql.Tx), matching
 // each field on its own key column (customer_id for customer_company).
 func (r *Repository) AnonymiseEntityCtx(ctx context.Context, q querier, entityType string, entityID int64) error {
+	if q == nil {
+		return fmt.Errorf("anonymise: database not initialized")
+	}
 	fields, ok := AnonymiseConfig[entityType]
 	if !ok || len(fields) == 0 {
 		return nil // No PII to anonymise for this entity type.

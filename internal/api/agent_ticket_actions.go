@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -254,7 +255,7 @@ func handleAgentTicketReply(db *sql.DB) gin.HandlerFunc {
 
 		ticketRepo := repository.NewTicketRepository(db)
 		if _, err := ticketRepo.GetByID(uint(tid)); err != nil {
-			if err == sql.ErrNoRows {
+			if errors.Is(err, sql.ErrNoRows) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "Ticket not found"})
 			} else {
 				log.Printf("Error loading ticket %s before reply: %v", ticketID, err)

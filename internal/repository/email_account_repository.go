@@ -197,7 +197,6 @@ func (r *EmailAccountRepository) Update(account *models.EmailAccount) error {
 		WHERE id = ?`)
 
 	_, err := r.db.Exec(query,
-		acct.ID,
 		acct.Login,
 		acct.PasswordEncrypted,
 		acct.Host,
@@ -209,6 +208,7 @@ func (r *EmailAccountRepository) Update(account *models.EmailAccount) error {
 		validID,
 		now,
 		updatedBy,
+		acct.ID,
 	)
 
 	if err != nil {

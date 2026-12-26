@@ -21,7 +21,7 @@ info:
 
     Every path and HTTP method here is checked bidirectionally against the
     production Gin router by `TestOpenAPISpecMatchesRoutes` (internal/api).
-  version: 0.13.0
+  version: 0.20.0
   contact:
     name: GoatFlow Team
     url: https://github.com/goatkit/goatflow

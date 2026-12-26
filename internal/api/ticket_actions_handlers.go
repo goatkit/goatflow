@@ -697,6 +697,26 @@ func handleUpdateTicketPriority(c *gin.Context) {
 
 	repo := repository.NewTicketRepository(db)
 	tid, _ := strconv.Atoi(ticketID) //nolint:errcheck // Validated above
+	if _, err := repo.GetByID(uint(tid)); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Ticket not found"})
+		} else {
+			log.Printf("handleUpdateTicketPriority: loading ticket %d: %v", tid, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update priority"})
+		}
+		return
+	}
+	var priorityExists bool
+	if err := db.QueryRow(database.ConvertPlaceholders(
+		"SELECT EXISTS(SELECT 1 FROM ticket_priority WHERE id = ?)"), pid).Scan(&priorityExists); err != nil {
+		log.Printf("handleUpdateTicketPriority: checking priority %d: %v", pid, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update priority"})
+		return
+	}
+	if !priorityExists {
+		c.JSON(http.StatusNotFound, gin.H{"error": "priority not found"})
+		return
+	}
 	if err := repo.UpdatePriority(uint(tid), uint(pid), userID); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update priority"})
 		return

@@ -129,6 +129,9 @@ func (p *DatabaseAuthProvider) Priority() int {
 
 // authenticateCustomerUser authenticates a customer user from the customer_user table.
 func (p *DatabaseAuthProvider) authenticateCustomerUser(ctx context.Context, hasher *PasswordHasher, username, password string) (*platformmodels.User, error) {
+	if p.db == nil {
+		return nil, ErrUserNotFound
+	}
 	// Query customer_user table - allow login by username OR email
 	var login, email, customerID, firstName, lastName, pw string
 	var validID int

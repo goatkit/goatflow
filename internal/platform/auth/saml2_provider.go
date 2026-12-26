@@ -432,8 +432,14 @@ func parsePrivateKey(pemBytes []byte) (crypto.Signer, error) {
 		return nil, fmt.Errorf("invalid PEM data for private key")
 	}
 
-	switch strings.ToLower(block.Headers["Type"]) {
-	case "ec private key", "private key":
+	// Standard PEM blocks carry the kind in block.Type, not in a header;
+	// fall back to the header for non-standard encoders.
+	keyType := strings.ToLower(block.Type)
+	if keyType == "" {
+		keyType = strings.ToLower(block.Headers["Type"])
+	}
+	switch keyType {
+	case "ec private key":
 		key, err := x509.ParseECPrivateKey(block.Bytes)
 		if err != nil {
 			return nil, fmt.Errorf("parse EC private key: %w", err)
@@ -446,15 +452,21 @@ func parsePrivateKey(pemBytes []byte) (crypto.Signer, error) {
 		}
 		return key, nil
 	default:
+		// "PRIVATE KEY" is PKCS#8; a header-only "private key" may still
+		// hold a bare EC key, so fall back to EC before giving up.
 		key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("parse private key (unknown type %q): %w", block.Type, err)
+		if err == nil {
+			signer, ok := key.(crypto.Signer)
+			if !ok {
+				return nil, fmt.Errorf("private key type %T does not support signing", key)
+			}
+			return signer, nil
 		}
-		signer, ok := key.(crypto.Signer)
-		if !ok {
-			return nil, fmt.Errorf("private key type %T does not support signing", key)
+		ecKey, ecErr := x509.ParseECPrivateKey(block.Bytes)
+		if ecErr == nil {
+			return ecKey, nil
 		}
-		return signer, nil
+		return nil, fmt.Errorf("parse private key (type %q): %w", block.Type, err)
 	}
 }
 

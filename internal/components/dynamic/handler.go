@@ -2410,10 +2410,15 @@ func (h *DynamicModuleHandler) buildFilterWhereClause(c *gin.Context, config *Mo
 
 	// Process each configured filter
 	for _, filter := range config.Filters {
-		// Get the filter value from query parameters
+		// Get the filter value from query parameters. Date-range filters
+		// carry their values in _from/_to, so they are not empty when
+		// either bound is present.
 		filterValue := c.Query("filter_" + filter.Field)
-		if filterValue == "" {
+		if filterValue == "" && filter.Type != "date_range" {
 			continue // Skip empty filters
+		}
+		if filter.Type == "date_range" && c.Query("filter_"+filter.Field+"_from") == "" && c.Query("filter_"+filter.Field+"_to") == "" {
+			continue
 		}
 
 		// Add condition based on filter field

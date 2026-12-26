@@ -31,6 +31,9 @@ func NewLookupsRepository(db *sql.DB) *LookupsRepository {
 
 // GetTicketStates fetches all ticket states from the database.
 func (r *LookupsRepository) GetTicketStates(ctx context.Context) ([]LookupItem, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("failed to query ticket states: database not initialized")
+	}
 	// Workflow order by state type NAME (ids differ between installs).
 	query := `
 		SELECT s.id, s.name, s.valid_id, s.type_id
@@ -76,6 +79,9 @@ func (r *LookupsRepository) GetTicketStates(ctx context.Context) ([]LookupItem, 
 
 // GetTicketPriorities fetches all ticket priorities from the database.
 func (r *LookupsRepository) GetTicketPriorities(ctx context.Context) ([]LookupItem, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("failed to query ticket priorities: database not initialized")
+	}
 	query := `
 		SELECT id, name, valid_id
 		FROM ticket_priority
@@ -117,6 +123,9 @@ func (r *LookupsRepository) GetTicketPriorities(ctx context.Context) ([]LookupIt
 
 // GetQueues fetches all queues from the database.
 func (r *LookupsRepository) GetQueues(ctx context.Context) ([]LookupItem, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("failed to query queues: database not initialized")
+	}
 	query := `
 		SELECT id, name, valid_id
 		FROM queue
@@ -149,6 +158,9 @@ func (r *LookupsRepository) GetQueues(ctx context.Context) ([]LookupItem, error)
 
 // GetTicketTypes fetches the valid ticket types (OTRS ticket_type table).
 func (r *LookupsRepository) GetTicketTypes(ctx context.Context) ([]LookupItem, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("failed to query ticket types: database not initialized")
+	}
 	query := `
 		SELECT id, name, valid_id
 		FROM ticket_type

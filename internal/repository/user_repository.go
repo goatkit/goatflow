@@ -207,7 +207,6 @@ func (r *UserRepository) Update(user *models.User) error {
 
 	result, err := r.db.Exec(
 		query,
-		user.ID,
 		user.Login,
 		user.Password,
 		user.Title,
@@ -216,6 +215,7 @@ func (r *UserRepository) Update(user *models.User) error {
 		user.ValidID,
 		user.ChangeTime,
 		user.ChangeBy,
+		user.ID,
 	)
 
 	if err != nil {
