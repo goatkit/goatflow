@@ -105,7 +105,7 @@ func runRemindersJob() string {
 		// channel that fails to deliver stays retryable below.
 		anyEnabled := false
 		for id := range recipients {
-			if p := prefs[id]; p.email || p.push {
+			if p := prefs[id]; p.email || p.push || p.inApp {
 				anyEnabled = true
 				break
 			}
@@ -149,14 +149,20 @@ func runRemindersJob() string {
 			}
 		}
 		// In-app corner reminder deck (#reminder-deck): works in open tabs
-		// without VAPID or SMTP, gated on the client/API by RemindersEnabled.
-		if allIDs := sortedRecipientIDs(recipients); len(allIDs) > 0 {
+		// without VAPID or SMTP, gated per recipient by RemindersEnabled.
+		var inAppIDs []int64
+		for _, id := range sortedRecipientIDs(recipients) {
+			if prefs[id].inApp {
+				inAppIDs = append(inAppIDs, id)
+			}
+		}
+		if len(inAppIDs) > 0 {
 			startRFC := ""
 			if st, ok := normalizeClientTimeInLoc(asString(r["start_time"]), serverLocation()); ok {
 				startRFC = st.UTC().Format(time.RFC3339)
 			}
 			if inAppDelivered, err := sendInAppReminder(
-				allIDs,
+				inAppIDs,
 				apptID,
 				asString(r["title"]),
 				asString(r["calendar_name"]),
@@ -179,22 +185,25 @@ func runRemindersJob() string {
 	return jsonString(map[string]any{"processed": len(rows), "sent": sentCount})
 }
 
-// notificationPrefs holds one recipient's NotificationEmail /
-// NotificationPush switches. Both default to enabled when unset, so
-// existing behaviour is preserved until a user opts out.
+// notificationPrefs holds one recipient's NotificationEmail,
+// NotificationPush, and RemindersEnabled (in-app) switches. All three
+// default to enabled when unset, so existing behaviour is preserved
+// until a user opts out.
 type notificationPrefs struct {
 	email bool
 	push  bool
+	inApp bool
 }
 
 // lookupNotificationPrefs resolves each recipient's channel switches
-// from user_preferences ("1"/"0" under NotificationEmail and
-// NotificationPush). Unset (or unrecognised) values mean enabled.
+// from user_preferences ("1"/"0" under NotificationEmail,
+// NotificationPush, and RemindersEnabled). Unset (or unrecognised)
+// values mean enabled.
 func lookupNotificationPrefs(idSet map[int64]bool) map[int64]notificationPrefs {
 	out := map[int64]notificationPrefs{}
 	for id := range idSet {
 		if id > 0 {
-			out[id] = notificationPrefs{email: true, push: true}
+			out[id] = notificationPrefs{email: true, push: true, inApp: true}
 		}
 	}
 	if len(out) == 0 {
@@ -205,7 +214,10 @@ func lookupNotificationPrefs(idSet map[int64]bool) map[int64]notificationPrefs {
 		ids = append(ids, id)
 	}
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	rows, err := dbQuery("SELECT user_id, preferences_key, preferences_value FROM user_preferences WHERE preferences_key IN (?, ?) AND user_id IN ("+ph+")", append([]any{"NotificationEmail", "NotificationPush"}, ids...)...)
+	rows, err := dbQuery(
+		"SELECT user_id, preferences_key, preferences_value FROM user_preferences WHERE preferences_key IN (?, ?, ?) AND user_id IN ("+ph+")",
+		append([]any{"NotificationEmail", "NotificationPush", "RemindersEnabled"}, ids...)...,
+	)
 	if err != nil {
 		return out
 	}
@@ -217,6 +229,8 @@ func lookupNotificationPrefs(idSet map[int64]bool) map[int64]notificationPrefs {
 				p.email = false
 			case "NotificationPush":
 				p.push = false
+			case "RemindersEnabled":
+				p.inApp = false
 			default:
 				continue
 			}

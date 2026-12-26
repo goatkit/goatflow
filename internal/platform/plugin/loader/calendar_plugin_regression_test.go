@@ -212,6 +212,44 @@ func TestCalendarRegression_ReminderZeroRecipientsNotMarked(t *testing.T) {
 	require.NotEqual(t, "sent", notifyCustom.String, "notify_custom must not be used as a sent flag")
 }
 
+func TestCalendarRegression_ReminderInAppRespectsRemindersEnabled(t *testing.T) {
+	r := seedCalendarReg(t)
+	// Disable in-app reminders for owner; keep email off too so only push (none)
+	// or nothing fires — in-app hub must NOT receive the appointment.
+	for _, kv := range [][2]string{
+		{"RemindersEnabled", "0"},
+		{"NotificationEmail", "0"},
+		{"NotificationPush", "0"},
+	} {
+		_, err := r.db.Exec(database.ConvertPlaceholders(
+			"INSERT INTO user_preferences (user_id, preferences_key, preferences_value) VALUES (?, ?, ?)"),
+			r.ownerID, kv[0], kv[1])
+		require.NoError(t, err)
+	}
+	appt := r.mkAppointment(r.ownerID, map[string]any{
+		"title":                 "Suppressed In-App",
+		"start_time":            time.Now().Add(5 * time.Minute).Format("2006-01-02 15:04:05"),
+		"end_time":              time.Now().Add(45 * time.Minute).Format("2006-01-02 15:04:05"),
+		"notify_before_minutes": 15,
+	})
+	apptID := int64(appt["id"].(float64))
+
+	hub := notifications.GetHub()
+	_ = hub.Consume(int(r.ownerID))
+	r.env.host.popEmails()
+	r.env.callMap("api_run_reminders", map[string]any{"_is_admin": true})
+
+	for _, rem := range hub.Consume(int(r.ownerID)) {
+		if rem.Kind == notifications.ReminderKindCalendar && rem.AppointmentID == apptID {
+			t.Fatalf("disabled RemindersEnabled must not dispatch in-app calendar reminder: %+v", rem)
+		}
+	}
+	var sent sql.NullInt64
+	require.NoError(t, r.db.QueryRow(database.ConvertPlaceholders(
+		"SELECT notify_sent FROM calendar_appointment WHERE id = ?"), apptID).Scan(&sent))
+	require.True(t, sent.Valid && sent.Int64 == 1, "all-channels-disabled appointment must be marked notify_sent=1")
+}
+
 func TestCalendarRegression_DeleteCalendarCrossCalendarChildren(t *testing.T) {
 	r := seedCalendarReg(t)
 	appt := r.mkAppointment(r.ownerID, nil)

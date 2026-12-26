@@ -377,9 +377,13 @@ func handlePendingReminderFeed(c *gin.Context) {
 		return
 	}
 	if !enabled {
+		// Drain any concurrently queued reminders so they do not resurface
+		// later if the user re-enables in-app notifications.
+		_ = notifications.GetHub().Consume(userID)
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"data": gin.H{
+				"enabled":   false,
 				"reminders": []gin.H{},
 			},
 		})
@@ -423,6 +427,7 @@ func handlePendingReminderFeed(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
+			"enabled":   true,
 			"reminders": reminders,
 		},
 	})

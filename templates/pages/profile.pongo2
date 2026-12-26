@@ -105,35 +105,23 @@
                 </div>
             </div>
 
-            <!-- Ticket Reminders Toggle -->
-            <div class="mt-3">
+            <!-- Notifications -->
+            <div class="mt-4" data-section="notifications">
+                <h5 class="text-xs font-semibold uppercase tracking-wider mb-2" style="color: var(--gk-text-muted);">{{ t("settings.notifications")|default:"Notifications" }}</h5>
                 <label class="flex items-center gap-2 cursor-pointer text-sm">
                     <input type="checkbox" id="reminders-enabled" class="rounded"
                            style="accent-color: var(--gk-primary);"
                            checked
                            onchange="handleRemindersToggle(this)">
-                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.reminders_enabled")|default:"Ticket Reminders" }}</span>
+                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.reminders_enabled")|default:"In-app notifications" }}</span>
                 </label>
-                <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.reminders_enabled_help")|default:"Show pending ticket reminder notifications on the dashboard" }}</p>
-            </div>
-
-            <!-- Notifications -->
-            <div class="mt-4" data-section="notifications">
-                <h5 class="text-xs font-semibold uppercase tracking-wider mb-2" style="color: var(--gk-text-muted);">{{ t("settings.notifications")|default:"Notifications" }}</h5>
-                <label class="flex items-center gap-2 cursor-pointer text-sm">
-                    <input type="checkbox" id="notification-email" class="rounded"
-                           style="accent-color: var(--gk-primary);"
-                           checked
-                           onchange="handleNotificationToggle()">
-                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.notification_email")|default:"Email notifications" }}</span>
-                </label>
-                <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.notification_email_help")|default:"Email reminders for appointments and other notifications" }}</p>
+                <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.reminders_enabled_help")|default:"Show reminder cards inside GoatFlow for tickets and calendar appointments" }}</p>
                 <label class="flex items-center gap-2 cursor-pointer text-sm mt-2">
                     <input type="checkbox" id="notification-push" class="rounded"
                            style="accent-color: var(--gk-primary);"
                            checked
                            onchange="handleNotificationToggle()">
-                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.notification_push")|default:"Push notifications" }}</span>
+                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.notification_push")|default:"Browser push notifications" }}</span>
                 </label>
                 <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.notification_push_help")|default:"Browser push notifications for appointments and other notifications" }}</p>
                 <div id="notification-push-browser-row" class="mt-1.5 ml-6 flex flex-wrap items-center gap-2 text-xs">
@@ -148,6 +136,14 @@
                     "unsupported": "{{ t("settings.notification_push_browser_unsupported")|default:"Browser push is unavailable here (requires HTTPS and browser support)." }}",
                     "failed": "{{ t("settings.notification_push_browser_failed")|default:"Could not subscribe this browser for push notifications." }}"
                 }</script>
+                <label class="flex items-center gap-2 cursor-pointer text-sm mt-2">
+                    <input type="checkbox" id="notification-email" class="rounded"
+                           style="accent-color: var(--gk-primary);"
+                           checked
+                           onchange="handleNotificationToggle()">
+                    <span class="gk-form-label" style="margin: 0;">{{ t("settings.notification_email")|default:"Email notifications" }}</span>
+                </label>
+                <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.notification_email_help")|default:"Email reminders for appointments and other notifications" }}</p>
             </div>
 
             <!-- Reset Feature Highlights -->
@@ -311,6 +307,10 @@ function handleRemindersToggle(checkbox) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: checkbox.checked })
+    }).then(function() {
+        if (!checkbox.checked) {
+            window.dispatchEvent(new CustomEvent('goatflow:reminders-disabled'));
+        }
     }).catch(function(e) {
         console.error('Error saving reminders preference:', e);
         checkbox.checked = !checkbox.checked; // Revert on error

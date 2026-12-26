@@ -17,6 +17,7 @@ import (
 	"github.com/goatkit/goatflow/internal/platform/config"
 	"github.com/goatkit/goatflow/internal/platform/database"
 	"github.com/goatkit/goatflow/internal/platform/i18n"
+	"github.com/goatkit/goatflow/internal/platform/notifications"
 	platformservice "github.com/goatkit/goatflow/internal/platform/service"
 	"github.com/goatkit/goatflow/internal/platform/sysconfig"
 	"github.com/goatkit/goatflow/internal/repository"
@@ -557,6 +558,12 @@ func HandleSetRemindersEnabled(c *gin.Context) {
 			"error":   "Failed to save preference",
 		})
 		return
+	}
+
+	if !request.Enabled {
+		// Discard any already-queued in-app reminders so stale cards do not
+		// reappear if the user later re-enables in-app notifications.
+		_ = notifications.GetHub().Consume(userID)
 	}
 
 	c.JSON(http.StatusOK, gin.H{

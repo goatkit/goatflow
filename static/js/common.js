@@ -946,18 +946,22 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             const payload = await response.json().catch(() => null);
-            if (payload?.success && Array.isArray(payload.data?.reminders)) {
-                const newReminders = payload.data.reminders;
-                newReminders.forEach((newR) => {
-                    const newKey = reminderKey(newR);
-                    const existingIndex = currentReminders.findIndex(r => reminderKey(r) === newKey);
-                    if (existingIndex >= 0) {
-                        currentReminders[existingIndex] = newR;
-                    } else {
-                        currentReminders.push(newR);
-                    }
-                });
-                renderReminderDeck();
+            if (payload?.success && payload.data) {
+                if (payload.data.enabled === false) {
+                    dismissAllReminders();
+                } else if (Array.isArray(payload.data.reminders)) {
+                    const newReminders = payload.data.reminders;
+                    newReminders.forEach((newR) => {
+                        const newKey = reminderKey(newR);
+                        const existingIndex = currentReminders.findIndex(r => reminderKey(r) === newKey);
+                        if (existingIndex >= 0) {
+                            currentReminders[existingIndex] = newR;
+                        } else {
+                            currentReminders.push(newR);
+                        }
+                    });
+                    renderReminderDeck();
+                }
             }
             failureCount = 0;
         } catch (err) {
@@ -1001,5 +1005,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (typeof window !== "undefined") {
         window.addEventListener("focus", pollReminders);
+        window.addEventListener("goatflow:reminders-disabled", dismissAllReminders);
     }
 })();

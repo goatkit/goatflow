@@ -163,7 +163,7 @@ func (f *fakeHost) seedUserEmail(id int64, email string) {
 	f.userEmails[id] = email
 }
 
-// seedNotificationPref records a NotificationEmail/NotificationPush
+// seedNotificationPref records a NotificationEmail/NotificationPush/RemindersEnabled
 // preference ("1"/"0") for the user, as the profile settings save it.
 func (f *fakeHost) seedNotificationPref(id int64, key, value string) {
 	f.notifPrefs[fmt.Sprintf("%d|%s", id, key)] = value
@@ -338,9 +338,9 @@ func (f *fakeHost) Query(query string, args ...any) ([]map[string]any, error) {
 			out = append(out, copyRow(tk))
 		}
 		return out, nil
-	case strings.Contains(q, "preferences_key IN (?, ?)"):
+	case strings.Contains(q, "preferences_key IN (?, ?, ?)"):
 		var out []map[string]any
-		keys := []string{asString(args[0]), asString(args[1])}
+		keys := []string{asString(args[0]), asString(args[1]), asString(args[2])}
 		for _, u := range f.users {
 			if intInArgs(asInt64(u["id"]), args) && asInt64(u["valid_id"]) == 1 {
 				for _, k := range keys {

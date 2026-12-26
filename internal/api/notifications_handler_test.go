@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/goatkit/goatflow/internal/platform/notifications"
+	platformservice "github.com/goatkit/goatflow/internal/platform/service"
 )
 
 type stubHub struct {
@@ -111,6 +112,9 @@ func TestHandlePendingReminderFeedReturnsReminders(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected data payload")
 	}
+	if enabled, _ := data["enabled"].(bool); !enabled {
+		t.Fatalf("expected data.enabled=true, got %v", data["enabled"])
+	}
 	reminders, ok := data["reminders"].([]any)
 	if !ok || len(reminders) != 1 {
 		t.Fatalf("expected 1 reminder, got %v", data["reminders"])
@@ -176,5 +180,85 @@ func TestHandlePendingReminderFeedIncludesCalendarReminders(t *testing.T) {
 	rem := body.Data.Reminders[0]
 	if rem["kind"] != notifications.ReminderKindCalendar || rem["appointment_id"] != float64(42) || rem["calendar_name"] != "Fictus" || rem["location"] != "Studio" || rem["url"] != "/calendar" {
 		t.Fatalf("unexpected calendar reminder JSON: %+v", rem)
+	}
+}
+
+func TestHandlePendingReminderFeedDisabledSignalsFalseAndDrainsHub(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := isolatedDB(t)
+	actorID, _ := createIsolatedAgent(t, "remoff")
+	if err := platformservice.NewUserPreferencesService(db).SetRemindersEnabled(actorID, false); err != nil {
+		t.Fatalf("SetRemindersEnabled(false): %v", err)
+	}
+
+	stub := newStubHub()
+	stub.store[actorID] = []notifications.PendingReminder{{
+		Kind:          notifications.ReminderKindCalendar,
+		AppointmentID: 99,
+		Title:         "Stale reminder",
+		CalendarName:  "Fictus",
+		PendingUntil:  time.Now().UTC(),
+	}}
+	prev := notifications.SetHub(stub)
+	defer notifications.SetHub(prev)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/notifications/pending", nil)
+	c.Set("user_id", uint(actorID))
+
+	handlePendingReminderFeed(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Enabled   *bool            `json:"enabled"`
+			Reminders []map[string]any `json:"reminders"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("json parse failed: %v", err)
+	}
+	if !body.Success || body.Data.Enabled == nil || *body.Data.Enabled {
+		t.Fatalf("expected success=true and data.enabled=false, got %+v", body)
+	}
+	if len(body.Data.Reminders) != 0 {
+		t.Fatalf("expected empty reminders while disabled, got %+v", body.Data.Reminders)
+	}
+	if remaining := stub.Consume(actorID); len(remaining) != 0 {
+		t.Fatalf("expected disabled feed poll to drain stale hub entries, got %+v", remaining)
+	}
+}
+
+func TestHandleSetRemindersEnabledFalseDrainsHub(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := isolatedDB(t)
+	actorID, _ := createIsolatedAgent(t, "remdrain")
+	r := preferencesRouter(t, actorID)
+
+	stub := newStubHub()
+	stub.store[actorID] = []notifications.PendingReminder{{
+		Kind:          notifications.ReminderKindCalendar,
+		AppointmentID: 101,
+		Title:         "Queued before disable",
+		CalendarName:  "Fictus",
+		PendingUntil:  time.Now().UTC(),
+	}}
+	prev := notifications.SetHub(stub)
+	defer notifications.SetHub(prev)
+
+	w := adminFuncCall(t, r, "POST", "/api/preferences/reminders", `{"enabled":false}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	enabled, err := platformservice.NewUserPreferencesService(db).GetRemindersEnabled(actorID)
+	if err != nil || enabled {
+		t.Fatalf("expected persisted RemindersEnabled=false, got enabled=%v err=%v", enabled, err)
+	}
+	if remaining := stub.Consume(actorID); len(remaining) != 0 {
+		t.Fatalf("expected disabling in-app reminders to drain hub, got %+v", remaining)
 	}
 }

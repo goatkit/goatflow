@@ -363,19 +363,59 @@ func TestRemindersJobBothChannelsOffMarksSentWithoutDelivery(t *testing.T) {
 	seedDueReminder(t, f)
 	f.seedNotificationPref(7, "NotificationEmail", "0")
 	f.seedNotificationPref(7, "NotificationPush", "0")
+	f.seedNotificationPref(7, "RemindersEnabled", "0")
 	f.pushResult = 1
+	f.inAppResult = 1
 	installFake(t, f)
 	if got := decodeJSONMap(t, runRemindersJob()); got["processed"] != float64(1) || got["sent"] != float64(0) {
-		t.Fatalf("both-off run: %v, want processed=1 sent=0", got)
+		t.Fatalf("all-off run: %v, want processed=1 sent=0", got)
 	}
-	if len(f.emails) != 0 || len(f.pushCalls) != 0 {
-		t.Fatalf("both-off: emails=%d pushCalls=%d, want no delivery attempts", len(f.emails), len(f.pushCalls))
+	if len(f.emails) != 0 || len(f.pushCalls) != 0 || len(f.inAppCalls) != 0 {
+		t.Fatalf("all-off: emails=%d pushCalls=%d inAppCalls=%d, want no delivery attempts", len(f.emails), len(f.pushCalls), len(f.inAppCalls))
 	}
 	if f.appointments[0]["notify_sent"] != int64(1) {
-		t.Fatalf("both-off appointment left retryable forever")
+		t.Fatalf("all-off appointment left retryable forever")
 	}
 	if got := decodeJSONMap(t, runRemindersJob()); got["processed"] != float64(0) {
-		t.Fatalf("both-off appointment retried: %v", got)
+		t.Fatalf("all-off appointment retried: %v", got)
+	}
+}
+
+func TestRemindersJobInAppOnlyWhenEmailAndPushOff(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.seedNotificationPref(7, "NotificationEmail", "0")
+	f.seedNotificationPref(7, "NotificationPush", "0")
+	f.pushResult = 1
+	f.inAppResult = 1
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) {
+		t.Fatalf("in-app-only run: %v, want sent=1", got)
+	}
+	if len(f.emails) != 0 || len(f.pushCalls) != 0 || len(f.inAppCalls) != 1 {
+		t.Fatalf("in-app-only: emails=%d pushCalls=%d inAppCalls=%d, want 0/0/1", len(f.emails), len(f.pushCalls), len(f.inAppCalls))
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("in-app-only delivery did not mark sent")
+	}
+}
+
+func TestRemindersJobInAppOffPushStillFires(t *testing.T) {
+	f := newFakeHost()
+	seedDueReminder(t, f)
+	f.seedNotificationPref(7, "NotificationEmail", "0")
+	f.seedNotificationPref(7, "RemindersEnabled", "0")
+	f.pushResult = 1
+	f.inAppResult = 1
+	installFake(t, f)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(1) {
+		t.Fatalf("in-app-off run: %v, want sent=1 (push only)", got)
+	}
+	if len(f.emails) != 0 || len(f.pushCalls) != 1 || len(f.inAppCalls) != 0 {
+		t.Fatalf("in-app-off: emails=%d pushCalls=%d inAppCalls=%d, want 0/1/0", len(f.emails), len(f.pushCalls), len(f.inAppCalls))
+	}
+	if f.appointments[0]["notify_sent"] != int64(1) {
+		t.Fatalf("in-app-off push delivery did not mark sent")
 	}
 }
 
@@ -385,17 +425,22 @@ func TestRemindersJobPerRecipientPrefs(t *testing.T) {
 	f.seedUser(2, "owner@example.com")
 	f.appointments[0]["resource_id"] = "2"
 	f.seedNotificationPref(7, "NotificationEmail", "0") // creator: push only
-	f.seedNotificationPref(2, "NotificationPush", "0")  // resource: email only
+	f.seedNotificationPref(7, "RemindersEnabled", "0")
+	f.seedNotificationPref(2, "NotificationPush", "0") // resource: email + in-app
 	f.pushResult = 1
+	f.inAppResult = 1
 	installFake(t, f)
-	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(2) {
-		t.Fatalf("per-recipient run: %v, want sent=2", got)
+	if got := decodeJSONMap(t, runRemindersJob()); got["sent"] != float64(3) {
+		t.Fatalf("per-recipient run: %v, want sent=3", got)
 	}
 	if len(f.emails) != 1 || f.emails[0].to != "owner@example.com" {
 		t.Fatalf("per-recipient emails: %+v, want only owner@example.com", f.emails)
 	}
 	if len(f.pushCalls) != 1 || len(f.pushCalls[0].userIDs) != 1 || f.pushCalls[0].userIDs[0] != 7 {
 		t.Fatalf("per-recipient push: %+v, want only user 7", f.pushCalls)
+	}
+	if len(f.inAppCalls) != 1 || len(f.inAppCalls[0].userIDs) != 1 || f.inAppCalls[0].userIDs[0] != 2 {
+		t.Fatalf("per-recipient in-app: %+v, want only user 2", f.inAppCalls)
 	}
 }
 
