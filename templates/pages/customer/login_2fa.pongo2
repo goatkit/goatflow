@@ -225,7 +225,13 @@ async function verifyWithSecurityKey() {
     errorDiv.classList.add('hidden');
 
     try {
-        const begin = await fetch('/api/auth/customer/2fa/webauthn/begin', { method: 'POST' });
+        // Carry the post-login destination through the ceremony.
+        let beginUrl = '/api/auth/customer/2fa/webauthn/begin';
+        const nextInput = document.querySelector('input[name="next"]');
+        if (nextInput && nextInput.value) {
+            beginUrl += '?next=' + encodeURIComponent(nextInput.value);
+        }
+        const begin = await fetch(beginUrl, { method: 'POST' });
         const beginData = await begin.json();
         if (!beginData.success) throw new Error(beginData.error || twoFAI18n.noSecurityKeysRegistered);
 

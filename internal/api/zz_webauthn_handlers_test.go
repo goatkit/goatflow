@@ -244,6 +244,37 @@ func TestWebAuthnSecondStepLoginGates(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
 }
 
+func TestWebAuthnSecondStepLoginBeginCarriesNext(t *testing.T) {
+	userID, login := createIsolatedAgent(t, "zzwaloginnext")
+	r := zzAgentWebAuthnRouter(t, userID)
+	zzInsertCredential(t, service.WebAuthnUserTypeAgent, service.AgentWebAuthnUserKey(userID), "Login key")
+
+	token, err := auth.GetTOTPSessionManager().CreateAgentSession(userID, login, "198.51.100.8", "zz-test-agent")
+	require.NoError(t, err)
+	defer auth.GetTOTPSessionManager().InvalidateSession(token)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/2fa/webauthn/login/begin?next=/calendar", nil)
+	req.RemoteAddr = "198.51.100.8:5555"
+	req.AddCookie(&http.Cookie{Name: "2fa_pending", Value: token})
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	next := findCookie(w.Result().Cookies(), "passkey_next")
+	require.NotNil(t, next, "passkey_next cookie was not set")
+	assert.Equal(t, "/calendar", next.Value)
+	assert.True(t, next.HttpOnly)
+	assert.Equal(t, 300, next.MaxAge)
+
+	// External targets are never stashed.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/2fa/webauthn/login/begin?next=https://evil.example/x", nil)
+	req.RemoteAddr = "198.51.100.8:5555"
+	req.AddCookie(&http.Cookie{Name: "2fa_pending", Value: token})
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Nil(t, findCookie(w.Result().Cookies(), "passkey_next"), "external next must not be stored")
+}
+
 func TestCustomerWebAuthnGatesAndManagement(t *testing.T) {
 	const password = "Customer-Pw-WebAuthn-1!"
 	_, login := zzCreateCustomer(t, "zzwacust", password)

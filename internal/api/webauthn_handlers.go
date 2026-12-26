@@ -178,6 +178,7 @@ func handleWebAuthnLoginBegin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
 		return
 	}
+	storePasskeyNext(c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "options": options})
 }
 
@@ -348,6 +349,7 @@ func handleCustomerWebAuthnLoginBegin(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": err.Error()})
 		return
 	}
+	storePasskeyNext(c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "options": options})
 }
 
@@ -423,17 +425,22 @@ func beginPasskeyLogin(c *gin.Context, userType, cookieName string) {
 		return
 	}
 	httpcookie.SetAuth(c, cookieName, token, 300)
-	// Carry the post-login destination through the ceremony: the finish
-	// handler reads and clears this cookie, so a passkey login from
-	// /login?next=... returns to the requested page, not the landing page.
-	if nextPath := middleware.SafeNextPath(c.Query("next")); nextPath != "" {
-		httpcookie.SetAuth(c, "passkey_next", nextPath, 300)
-	}
+	storePasskeyNext(c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "options": options})
 }
 
-// takePasskeyNext reads and clears the passkey_next cookie set by
-// beginPasskeyLogin, returning the validated post-login destination.
+// storePasskeyNext carries the post-login destination through a security-key
+// ceremony: a validated ?next= from the begin request is stashed in a
+// passkey_next cookie, which the finish handler reads and clears via
+// takePasskeyNext, so the login returns to the requested page.
+func storePasskeyNext(c *gin.Context) {
+	if nextPath := middleware.SafeNextPath(c.Query("next")); nextPath != "" {
+		httpcookie.SetAuth(c, "passkey_next", nextPath, 300)
+	}
+}
+
+// takePasskeyNext reads and clears the passkey_next cookie set by a begin
+// handler, returning the validated post-login destination.
 func takePasskeyNext(c *gin.Context) string {
 	next, err := c.Cookie("passkey_next")
 	httpcookie.SetAuth(c, "passkey_next", "", -1)
