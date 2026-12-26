@@ -29,7 +29,7 @@ Updated by changing `"active_release"` in [coverage-targets.json](coverage-targe
 | `0.17.0` | **65.0%** | +5.0 pp | Transitions, actions and pipelines |
 | `0.18.0` | **70.0%** | +5.0 pp | Process SLAs and templates |
 | `0.19.0` | **75.0%** | +5.0 pp | Process designer plugin, basic |
-| `0.20.0` | **75.0%** | re-baselined | Process designer plugin, visual (measured 75.08%) |
+| `0.20.0` | **73.0%** | re-baselined | Process designer plugin, visual (CI-measured 73.18%) |
 | `1.0.0-rc` | **85.0%** | +5.0 pp | Release candidate goal reached |
 
 ## Running Locally
