@@ -2983,7 +2983,11 @@
       "snoozed": "Adiado",
       "snoozed_until": "Lembrete adiado até",
       "ticket_label": "Chamado",
-      "ticket_reminder": "Lembrete do chamado"
+      "ticket_reminder": "Lembrete do chamado",
+      "calendar_reminder": "Lembrete de calendário",
+      "calendar_label": "Calendário",
+      "open_calendar": "Abrir calendário",
+      "starts_at": "Começa às"
     },
     "settings": "Configurações de Notificação",
     "sound": "Som",
@@ -3684,7 +3688,12 @@
     "your_token": "Seu Token",
     "your_tokens": "Seus Tokens",
     "timezone_help": "Os plugins usam-no para os limites do dia, como o dia em que uma sessão ocorreu. Vazio significa o padrão da instância.",
-    "timezone_detected": "Detetado a partir do seu navegador"
+    "timezone_detected": "Detetado a partir do seu navegador",
+    "notification_push_browser_enable": "Ativar neste navegador",
+    "notification_push_browser_active": "Este navegador está inscrito nas notificações push.",
+    "notification_push_browser_inactive": "Este navegador ainda não está inscrito.",
+    "notification_push_browser_unsupported": "Notificações push indisponíveis aqui (requer HTTPS e suporte do navegador).",
+    "notification_push_browser_failed": "Não foi possível inscrever este navegador nas notificações push."
   },
   "severity": {
     "critical": "Crítico",

@@ -142,10 +142,31 @@ func runRemindersJob() string {
 			}
 		}
 		if len(pushIDs) > 0 {
-			if pushDelivered, err := sendPushNotification(pushIDs, subject, body, "/dashboard"); err != nil {
+			if pushDelivered, err := sendPushNotification(pushIDs, subject, body, "/calendar"); err != nil {
 				writeLog(levelWarn, fmt.Sprintf("reminder push for appointment %d failed: %v", apptID, err))
 			} else {
 				delivered += pushDelivered
+			}
+		}
+		// In-app corner reminder deck (#reminder-deck): works in open tabs
+		// without VAPID or SMTP, gated on the client/API by RemindersEnabled.
+		if allIDs := sortedRecipientIDs(recipients); len(allIDs) > 0 {
+			startRFC := ""
+			if st, ok := normalizeClientTimeInLoc(asString(r["start_time"]), serverLocation()); ok {
+				startRFC = st.UTC().Format(time.RFC3339)
+			}
+			if inAppDelivered, err := sendInAppReminder(
+				allIDs,
+				apptID,
+				asString(r["title"]),
+				asString(r["calendar_name"]),
+				asString(r["location"]),
+				startRFC,
+				"/calendar",
+			); err != nil {
+				writeLog(levelWarn, fmt.Sprintf("in-app reminder for appointment %d failed: %v", apptID, err))
+			} else {
+				delivered += inAppDelivered
 			}
 		}
 		if delivered > 0 {

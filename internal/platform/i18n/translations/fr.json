@@ -2984,7 +2984,11 @@
       "snoozed": "Reporté",
       "snoozed_until": "Rappel reporté jusqu'à",
       "ticket_label": "Ticket",
-      "ticket_reminder": "Rappel de ticket"
+      "ticket_reminder": "Rappel de ticket",
+      "calendar_reminder": "Rappel de calendrier",
+      "calendar_label": "Calendrier",
+      "open_calendar": "Ouvrir le calendrier",
+      "starts_at": "Commence à"
     },
     "settings": "Paramètres de notification",
     "sound": "Son",
@@ -3571,7 +3575,12 @@
     "your_token": "Votre Jeton",
     "your_tokens": "Vos Jetons",
     "timezone_help": "Les plugins l'utilisent pour les limites de journée, par exemple le jour où une session a eu lieu. Vide signifie la valeur par défaut de l'instance.",
-    "timezone_detected": "Détecté depuis votre navigateur"
+    "timezone_detected": "Détecté depuis votre navigateur",
+    "notification_push_browser_enable": "Activer dans ce navigateur",
+    "notification_push_browser_active": "Ce navigateur est abonné aux notifications push.",
+    "notification_push_browser_inactive": "Ce navigateur n'est pas encore abonné.",
+    "notification_push_browser_unsupported": "Les notifications push ne sont pas disponibles ici (nécessite HTTPS et la prise en charge du navigateur).",
+    "notification_push_browser_failed": "Impossible d'abonner ce navigateur aux notifications push."
   },
   "severity": {
     "critical": "Critique",

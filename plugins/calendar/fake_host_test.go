@@ -33,6 +33,17 @@ type execCall struct {
 // schema for the handler flows under test. Queries are dispatched on
 // the SQL text the handlers issue; anything unrecognised fails the
 // test so a handler change cannot silently pass against a stub.
+type sentInApp struct {
+	userIDs       []int64
+	appointmentID int64
+	title         string
+	calendarName  string
+	location      string
+	startTime     string
+	url           string
+	delivered     int
+}
+
 type fakeHost struct {
 	now          time.Time
 	calendars    []map[string]any
@@ -50,9 +61,12 @@ type fakeHost struct {
 	nextApptID int64
 	emails     []sentEmail
 	failEmail  map[string]bool
-	pushCalls  []sentPush
-	pushResult int // delivered count returned by SendPushNotification
-	pushErr    error
+	pushCalls   []sentPush
+	pushResult  int // delivered count returned by SendPushNotification
+	pushErr     error
+	inAppCalls  []sentInApp
+	inAppResult int // delivered count returned by SendInAppReminder
+	inAppErr    error
 	execCalls  []execCall
 }
 
@@ -93,6 +107,23 @@ func (f *fakeHost) SendPushNotification(userIDs []int64, title, body, url string
 	}
 	f.pushCalls = append(f.pushCalls, sentPush{userIDs: append([]int64(nil), userIDs...), title: title, body: body, url: url, delivered: f.pushResult})
 	return f.pushResult, nil
+}
+
+func (f *fakeHost) SendInAppReminder(userIDs []int64, appointmentID int64, title, calendarName, location, startTime, url string) (int, error) {
+	if f.inAppErr != nil {
+		return 0, f.inAppErr
+	}
+	f.inAppCalls = append(f.inAppCalls, sentInApp{
+		userIDs:       append([]int64(nil), userIDs...),
+		appointmentID: appointmentID,
+		title:         title,
+		calendarName:  calendarName,
+		location:      location,
+		startTime:     startTime,
+		url:           url,
+		delivered:     f.inAppResult,
+	})
+	return f.inAppResult, nil
 }
 
 // --- seed helpers (canonical stored forms) ---

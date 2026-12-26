@@ -390,7 +390,12 @@ func handlePendingReminderFeed(c *gin.Context) {
 	items := hub.Consume(userID)
 	reminders := make([]gin.H, 0, len(items))
 	for _, reminder := range items {
-		reminders = append(reminders, gin.H{
+		kind := reminder.Kind
+		if kind == "" {
+			kind = notifications.ReminderKindTicket
+		}
+		entry := gin.H{
+			"kind":               kind,
 			"ticket_id":          reminder.TicketID,
 			"ticket_number":      reminder.TicketNumber,
 			"title":              reminder.Title,
@@ -399,7 +404,20 @@ func handlePendingReminderFeed(c *gin.Context) {
 			"pending_until":      reminder.PendingUntil.UTC().Format(time.RFC3339),
 			"pending_until_unix": reminder.PendingUntil.Unix(),
 			"state_name":         reminder.StateName,
-		})
+		}
+		if reminder.AppointmentID > 0 {
+			entry["appointment_id"] = reminder.AppointmentID
+		}
+		if reminder.CalendarName != "" {
+			entry["calendar_name"] = reminder.CalendarName
+		}
+		if reminder.Location != "" {
+			entry["location"] = reminder.Location
+		}
+		if reminder.URL != "" {
+			entry["url"] = reminder.URL
+		}
+		reminders = append(reminders, entry)
 	}
 
 	c.JSON(http.StatusOK, gin.H{

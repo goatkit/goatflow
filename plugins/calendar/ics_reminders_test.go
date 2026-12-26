@@ -496,3 +496,37 @@ func TestEscalationSyncQueueFilterAndBadField(t *testing.T) {
 		t.Fatalf("wrong escalation appointment: %v", f.appointments)
 	}
 }
+
+func TestRemindersJobDispatchesInAppAndCalendarPushURL(t *testing.T) {
+	f := newFakeHost()
+	f.seedCalendar(1, "Fictus", 1, 2, "{}")
+	f.seedAppointment(42, 1, "2026-01-15 12:15:00", "2026-01-15 12:45:00")
+	f.appointments[0]["title"] = "Boxing Day Sync"
+	f.appointments[0]["create_by"] = int64(2)
+	f.appointments[0]["location"] = "Room A"
+	f.appointments[0]["notify_time"] = "2026-01-15 12:00:00"
+	f.appointments[0]["notify_template"] = "15m"
+	f.appointments[0]["notify_custom_unit_count"] = int64(15)
+	// No email and no VAPID subscriptions: in-app delivery alone must still deliver and mark sent.
+	f.pushResult = 0
+	f.inAppResult = 1
+	installFake(t, f)
+
+	got := decodeJSONMap(t, runRemindersJob())
+	if asInt(got["processed"]) != 1 || asInt(got["sent"]) != 1 {
+		t.Fatalf("reminders run = %v, want processed=1 sent=1", got)
+	}
+	if len(f.pushCalls) != 1 || f.pushCalls[0].url != "/calendar" {
+		t.Fatalf("pushCalls = %+v, want 1 call with url=/calendar", f.pushCalls)
+	}
+	if len(f.inAppCalls) != 1 {
+		t.Fatalf("inAppCalls = %+v, want 1 call", f.inAppCalls)
+	}
+	ic := f.inAppCalls[0]
+	if ic.appointmentID != 42 || ic.title != "Boxing Day Sync" || ic.calendarName != "Fictus" || ic.location != "Room A" || ic.url != "/calendar" {
+		t.Fatalf("unexpected in-app call: %+v", ic)
+	}
+	if asInt(f.appointments[0]["notify_sent"]) != 1 {
+		t.Fatalf("notify_sent = %v, want 1", f.appointments[0]["notify_sent"])
+	}
+}

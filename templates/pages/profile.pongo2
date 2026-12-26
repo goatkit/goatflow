@@ -136,6 +136,18 @@
                     <span class="gk-form-label" style="margin: 0;">{{ t("settings.notification_push")|default:"Push notifications" }}</span>
                 </label>
                 <p class="text-xs mt-1 ml-6" style="color: var(--gk-text-muted);">{{ t("settings.notification_push_help")|default:"Browser push notifications for appointments and other notifications" }}</p>
+                <div id="notification-push-browser-row" class="mt-1.5 ml-6 flex flex-wrap items-center gap-2 text-xs">
+                    <span id="notification-push-status" style="color: var(--gk-text-muted);"></span>
+                    <button type="button" id="notification-push-subscribe-btn" class="hidden px-2.5 py-1 rounded text-xs font-medium transition-colors"
+                            style="background: var(--gk-primary); color: var(--gk-text-inverse, #ffffff);"
+                            onclick="subscribeBrowserPush()">{{ t("settings.notification_push_browser_enable")|default:"Enable in this browser" }}</button>
+                </div>
+                <script id="profile-push-i18n" type="application/json">{
+                    "active": "{{ t("settings.notification_push_browser_active")|default:"This browser is subscribed to push notifications." }}",
+                    "inactive": "{{ t("settings.notification_push_browser_inactive")|default:"This browser is not subscribed yet." }}",
+                    "unsupported": "{{ t("settings.notification_push_browser_unsupported")|default:"Browser push is unavailable here (requires HTTPS and browser support)." }}",
+                    "failed": "{{ t("settings.notification_push_browser_failed")|default:"Could not subscribe this browser for push notifications." }}"
+                }</script>
             </div>
 
             <!-- Reset Feature Highlights -->
@@ -305,6 +317,69 @@ function handleRemindersToggle(checkbox) {
     });
 }
 
+const PROFILE_PUSH_I18N = (function() {
+    try {
+        return JSON.parse(document.getElementById('profile-push-i18n')?.textContent || '{}');
+    } catch (e) {
+        return {};
+    }
+})();
+
+function refreshPushSubscriptionStatus() {
+    const statusEl = document.getElementById('notification-push-status');
+    const btnEl = document.getElementById('notification-push-subscribe-btn');
+    const pushBox = document.getElementById('notification-push');
+    if (!statusEl || !btnEl) return;
+
+    if (!window.GoatFlowPush || !GoatFlowPush.supported()) {
+        statusEl.textContent = PROFILE_PUSH_I18N.unsupported || '';
+        statusEl.style.color = 'var(--gk-text-muted)';
+        btnEl.classList.add('hidden');
+        return;
+    }
+
+    GoatFlowPush.isSubscribed().then(function(subscribed) {
+        if (subscribed) {
+            statusEl.textContent = PROFILE_PUSH_I18N.active || '';
+            statusEl.style.color = 'var(--gk-success)';
+            btnEl.classList.add('hidden');
+        } else {
+            statusEl.textContent = PROFILE_PUSH_I18N.inactive || '';
+            statusEl.style.color = 'var(--gk-warning)';
+            if (pushBox && pushBox.checked) {
+                btnEl.classList.remove('hidden');
+            } else {
+                btnEl.classList.add('hidden');
+            }
+        }
+    }).catch(function() {
+        statusEl.textContent = PROFILE_PUSH_I18N.unsupported || '';
+        statusEl.style.color = 'var(--gk-text-muted)';
+        btnEl.classList.add('hidden');
+    });
+}
+
+function subscribeBrowserPush() {
+    const statusEl = document.getElementById('notification-push-status');
+    const btnEl = document.getElementById('notification-push-subscribe-btn');
+    if (!window.GoatFlowPush || !GoatFlowPush.supported()) {
+        refreshPushSubscriptionStatus();
+        return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    GoatFlowPush.subscribe().then(function() {
+        if (btnEl) btnEl.disabled = false;
+        refreshPushSubscriptionStatus();
+    }).catch(function(e) {
+        console.warn('Browser push subscribe failed:', e);
+        if (btnEl) btnEl.disabled = false;
+        if (statusEl) {
+            statusEl.textContent = PROFILE_PUSH_I18N.failed || '';
+            statusEl.style.color = 'var(--gk-error)';
+        }
+    });
+}
+
 function handleNotificationToggle() {
     const emailBox = document.getElementById('notification-email');
     const pushBox = document.getElementById('notification-push');
@@ -312,6 +387,17 @@ function handleNotificationToggle() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: emailBox.checked, push: pushBox.checked })
+    }).then(function() {
+        if (pushBox.checked && window.GoatFlowPush && GoatFlowPush.supported()) {
+            return GoatFlowPush.isSubscribed().then(function(subscribed) {
+                if (!subscribed) {
+                    subscribeBrowserPush();
+                } else {
+                    refreshPushSubscriptionStatus();
+                }
+            });
+        }
+        refreshPushSubscriptionStatus();
     }).catch(function(e) {
         console.error('Error saving notification preferences:', e);
     });
@@ -477,8 +563,12 @@ document.addEventListener('DOMContentLoaded', function() {
                 document.getElementById('notification-email').checked = data.email !== false;
                 document.getElementById('notification-push').checked = data.push !== false;
             }
+            refreshPushSubscriptionStatus();
         })
-        .catch(e => console.error('Error loading notification preferences:', e));
+        .catch(e => {
+            console.error('Error loading notification preferences:', e);
+            refreshPushSubscriptionStatus();
+        });
 
     // Store original profile values. Preferences fetched above keep their
     // stored value: the time zone field may already show the browser's zone,

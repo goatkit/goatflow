@@ -2984,7 +2984,11 @@
       "snoozed": "已延后",
       "snoozed_until": "提醒推迟至",
       "ticket_label": "工单",
-      "ticket_reminder": "工单提醒"
+      "ticket_reminder": "工单提醒",
+      "calendar_reminder": "日历提醒",
+      "calendar_label": "日历",
+      "open_calendar": "打开日历",
+      "starts_at": "开始时间"
     },
     "settings": "通知设置",
     "sound": "声音",
@@ -3571,7 +3575,12 @@
     "your_token": "您的令牌",
     "your_tokens": "您的令牌",
     "timezone_help": "插件用它来确定日期边界，例如会话发生的日期。留空表示使用实例默认值。",
-    "timezone_detected": "从您的浏览器检测到"
+    "timezone_detected": "从您的浏览器检测到",
+    "notification_push_browser_enable": "在此浏览器中启用",
+    "notification_push_browser_active": "此浏览器已订阅推送通知。",
+    "notification_push_browser_inactive": "此浏览器尚未订阅。",
+    "notification_push_browser_unsupported": "此环境不支持浏览器推送（需要 HTTPS 和浏览器支持）。",
+    "notification_push_browser_failed": "无法为此浏览器订阅推送通知。"
   },
   "severity": {
     "critical": "紧急",

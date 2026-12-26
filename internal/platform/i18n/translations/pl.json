@@ -2984,7 +2984,11 @@
       "snoozed": "Odłożone",
       "snoozed_until": "Przypomnienie odłożone do",
       "ticket_label": "Zgłoszenie",
-      "ticket_reminder": "Przypomnienie o zgłoszeniu"
+      "ticket_reminder": "Przypomnienie o zgłoszeniu",
+      "calendar_reminder": "Przypomnienie z kalendarza",
+      "calendar_label": "Kalendarz",
+      "open_calendar": "Otwórz kalendarz",
+      "starts_at": "Rozpoczyna się o"
     },
     "settings": "Ustawienia powiadomień",
     "sound": "Dźwięk",
@@ -3685,7 +3689,12 @@
     "your_token": "Twój token",
     "your_tokens": "Twoje tokeny",
     "timezone_help": "Wtyczki używają jej do granic dnia, na przykład dnia, w którym odbyła się sesja. Puste oznacza domyślne ustawienie instancji.",
-    "timezone_detected": "Wykryta z Twojej przeglądarki"
+    "timezone_detected": "Wykryta z Twojej przeglądarki",
+    "notification_push_browser_enable": "Włącz w tej przeglądarce",
+    "notification_push_browser_active": "Ta przeglądarka jest zapisana na powiadomienia push.",
+    "notification_push_browser_inactive": "Ta przeglądarka nie jest jeszcze zapisana.",
+    "notification_push_browser_unsupported": "Powiadomienia push są tu niedostępne (wymagają HTTPS i wsparcia przeglądarki).",
+    "notification_push_browser_failed": "Nie udało się zapisać tej przeglądarki na powiadomienia push."
   },
   "severity": {
     "critical": "Krytyczny",

@@ -3012,7 +3012,11 @@
       "snoozed": "ملتوی",
       "snoozed_until": "یاد دہانی اس وقت تک ملتوی",
       "ticket_label": "ٹکٹ",
-      "ticket_reminder": "ٹکٹ یاد دہانی"
+      "ticket_reminder": "ٹکٹ یاد دہانی",
+      "calendar_reminder": "کیلنڈر یاد دہانی",
+      "calendar_label": "کیلنڈر",
+      "open_calendar": "کیلنڈر کھولیں",
+      "starts_at": "شروع ہونے کا وقت"
     },
     "settings": "اطلاعات کی ترتیبات",
     "sound": "آواز",
@@ -3599,7 +3603,12 @@
     "your_token": "آپ کا ٹوکن",
     "your_tokens": "آپ کے ٹوکنز",
     "timezone_help": "پلگ اِنز اسے دن کی حدود کے لیے استعمال کرتے ہیں، جیسے وہ دن جس روز سیشن ہوا۔ خالی کا مطلب انسٹینس کی طے شدہ ترتیب ہے۔",
-    "timezone_detected": "آپ کے براؤزر سے شناخت کیا گیا"
+    "timezone_detected": "آپ کے براؤزر سے شناخت کیا گیا",
+    "notification_push_browser_enable": "اس براؤزر میں فعال کریں",
+    "notification_push_browser_active": "یہ براؤزر پش اطلاعات کے لیے سبسکرائب ہے۔",
+    "notification_push_browser_inactive": "یہ براؤزر ابھی تک سبسکرائب نہیں ہے۔",
+    "notification_push_browser_unsupported": "یہاں براؤزر پش دستیاب نہیں ہے (HTTPS اور براؤزر سپورٹ درکار ہے)۔",
+    "notification_push_browser_failed": "اس براؤزر کو پش اطلاعات کے لیے سبسکرائب نہیں کیا جا سکا۔"
   },
   "severity": {
     "critical": "اہم",

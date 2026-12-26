@@ -6,14 +6,42 @@ import (
 	"time"
 )
 
+const (
+	ReminderKindTicket   = "ticket"
+	ReminderKindCalendar = "calendar"
+)
+
 type PendingReminder struct {
-	TicketID     int
-	TicketNumber string
-	Title        string
-	QueueID      int
-	QueueName    string
-	PendingUntil time.Time
-	StateName    string
+	Kind          string
+	TicketID      int
+	TicketNumber  string
+	AppointmentID int64
+	CalendarName  string
+	Location      string
+	URL           string
+	Title         string
+	QueueID       int
+	QueueName     string
+	PendingUntil  time.Time
+	StateName     string
+}
+
+func sameReminder(a, b PendingReminder) bool {
+	ak := a.Kind
+	if ak == "" {
+		ak = ReminderKindTicket
+	}
+	bk := b.Kind
+	if bk == "" {
+		bk = ReminderKindTicket
+	}
+	if ak != bk {
+		return false
+	}
+	if ak == ReminderKindCalendar {
+		return a.AppointmentID > 0 && a.AppointmentID == b.AppointmentID
+	}
+	return a.TicketID == b.TicketID
 }
 
 type Hub interface {
@@ -43,7 +71,7 @@ func (m *memoryHub) Dispatch(_ context.Context, recipients []int, reminder Pendi
 		list := m.reminders[uid]
 		replaced := false
 		for i := range list {
-			if list[i].TicketID == reminder.TicketID {
+			if sameReminder(list[i], reminder) {
 				list[i] = reminder
 				replaced = true
 				break

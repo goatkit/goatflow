@@ -2984,7 +2984,11 @@
       "snoozed": "Отложено",
       "snoozed_until": "Напоминание отложено до",
       "ticket_label": "Заявка",
-      "ticket_reminder": "Напоминание о заявке"
+      "ticket_reminder": "Напоминание о заявке",
+      "calendar_reminder": "Напоминание календаря",
+      "calendar_label": "Календарь",
+      "open_calendar": "Открыть календарь",
+      "starts_at": "Начало в"
     },
     "settings": "Настройки уведомлений",
     "sound": "Звук",
@@ -3571,7 +3575,12 @@
     "your_token": "Ваш токен",
     "your_tokens": "Ваши токены",
     "timezone_help": "Плагины используют его для границ суток, например дня, когда прошла сессия. Пустое значение означает настройку экземпляра по умолчанию.",
-    "timezone_detected": "Определён по вашему браузеру"
+    "timezone_detected": "Определён по вашему браузеру",
+    "notification_push_browser_enable": "Включить в этом браузере",
+    "notification_push_browser_active": "Этот браузер подписан на push-уведомления.",
+    "notification_push_browser_inactive": "Этот браузер ещё не подписан.",
+    "notification_push_browser_unsupported": "Push-уведомления здесь недоступны (требуется HTTPS и поддержка браузера).",
+    "notification_push_browser_failed": "Не удалось подписать этот браузер на push-уведомления."
   },
   "severity": {
     "critical": "Критическая",

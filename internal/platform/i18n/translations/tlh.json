@@ -3003,7 +3003,11 @@
       "snoozed": "QongmoHta'",
       "snoozed_until": "qawmoH QongmoHta'",
       "ticket_label": "ta'",
-      "ticket_reminder": "ta' qawmoH"
+      "ticket_reminder": "ta' qawmoH",
+      "calendar_reminder": "DIS qawmoH",
+      "calendar_label": "DIS",
+      "open_calendar": "DIS poSmoH",
+      "starts_at": "tagh poH"
     },
     "settings": "QIn DuHmey",
     "sound": "wab",
@@ -3590,7 +3594,12 @@
     "your_token": "pat lI",
     "your_tokens": "pat lI",
     "timezone_help": "jaj veHmey lo' Plugin, 'e' jaj qaSpu' Session. chIm = Instance default.",
-    "timezone_detected": "HaSta'lIjvo' tu'lu'"
+    "timezone_detected": "HaSta'lIjvo' tu'lu'",
+    "notification_push_browser_enable": "De'wI'vamDaq yIchu'",
+    "notification_push_browser_active": "QIn ngeHmeH labtaH De'wI'vam.",
+    "notification_push_browser_inactive": "QIn ngeHmeH labbe'taH De'wI'vam.",
+    "notification_push_browser_unsupported": "naDev QIn ngeHlaHbe' (HTTPS poQlu').",
+    "notification_push_browser_failed": "QIn ngeHmeH De'wI'vam rarlu'laHbe'."
   },
   "severity": {
     "critical": "Qob'a'",

@@ -309,6 +309,28 @@ func (wasmHost) SendPushNotification(userIDs []int64, title, body, url string) (
 	return out.Delivered, nil
 }
 
+func (wasmHost) SendInAppReminder(userIDs []int64, appointmentID int64, title, calendarName, location, startTime, url string) (int, error) {
+	resp, err := callHost("dispatch_in_app_reminder", map[string]any{
+		"user_ids":       userIDs,
+		"appointment_id": appointmentID,
+		"title":          title,
+		"calendar_name":  calendarName,
+		"location":       location,
+		"start_time":     startTime,
+		"url":            url,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		Delivered int `json:"delivered"`
+	}
+	if err := json.Unmarshal(resp, &out); err != nil {
+		return 0, fmt.Errorf("decode dispatch_in_app_reminder result: %w", err)
+	}
+	return out.Delivered, nil
+}
+
 func (wasmHost) Now() time.Time {
 	resp, err := callHost("time_now", map[string]any{})
 	if err == nil {

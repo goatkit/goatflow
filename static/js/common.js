@@ -565,20 +565,29 @@ document.addEventListener("DOMContentLoaded", () => {
         return nextAt;
     }
 
-    // Snooze all reminders
+    function reminderKey(reminder) {
+        if (reminder && reminder.kind === "calendar") {
+            return `calendar:${reminder.appointment_id || 0}`;
+        }
+        return `ticket:${reminder ? reminder.ticket_id : 0}`;
+    }
+
+    // Snooze all ticket reminders (calendar reminders do not support ticket snooze)
     async function snoozeAllReminders(minutes, button) {
-        if (currentReminders.length === 0) return;
+        const ticketReminders = currentReminders.filter(r => r.kind !== "calendar");
+        if (ticketReminders.length === 0) return;
 
         const originalText = button.textContent;
         button.disabled = true;
         button.textContent = "...";
 
         let successCount = 0;
-        let lastSnoozeTime = null;
+        const snoozedKeys = new Set();
 
-        for (const reminder of [...currentReminders]) {
+        for (const reminder of ticketReminders) {
             try {
-                lastSnoozeTime = await snoozeReminderAPI(reminder, minutes);
+                await snoozeReminderAPI(reminder, minutes);
+                snoozedKeys.add(reminderKey(reminder));
                 successCount++;
             } catch (err) {
                 console.error(`Failed to snooze reminder ${reminder.ticket_id}:`, err);
@@ -593,7 +602,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 `${ri18n("snoozed", "Snoozed")} ${successCount} ${ri18n("reminders", "reminders")}`,
                 "success"
             );
-            currentReminders = [];
+            currentReminders = currentReminders.filter(r => !snoozedKeys.has(reminderKey(r)));
             renderReminderDeck();
         }
     }
@@ -610,7 +619,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 `${ri18n("snoozed_until", "Reminder snoozed until")} ${nextAt.toLocaleString()}`,
                 "success"
             );
-            currentReminders = currentReminders.filter(r => r.ticket_id !== reminder.ticket_id);
+            const key = reminderKey(reminder);
+            currentReminders = currentReminders.filter(r => reminderKey(r) !== key);
             renderReminderDeck();
         } catch (err) {
             console.error("pending reminder snooze failed", err);
@@ -621,8 +631,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // Dismiss a single reminder from the UI
-    function dismissReminder(ticketId) {
-        currentReminders = currentReminders.filter(r => r.ticket_id !== ticketId);
+    function dismissReminder(key) {
+        currentReminders = currentReminders.filter(r => reminderKey(r) !== key);
         renderReminderDeck();
     }
 
@@ -797,18 +807,29 @@ document.addEventListener("DOMContentLoaded", () => {
         const header = document.createElement("div");
         header.className = "flex items-start justify-between gap-3";
 
+        const isCalendar = reminder && reminder.kind === "calendar";
+        const key = reminderKey(reminder);
+
         const titleWrap = document.createElement("div");
         titleWrap.className = "flex-1 min-w-0";
         const heading = document.createElement("div");
         heading.className = "text-sm font-semibold truncate";
         heading.style.color = "var(--gk-text-primary, #f3f4f6)";
-        heading.textContent = reminder.title || ri18n("ticket_reminder", "Ticket reminder");
+        heading.textContent = reminder.title || (isCalendar
+            ? ri18n("calendar_reminder", "Calendar reminder")
+            : ri18n("ticket_reminder", "Ticket reminder"));
         titleWrap.appendChild(heading);
 
         const subline = document.createElement("div");
         subline.className = "text-xs truncate";
         subline.style.color = "var(--gk-text-secondary, #9ca3af)";
-        subline.textContent = `${ri18n("ticket_label", "Ticket")} #${reminder.ticket_number || reminder.ticket_id} • ${reminder.queue_name || "Queue"}`;
+        if (isCalendar) {
+            const parts = [reminder.calendar_name || ri18n("calendar_label", "Calendar")];
+            if (reminder.location) parts.push(reminder.location);
+            subline.textContent = parts.join(" • ");
+        } else {
+            subline.textContent = `${ri18n("ticket_label", "Ticket")} #${reminder.ticket_number || reminder.ticket_id} • ${reminder.queue_name || "Queue"}`;
+        }
         titleWrap.appendChild(subline);
         header.appendChild(titleWrap);
 
@@ -817,7 +838,7 @@ document.addEventListener("DOMContentLoaded", () => {
         dismiss.className = "text-lg leading-none flex-shrink-0";
         dismiss.style.color = "var(--gk-text-muted, #6b7280)";
         dismiss.innerHTML = "&#x2715;";
-        dismiss.addEventListener("click", () => dismissReminder(reminder.ticket_id));
+        dismiss.addEventListener("click", () => dismissReminder(key));
         header.appendChild(dismiss);
         content.appendChild(header);
 
@@ -826,7 +847,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const now = new Date();
         let timingLabel = ri18n("reminder_ready", "Reminder is ready");
         let isOverdue = false;
-        if (due) {
+        if (due && !Number.isNaN(due.getTime())) {
             const diffMs = due.getTime() - now.getTime();
             isOverdue = diffMs < 0;
             timingLabel = isOverdue
@@ -840,11 +861,14 @@ document.addEventListener("DOMContentLoaded", () => {
         timing.textContent = timingLabel;
         content.appendChild(timing);
 
-        if (due) {
+        if (due && !Number.isNaN(due.getTime())) {
             const exact = document.createElement("div");
             exact.className = "text-xs";
             exact.style.color = "var(--gk-text-muted, #6b7280)";
-            exact.textContent = `${ri18n("reminder_at", "Reminder at")} ${due.toLocaleString()}`;
+            const timePrefix = isCalendar
+                ? ri18n("starts_at", "Starts at")
+                : ri18n("reminder_at", "Reminder at");
+            exact.textContent = `${timePrefix} ${due.toLocaleString()}`;
             content.appendChild(exact);
         }
 
@@ -853,28 +877,32 @@ document.addEventListener("DOMContentLoaded", () => {
         actions.className = "flex flex-wrap gap-2 pt-2";
 
         const openLink = document.createElement("a");
-        openLink.href = `/agent/tickets/${reminder.ticket_id}`;
+        openLink.href = isCalendar ? (reminder.url || "/calendar") : `/agent/tickets/${reminder.ticket_id}`;
         openLink.className = "px-3 py-1.5 rounded-md text-sm font-semibold transition-colors";
         openLink.style.cssText = `background: var(--gk-primary, #3b82f6); color: var(--gk-text-inverse, #ffffff);`;
-        openLink.textContent = ri18n("open_ticket", "Open Ticket");
-        openLink.addEventListener("click", () => dismissReminder(reminder.ticket_id));
+        openLink.textContent = isCalendar
+            ? ri18n("open_calendar", "Open Calendar")
+            : ri18n("open_ticket", "Open Ticket");
+        openLink.addEventListener("click", () => dismissReminder(key));
         actions.appendChild(openLink);
 
-        SNOOZE_PRESETS.forEach((minutes) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "px-3 py-1.5 rounded-md text-sm font-medium transition-colors";
-            btn.style.cssText = `background: transparent; color: var(--gk-warning, #f59e0b); border: 1px solid var(--gk-warning, #f59e0b);`;
-            btn.textContent = formatSnoozeLabel(minutes);
-            btn.addEventListener("mouseenter", () => {
-                btn.style.background = "var(--gk-warning-subtle, rgba(245, 158, 11, 0.2))";
+        if (!isCalendar) {
+            SNOOZE_PRESETS.forEach((minutes) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "px-3 py-1.5 rounded-md text-sm font-medium transition-colors";
+                btn.style.cssText = `background: transparent; color: var(--gk-warning, #f59e0b); border: 1px solid var(--gk-warning, #f59e0b);`;
+                btn.textContent = formatSnoozeLabel(minutes);
+                btn.addEventListener("mouseenter", () => {
+                    btn.style.background = "var(--gk-warning-subtle, rgba(245, 158, 11, 0.2))";
+                });
+                btn.addEventListener("mouseleave", () => {
+                    btn.style.background = "transparent";
+                });
+                btn.addEventListener("click", () => snoozeSingleReminder(reminder, minutes, btn));
+                actions.appendChild(btn);
             });
-            btn.addEventListener("mouseleave", () => {
-                btn.style.background = "transparent";
-            });
-            btn.addEventListener("click", () => snoozeSingleReminder(reminder, minutes, btn));
-            actions.appendChild(btn);
-        });
+        }
 
         content.appendChild(actions);
         return content;
@@ -888,7 +916,11 @@ document.addEventListener("DOMContentLoaded", () => {
         const title = document.createElement("div");
         title.className = "text-xs truncate";
         title.style.color = "var(--gk-text-secondary, #9ca3af)";
-        title.textContent = `#${reminder.ticket_number || reminder.ticket_id} • ${reminder.title || "Reminder"}`;
+        if (reminder && reminder.kind === "calendar") {
+            title.textContent = `${reminder.calendar_name || ri18n("calendar_label", "Calendar")} • ${reminder.title || ri18n("calendar_reminder", "Calendar reminder")}`;
+        } else {
+            title.textContent = `#${reminder.ticket_number || reminder.ticket_id} • ${reminder.title || "Reminder"}`;
+        }
         content.appendChild(title);
 
         return content;
@@ -917,7 +949,8 @@ document.addEventListener("DOMContentLoaded", () => {
             if (payload?.success && Array.isArray(payload.data?.reminders)) {
                 const newReminders = payload.data.reminders;
                 newReminders.forEach((newR) => {
-                    const existingIndex = currentReminders.findIndex(r => r.ticket_id === newR.ticket_id);
+                    const newKey = reminderKey(newR);
+                    const existingIndex = currentReminders.findIndex(r => reminderKey(r) === newKey);
                     if (existingIndex >= 0) {
                         currentReminders[existingIndex] = newR;
                     } else {

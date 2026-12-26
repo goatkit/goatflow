@@ -2983,7 +2983,11 @@
       "snoozed": "נדחה",
       "snoozed_until": "תזכורת נדחתה עד",
       "ticket_label": "פנייה",
-      "ticket_reminder": "תזכורת פנייה"
+      "ticket_reminder": "תזכורת פנייה",
+      "calendar_reminder": "תזכורת לוח שנה",
+      "calendar_label": "לוח שנה",
+      "open_calendar": "פתח לוח שנה",
+      "starts_at": "מתחיל בשעה"
     },
     "settings": "הגדרות התראות",
     "sound": "צליל",
@@ -3580,7 +3584,12 @@
     "your_token": "הטוקן שלך",
     "your_tokens": "הטוקנים שלך",
     "timezone_help": "תוספים משתמשים בו לגבולות היום, למשל היום שבו התקיימה פגישה. ריק פירושו ברירת המחדל של המופע.",
-    "timezone_detected": "זוהה מהדפדפן שלך"
+    "timezone_detected": "זוהה מהדפדפן שלך",
+    "notification_push_browser_enable": "הפעל בדפדפן זה",
+    "notification_push_browser_active": "דפדפן זה רשום להתראות דחיפה.",
+    "notification_push_browser_inactive": "דפדפן זה עדיין לא רשום.",
+    "notification_push_browser_unsupported": "התראות דחיפה אינן זמינות כאן (נדרש HTTPS ותמיכת דפדפן).",
+    "notification_push_browser_failed": "לא ניתן לרשום דפדפן זה להתראות דחיפה."
   },
   "severity": {
     "critical": "קריטי",

@@ -126,6 +126,10 @@
     <!-- Reminder popup i18n -->
     <script id="reminder-i18n" type="application/json">{
         "ticket_reminder": "{{ t("notifications.reminder.ticket_reminder")|default:"Ticket reminder" }}",
+        "calendar_reminder": "{{ t("notifications.reminder.calendar_reminder")|default:"Calendar reminder" }}",
+        "calendar_label": "{{ t("notifications.reminder.calendar_label")|default:"Calendar" }}",
+        "open_calendar": "{{ t("notifications.reminder.open_calendar")|default:"Open Calendar" }}",
+        "starts_at": "{{ t("notifications.reminder.starts_at")|default:"Starts at" }}",
         "reminder_ready": "{{ t("notifications.reminder.reminder_ready")|default:"Reminder is ready" }}",
         "overdue_by": "{{ t("notifications.reminder.overdue_by")|default:"Overdue by" }}",
         "due_in": "{{ t("notifications.reminder.due_in")|default:"Due in" }}",

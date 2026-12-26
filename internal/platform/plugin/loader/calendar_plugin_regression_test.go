@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/goatkit/goatflow/internal/platform/database"
+	"github.com/goatkit/goatflow/internal/platform/notifications"
 	"github.com/goatkit/goatflow/internal/platform/lookups"
 )
 
@@ -174,10 +175,10 @@ func TestCalendarRegression_TimezoneNormalization(t *testing.T) {
 
 func TestCalendarRegression_ReminderZeroRecipientsNotMarked(t *testing.T) {
 	r := seedCalendarReg(t)
-	// Creator with a non-email login, no ticket, no resources: zero
-	// recipients must not be marked sent.
+	// Creator with a non-email login still receives the in-app #reminder-deck
+	// reminder and is marked notify_sent=1 (never via notify_custom).
 	appt := r.mkAppointment(r.ownerID, map[string]any{
-		"title":                 "No Recipients",
+		"title":                 "In-App Only",
 		"start_time":            time.Now().Add(5 * time.Minute).Format("2006-01-02 15:04:05"),
 		"end_time":              time.Now().Add(45 * time.Minute).Format("2006-01-02 15:04:05"),
 		"notify_before_minutes": 15,
@@ -187,19 +188,28 @@ func TestCalendarRegression_ReminderZeroRecipientsNotMarked(t *testing.T) {
 	require.NoError(t, err)
 	apptID := int64(appt["id"].(float64))
 
+	hub := notifications.GetHub()
+	_ = hub.Consume(int(r.ownerID))
 	r.env.host.popEmails()
 	r.env.callMap("api_run_reminders", map[string]any{"_is_admin": true})
+
+	inApp := hub.Consume(int(r.ownerID))
+	var foundInApp bool
+	for _, rem := range inApp {
+		if rem.Kind == notifications.ReminderKindCalendar && rem.AppointmentID == apptID {
+			foundInApp = true
+			require.Equal(t, "In-App Only", rem.Title)
+			require.Equal(t, "/calendar", rem.URL)
+		}
+	}
+	require.True(t, foundInApp, "creator without email must still receive in-app calendar reminder")
 
 	var sent sql.NullInt64
 	var notifyCustom sql.NullString
 	require.NoError(t, r.db.QueryRow(database.ConvertPlaceholders(
 		"SELECT notify_sent, notify_custom FROM calendar_appointment WHERE id = ?"), apptID).Scan(&sent, &notifyCustom))
-	require.False(t, sent.Valid && sent.Int64 != 0, "zero-recipient appointment must stay unsent")
+	require.True(t, sent.Valid && sent.Int64 == 1, "in-app delivered appointment must be marked notify_sent=1")
 	require.NotEqual(t, "sent", notifyCustom.String, "notify_custom must not be used as a sent flag")
-
-	// Still eligible: a second run must process it again.
-	res := r.env.callMap("api_run_reminders", map[string]any{"_is_admin": true})
-	require.GreaterOrEqual(t, int(res["processed"].(float64)), 1)
 }
 
 func TestCalendarRegression_DeleteCalendarCrossCalendarChildren(t *testing.T) {

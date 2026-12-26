@@ -2983,7 +2983,11 @@
       "snoozed": "به تعویق افتاده",
       "snoozed_until": "یادآوری تا این زمان به تعویق افتاد",
       "ticket_label": "تیکت",
-      "ticket_reminder": "یادآوری تیکت"
+      "ticket_reminder": "یادآوری تیکت",
+      "calendar_reminder": "یادآور تقویم",
+      "calendar_label": "تقویم",
+      "open_calendar": "باز کردن تقویم",
+      "starts_at": "شروع در"
     },
     "settings": "تنظیمات اعلان",
     "sound": "صدا",
@@ -3570,7 +3574,12 @@
     "your_token": "توکن شما",
     "your_tokens": "توکن‌های شما",
     "timezone_help": "افزونه‌ها از آن برای مرزهای روز استفاده می‌کنند، مانند روزی که جلسه برگزار شده است. خالی یعنی پیش‌فرض نمونه.",
-    "timezone_detected": "از مرورگر شما تشخیص داده شد"
+    "timezone_detected": "از مرورگر شما تشخیص داده شد",
+    "notification_push_browser_enable": "فعال‌سازی در این مرورگر",
+    "notification_push_browser_active": "این مرورگر مشترک اعلان‌های فوری است.",
+    "notification_push_browser_inactive": "این مرورگر هنوز مشترک نشده است.",
+    "notification_push_browser_unsupported": "اعلان فوری مرورگر در اینجا در دسترس نیست (نیازمند HTTPS و پشتیبانی مرورگر است).",
+    "notification_push_browser_failed": "امکان اشتراک این مرورگر در اعلان‌های فوری وجود نداشت."
   },
   "severity": {
     "critical": "بحرانی",

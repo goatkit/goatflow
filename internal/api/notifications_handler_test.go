@@ -123,7 +123,58 @@ func TestHandlePendingReminderFeedReturnsReminders(t *testing.T) {
 		t.Fatalf("unexpected pending_until %s", pendingStr)
 	}
 
+	if kind, _ := reminder["kind"].(string); kind != notifications.ReminderKindTicket {
+		t.Fatalf("expected kind=ticket, got %q", kind)
+	}
+
 	if consumed := stub.Consume(5); len(consumed) != 0 {
 		t.Fatalf("expected hub to drain reminders")
+	}
+}
+
+func TestHandlePendingReminderFeedIncludesCalendarReminders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	stub := newStubHub()
+	start := time.Date(2026, 12, 26, 13, 20, 0, 0, time.UTC)
+	stub.store[5] = []notifications.PendingReminder{{
+		Kind:          notifications.ReminderKindCalendar,
+		AppointmentID: 42,
+		Title:         "Fictus boxing day message",
+		CalendarName:  "Fictus",
+		Location:      "Studio",
+		URL:           "/calendar",
+		PendingUntil:  start,
+	}}
+
+	prev := notifications.SetHub(stub)
+	defer notifications.SetHub(prev)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	req := httptest.NewRequest(http.MethodGet, "/api/notifications/pending", nil)
+	c.Request = req
+	c.Set("user_id", uint(5))
+
+	handlePendingReminderFeed(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+	var body struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Reminders []map[string]any `json:"reminders"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("json parse failed: %v", err)
+	}
+	if !body.Success || len(body.Data.Reminders) != 1 {
+		t.Fatalf("unexpected payload: %+v", body)
+	}
+	rem := body.Data.Reminders[0]
+	if rem["kind"] != notifications.ReminderKindCalendar || rem["appointment_id"] != float64(42) || rem["calendar_name"] != "Fictus" || rem["location"] != "Studio" || rem["url"] != "/calendar" {
+		t.Fatalf("unexpected calendar reminder JSON: %+v", rem)
 	}
 }

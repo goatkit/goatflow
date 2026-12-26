@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/goatkit/goatflow/internal/platform/notifications"
 )
 
 func decodeDBArgs(args []any) ([]any, error) {
@@ -167,6 +169,52 @@ func DispatchHostCall(ctx context.Context, host HostAPI, method string, args jso
 			return nil, err
 		}
 		return json.Marshal(map[string]int{"delivered": delivered})
+
+	case "dispatch_in_app_reminder":
+		var req struct {
+			UserIDs       []int64 `json:"user_ids"`
+			AppointmentID int64   `json:"appointment_id"`
+			Title         string  `json:"title"`
+			CalendarName  string  `json:"calendar_name"`
+			Location      string  `json:"location"`
+			StartTime     string  `json:"start_time"`
+			URL           string  `json:"url"`
+		}
+		if err := json.Unmarshal(args, &req); err != nil {
+			return nil, err
+		}
+		ids := make([]int, 0, len(req.UserIDs))
+		for _, id := range req.UserIDs {
+			if id > 0 {
+				ids = append(ids, int(id))
+			}
+		}
+		if len(ids) == 0 {
+			return json.Marshal(map[string]int{"delivered": 0})
+		}
+		var startAt time.Time
+		if req.StartTime != "" {
+			if parsed, err := time.Parse(time.RFC3339, req.StartTime); err == nil {
+				startAt = parsed
+			}
+		}
+		remURL := req.URL
+		if remURL == "" {
+			remURL = "/calendar"
+		}
+		rem := notifications.PendingReminder{
+			Kind:          notifications.ReminderKindCalendar,
+			AppointmentID: req.AppointmentID,
+			Title:         req.Title,
+			CalendarName:  req.CalendarName,
+			Location:      req.Location,
+			URL:           remURL,
+			PendingUntil:  startAt,
+		}
+		if err := notifications.GetHub().Dispatch(ctx, ids, rem); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]int{"delivered": len(ids)})
 
 	case "log":
 		var req struct {

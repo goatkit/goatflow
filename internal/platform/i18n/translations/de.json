@@ -3006,7 +3006,11 @@
       "snoozed": "Verschoben",
       "snoozed_until": "Erinnerung verschoben bis",
       "ticket_label": "Ticket",
-      "ticket_reminder": "Ticket-Erinnerung"
+      "ticket_reminder": "Ticket-Erinnerung",
+      "calendar_reminder": "Kalendererinnerung",
+      "calendar_label": "Kalender",
+      "open_calendar": "Kalender öffnen",
+      "starts_at": "Beginnt um"
     },
     "settings": "Benachrichtigungseinstellungen",
     "sound": "Ton",
@@ -3593,7 +3597,12 @@
     "your_token": "Ihr Token",
     "your_tokens": "Ihre Token",
     "timezone_help": "Plugins verwenden sie für Tagesgrenzen, etwa den Tag, an dem eine Sitzung stattfand. Leer bedeutet die Standardeinstellung der Instanz.",
-    "timezone_detected": "Von Ihrem Browser erkannt"
+    "timezone_detected": "Von Ihrem Browser erkannt",
+    "notification_push_browser_enable": "In diesem Browser aktivieren",
+    "notification_push_browser_active": "Dieser Browser ist für Push-Benachrichtigungen abonniert.",
+    "notification_push_browser_inactive": "Dieser Browser ist noch nicht abonniert.",
+    "notification_push_browser_unsupported": "Browser-Push ist hier nicht verfügbar (erfordert HTTPS und Browser-Unterstützung).",
+    "notification_push_browser_failed": "Dieser Browser konnte nicht für Push-Benachrichtigungen abonniert werden."
   },
   "severity": {
     "critical": "Kritisch",

@@ -3002,7 +3002,11 @@
       "snoozed": "Відкладено",
       "snoozed_until": "Нагадування відкладено до",
       "ticket_label": "Заявка",
-      "ticket_reminder": "Нагадування про заявку"
+      "ticket_reminder": "Нагадування про заявку",
+      "calendar_reminder": "Нагадування календаря",
+      "calendar_label": "Календар",
+      "open_calendar": "Відкрити календар",
+      "starts_at": "Початок о"
     },
     "settings": "Налаштування сповіщень",
     "sound": "Звук",
@@ -3589,7 +3593,12 @@
     "your_token": "Ваш токен",
     "your_tokens": "Ваші токени",
     "timezone_help": "Плагіни використовують його для меж доби, наприклад дня, коли відбулася сесія. Порожнє значення означає типове налаштування екземпляра.",
-    "timezone_detected": "Визначено за вашим браузером"
+    "timezone_detected": "Визначено за вашим браузером",
+    "notification_push_browser_enable": "Увімкнути в цьому браузері",
+    "notification_push_browser_active": "Цей браузер підписано на push-сповіщення.",
+    "notification_push_browser_inactive": "Цей браузер ще не підписано.",
+    "notification_push_browser_unsupported": "Push-сповіщення тут недоступні (потрібні HTTPS і підтримка браузера).",
+    "notification_push_browser_failed": "Не вдалося підписати цей браузер на push-сповіщення."
   },
   "severity": {
     "critical": "Критична",

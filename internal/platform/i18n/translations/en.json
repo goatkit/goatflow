@@ -3366,7 +3366,11 @@
       "snoozed": "Snoozed",
       "snoozed_until": "Reminder snoozed until",
       "ticket_label": "Ticket",
-      "ticket_reminder": "Ticket reminder"
+      "ticket_reminder": "Ticket reminder",
+      "calendar_reminder": "Calendar reminder",
+      "calendar_label": "Calendar",
+      "open_calendar": "Open Calendar",
+      "starts_at": "Starts at"
     },
     "settings": "Notification Settings",
     "sound": "Sound",
@@ -4100,7 +4104,12 @@
     "your_token": "Your Token",
     "your_tokens": "Your Tokens",
     "timezone_help": "Plugins use it for day boundaries, such as the day a session took place. Empty means the instance default.",
-    "timezone_detected": "Detected from your browser"
+    "timezone_detected": "Detected from your browser",
+    "notification_push_browser_enable": "Enable in this browser",
+    "notification_push_browser_active": "This browser is subscribed to push notifications.",
+    "notification_push_browser_inactive": "This browser is not subscribed yet.",
+    "notification_push_browser_unsupported": "Browser push is unavailable here (requires HTTPS and browser support).",
+    "notification_push_browser_failed": "Could not subscribe this browser for push notifications."
   },
   "setup": {
     "assistant": {

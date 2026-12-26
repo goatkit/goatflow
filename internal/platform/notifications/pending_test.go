@@ -59,3 +59,33 @@ func TestMemoryHubDeduplicatesByTicket(t *testing.T) {
 		t.Fatalf("expected updated reminder, got %s", out[0].Title)
 	}
 }
+
+func TestMemoryHubCalendarRemindersDoNotCollideWithTicketsOrEachOther(t *testing.T) {
+	hub := NewMemoryHub()
+	ctx := context.Background()
+
+	if err := hub.Dispatch(ctx, []int{5}, PendingReminder{TicketID: 0, Title: "Ticket 0"}); err != nil {
+		t.Fatalf("dispatch ticket: %v", err)
+	}
+	if err := hub.Dispatch(ctx, []int{5}, PendingReminder{Kind: ReminderKindCalendar, AppointmentID: 10, Title: "Standup", CalendarName: "Team", URL: "/calendar"}); err != nil {
+		t.Fatalf("dispatch cal 10: %v", err)
+	}
+	if err := hub.Dispatch(ctx, []int{5}, PendingReminder{Kind: ReminderKindCalendar, AppointmentID: 11, Title: "Retro", CalendarName: "Team", URL: "/calendar"}); err != nil {
+		t.Fatalf("dispatch cal 11: %v", err)
+	}
+	// Duplicate appointment ID replaces in place.
+	if err := hub.Dispatch(ctx, []int{5}, PendingReminder{Kind: ReminderKindCalendar, AppointmentID: 10, Title: "Standup Updated", CalendarName: "Team", URL: "/calendar"}); err != nil {
+		t.Fatalf("dispatch cal 10 update: %v", err)
+	}
+
+	out := hub.Consume(5)
+	if len(out) != 3 {
+		t.Fatalf("expected 3 distinct reminders (1 ticket + 2 calendar), got %d: %+v", len(out), out)
+	}
+	if out[1].Kind != ReminderKindCalendar || out[1].AppointmentID != 10 || out[1].Title != "Standup Updated" {
+		t.Fatalf("unexpected cal 10 reminder: %+v", out[1])
+	}
+	if out[2].Kind != ReminderKindCalendar || out[2].AppointmentID != 11 {
+		t.Fatalf("unexpected cal 11 reminder: %+v", out[2])
+	}
+}

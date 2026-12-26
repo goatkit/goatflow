@@ -2984,7 +2984,11 @@
       "snoozed": "スヌーズ済み",
       "snoozed_until": "リマインダーを延期",
       "ticket_label": "チケット",
-      "ticket_reminder": "チケットリマインダー"
+      "ticket_reminder": "チケットリマインダー",
+      "calendar_reminder": "カレンダーリマインダー",
+      "calendar_label": "カレンダー",
+      "open_calendar": "カレンダーを開く",
+      "starts_at": "開始時刻"
     },
     "settings": "通知設定",
     "sound": "サウンド",
@@ -3571,7 +3575,12 @@
     "your_token": "あなたのトークン",
     "your_tokens": "あなたのトークン",
     "timezone_help": "プラグインがセッションの実施日などの日付の区切りに使用します。空欄の場合はインスタンスの既定値を使用します。",
-    "timezone_detected": "ブラウザから検出"
+    "timezone_detected": "ブラウザから検出",
+    "notification_push_browser_enable": "このブラウザで有効にする",
+    "notification_push_browser_active": "このブラウザはプッシュ通知に登録されています。",
+    "notification_push_browser_inactive": "このブラウザはまだ登録されていません。",
+    "notification_push_browser_unsupported": "この環境ではブラウザプッシュを利用できません（HTTPSとブラウザ対応が必要です）。",
+    "notification_push_browser_failed": "このブラウザのプッシュ通知登録に失敗しました。"
   },
   "severity": {
     "critical": "重大",

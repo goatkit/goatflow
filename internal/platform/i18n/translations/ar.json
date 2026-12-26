@@ -2984,7 +2984,11 @@
       "snoozed": "تم التأجيل",
       "snoozed_until": "تم تأجيل التذكير حتى",
       "ticket_label": "تذكرة",
-      "ticket_reminder": "تذكير التذكرة"
+      "ticket_reminder": "تذكير التذكرة",
+      "calendar_reminder": "تذكير التقويم",
+      "calendar_label": "التقويم",
+      "open_calendar": "فتح التقويم",
+      "starts_at": "يبدأ في"
     },
     "settings": "إعدادات الإشعارات",
     "sound": "الصوت",
@@ -3571,7 +3575,12 @@
     "your_token": "رمزك",
     "your_tokens": "رموزك",
     "timezone_help": "تستخدمها الإضافات لحدود اليوم، مثل اليوم الذي جرت فيه جلسة. الفراغ يعني الإعداد الافتراضي للمثيل.",
-    "timezone_detected": "تم اكتشافها من متصفحك"
+    "timezone_detected": "تم اكتشافها من متصفحك",
+    "notification_push_browser_enable": "تفعيل في هذا المتصفح",
+    "notification_push_browser_active": "هذا المتصفح مشترك في إشعارات الدفع.",
+    "notification_push_browser_inactive": "هذا المتصفح غير مشترك بعد.",
+    "notification_push_browser_unsupported": "إشعارات الدفع غير متاحة هنا (تتطلب HTTPS ودعم المتصفح).",
+    "notification_push_browser_failed": "تعذر اشتراك هذا المتصفح في إشعارات الدفع."
   },
   "severity": {
     "critical": "حرج",
