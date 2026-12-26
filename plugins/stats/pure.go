@@ -21,7 +21,7 @@ type callArgs struct {
 
 func parseCallArgs(argsJSON string) callArgs {
 	var a callArgs
-	json.Unmarshal([]byte(argsJSON), &a)
+	_ = json.Unmarshal([]byte(argsJSON), &a) // #nosec G104 -- malformed args yield the zero-value callArgs; callers validate
 	return a
 }
 

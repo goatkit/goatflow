@@ -102,16 +102,16 @@ func (r *TicketRepository) AutoClosePendingTickets(
 		for rows.Next() {
 			var id int
 			if err := rows.Scan(&id); err != nil {
-				rows.Close()
+				_ = rows.Close() // #nosec G104 -- closing an already-erroring result set; the scan error is returned
 				return nil, fmt.Errorf("scan auto-close ticket: %w", err)
 			}
 			ids = append(ids, id)
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			_ = rows.Close() // #nosec G104 -- closing an already-erroring result set; the iteration error is returned
 			return nil, fmt.Errorf("iterate auto-close tickets: %w", err)
 		}
-		rows.Close()
+		_ = rows.Close() // #nosec G104 -- rows.Close error is not actionable after successful iteration
 		tx, err := r.db.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, fmt.Errorf("begin auto-close transaction: %w", err)

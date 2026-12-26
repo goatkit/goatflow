@@ -981,16 +981,16 @@ func filterPipelineBoardForUser(c *gin.Context, db *sql.DB, board *process.Pipel
 		var tid int
 		var qid uint
 		if err := rows.Scan(&tid, &qid); err != nil {
-			rows.Close()
+			_ = rows.Close() // #nosec G104 -- closing an already-erroring result set; the scan error is returned
 			return nil, fmt.Errorf("scan ticket queue for pipeline board: %w", err)
 		}
 		queueByTicket[tid] = qid
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
+		_ = rows.Close() // #nosec G104 -- closing an already-erroring result set; the iteration error is returned
 		return nil, fmt.Errorf("iterate ticket queues for pipeline board: %w", err)
 	}
-	rows.Close()
+	_ = rows.Close() // #nosec G104 -- rows.Close error is not actionable after successful iteration
 
 	total, completed := 0, 0
 	for i := range board.Stages {

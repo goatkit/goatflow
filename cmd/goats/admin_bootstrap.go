@@ -98,7 +98,7 @@ func bootstrapAdminFromEnv(db *sql.DB) {
 			return
 		}
 	} else if verr := policy.ValidatePassword(adminPassword); verr != nil {
-		log.Printf("⚠️  Admin bootstrap skipped: password does not meet policy: %s", verr.Code)
+		log.Printf("⚠️  Admin bootstrap skipped: password does not meet policy: %s", verr.Code) // #nosec G706 -- verr.Code is a fixed policy code, not user input
 		return
 	}
 	// 3. Apply. The WHERE clause repeats the guard so the check-then-act cannot

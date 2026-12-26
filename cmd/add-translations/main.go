@@ -22,9 +22,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 1 {
 		dir = args[1]
 	}
+	// The tool only writes checked-in translation JSON. Refuse a directory
+	// that resolves outside the working tree so a stray argument cannot
+	// read/write arbitrary files.
+	if absDir, err := filepath.Abs(dir); err == nil {
+		if cwd, cerr := os.Getwd(); cerr == nil {
+			if rel, rerr := filepath.Rel(cwd, absDir); rerr != nil || rel == ".." || len(rel) > 3 && rel[:3] == "../" {
+				fmt.Fprintf(stdout, "Error: translations directory %q escapes the working tree\n", dir)
+				return 1
+			}
+		}
+	}
 
 	enFile := filepath.Join(dir, "en.json")
-	data, err := os.ReadFile(enFile)
+	data, err := os.ReadFile(enFile) // #nosec G703,G304 -- dir validated to stay within the working tree
 	if err != nil {
 		fmt.Fprintf(stdout, "Error reading file: %v\n", err)
 		return 0
@@ -44,7 +55,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if err := os.WriteFile(enFile, output, 0644); err != nil { // #nosec G306 -- checked-in translation JSON, must stay readable by build/app containers like other repo files
+	if err := os.WriteFile(enFile, output, 0644); err != nil { // #nosec G306,G703 -- dir validated to stay within the working tree; checked-in translation JSON, must stay readable by build/app containers like other repo files
 		fmt.Fprintf(stdout, "Error writing file: %v\n", err)
 		return 0
 	}
@@ -52,7 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "Successfully added common translations to en.json")
 
 	deFile := filepath.Join(dir, "de.json")
-	data, err = os.ReadFile(deFile)
+	data, err = os.ReadFile(deFile) // #nosec G703,G304 -- dir validated to stay within the working tree
 	if err != nil {
 		fmt.Fprintf(stdout, "Error reading German file: %v\n", err)
 		return 0
@@ -72,7 +83,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if err := os.WriteFile(deFile, output, 0644); err != nil { // #nosec G306 -- checked-in translation JSON, must stay readable by build/app containers like other repo files
+	if err := os.WriteFile(deFile, output, 0644); err != nil { // #nosec G306,G703 -- dir validated to stay within the working tree; checked-in translation JSON, must stay readable by build/app containers like other repo files
 		fmt.Fprintf(stdout, "Error writing German file: %v\n", err)
 		return 0
 	}

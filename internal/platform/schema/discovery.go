@@ -443,7 +443,7 @@ func (d *Discovery) getIndexes(tableName string) ([]IndexInfo, error) {
 		// SHOW INDEX cannot take a placeholder for the table name; the
 		// identifier is validated above before backtick-quoting.
 		// sql-converted: identifier validated by identRe; no placeholders
-		rows, err := d.db.Query("SHOW INDEX FROM `" + tableName + "`") //nolint:gosec // tableName validated by identRe
+		rows, err := d.db.Query("SHOW INDEX FROM `" + tableName + "`") // #nosec G202 -- tableName validated by identRe before backtick-quoting
 		if err != nil {
 			return nil, err
 		}

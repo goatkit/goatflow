@@ -113,9 +113,16 @@ func decompressDump(r io.Reader, path string) (*os.File, string, error) {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 	}
-	if _, err := io.Copy(tmp, gz); err != nil {
+	// Cap decompressed size: an unbounded gzip stream is a decompression bomb.
+	const maxDecompressedDump = 4 << 30 // 4 GiB
+	written, err := io.Copy(tmp, io.LimitReader(gz, maxDecompressedDump+1))
+	if err != nil {
 		cleanup()
 		return nil, "", fmt.Errorf("decompress SQL dump %s: %w", path, err)
+	}
+	if written > maxDecompressedDump {
+		cleanup()
+		return nil, "", fmt.Errorf("decompress SQL dump %s: decompressed size exceeds %d bytes", path, maxDecompressedDump)
 	}
 	if err := gz.Close(); err != nil {
 		cleanup()

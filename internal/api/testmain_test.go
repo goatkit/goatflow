@@ -21,8 +21,35 @@ import (
 	"github.com/goatkit/goatflow/internal/ticketnumber"
 )
 
+// onlyRoutesManifestTests reports whether the -run filter selects only the
+// route-registration tests, which are pure (gin + temp routes dir) and do not
+// need a database. The CI Routes Manifest job runs exactly those tests on a
+// runner without a test DB or TEST_DB_PASSWORD.
+func onlyRoutesManifestTests() bool {
+	for i, arg := range os.Args {
+		var value string
+		switch {
+		case strings.HasPrefix(arg, "-test.run="):
+			value = strings.TrimPrefix(arg, "-test.run=")
+		case arg == "-test.run" && i+1 < len(os.Args):
+			value = os.Args[i+1]
+		default:
+			continue
+		}
+		return value == "TestRegisterYAMLRoutes" ||
+			value == "^TestRegisterYAMLRoutes$" ||
+			strings.HasPrefix(value, "TestRegisterYAMLRoutes/")
+	}
+	return false
+}
+
 func TestMain(m *testing.M) {
 	ensureTestEnvironment()
+
+	if onlyRoutesManifestTests() {
+		code := m.Run()
+		os.Exit(code)
+	}
 
 	// Fail fast (3s) with clear error - don't waste time on 45s timeouts
 	// Tests MUST have a database available - no skipping allowed
@@ -73,8 +100,9 @@ func ensureTestEnvironment() {
 	setDefaultEnv("TEST_DB_PORT", "3306")
 	setDefaultEnv("TEST_DB_NAME", "otrs_test")
 	setDefaultEnv("TEST_DB_USER", "otrs")
-	// TEST_DB_PASSWORD must be set via environment - no default
-	if os.Getenv("TEST_DB_PASSWORD") == "" && os.Getenv("TEST_DB_MYSQL_PASSWORD") == "" {
+	// TEST_DB_PASSWORD must be set via environment - no default, unless the
+	// run selects only the database-free route-registration tests.
+	if !onlyRoutesManifestTests() && os.Getenv("TEST_DB_PASSWORD") == "" && os.Getenv("TEST_DB_MYSQL_PASSWORD") == "" {
 		fmt.Fprintln(os.Stderr, "ERROR: TEST_DB_PASSWORD or TEST_DB_MYSQL_PASSWORD must be set in .env")
 		os.Exit(1)
 	}
