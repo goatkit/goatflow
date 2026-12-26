@@ -2292,7 +2292,7 @@ test-coverage: toolbox-build test-stack-up
 		-e TEST_DB_PASSWORD=$(TEST_DB_PASSWORD) \
 		-e TEST_BACKEND_BASE_URL=$(TEST_BACKEND_BASE_URL) \
 		-e VALKEY_HOST=$(VALKEY_HOST) -e VALKEY_PORT=$(VALKEY_PORT) \
-		-e GOATFLOW_TEST_DB_READY=$(GOATFLOW_TEST_DB_READY) \
+		-e GOATFLOW_TEST_DB_READY=1 \
 		$(TOOLBOX_IMAGE) \
 		bash /workspace/scripts/run_coverage.sh; \
 	rc=$$?; $(CONTAINER_CMD) start goatflow-runner-test >/dev/null 2>&1 || true; exit $$rc
