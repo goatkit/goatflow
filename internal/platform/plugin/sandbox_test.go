@@ -858,3 +858,26 @@ func TestSandbox_SecureConfigAndPublishGated(t *testing.T) {
 		t.Error("PublishEvent outside scope should be denied")
 	}
 }
+
+func TestSandbox_DispatchInAppReminderRequiresPushPermission(t *testing.T) {
+	ctx := context.Background()
+	inner := &mockInnerHostAPI{}
+	args := []byte(`{"user_ids":[99],"appointment_id":7,"title":"Sync","calendar_name":"Team","url":"/calendar"}`)
+
+	denied := NewSandboxedHostAPI(inner, "untrusted", ResourcePolicy{Status: "approved"})
+	if _, err := DispatchHostCall(ctx, denied, "dispatch_in_app_reminder", args); err == nil {
+		t.Fatal("dispatch_in_app_reminder without push permission should be denied")
+	}
+
+	granted := NewSandboxedHostAPI(inner, "calendar", ResourcePolicy{
+		Status:      "approved",
+		Permissions: []Permission{{Type: "push"}},
+	})
+	resp, err := DispatchHostCall(ctx, granted, "dispatch_in_app_reminder", args)
+	if err != nil {
+		t.Fatalf("dispatch_in_app_reminder with push permission failed: %v", err)
+	}
+	if string(resp) != `{"delivered":1}` {
+		t.Fatalf("unexpected response: %s", resp)
+	}
+}

@@ -171,6 +171,11 @@ func DispatchHostCall(ctx context.Context, host HostAPI, method string, args jso
 		return json.Marshal(map[string]int{"delivered": delivered})
 
 	case "dispatch_in_app_reminder":
+		if checker, ok := host.(interface{ checkPushPermission() error }); ok {
+			if err := checker.checkPushPermission(); err != nil {
+				return nil, err
+			}
+		}
 		var req struct {
 			UserIDs       []int64 `json:"user_ids"`
 			AppointmentID int64   `json:"appointment_id"`

@@ -457,12 +457,19 @@ func (s *SandboxedHostAPI) SendEmail(ctx context.Context, to, subject, body stri
 	return s.inner.SendEmail(ctx, to, subject, body, html)
 }
 
-func (s *SandboxedHostAPI) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+func (s *SandboxedHostAPI) checkPushPermission() error {
 	if !s.hasPermission("push", "") {
 		s.stats.Errors.Add(1)
-		return 0, fmt.Errorf("plugin %q: push access not granted", s.pluginName)
+		return fmt.Errorf("plugin %q: push access not granted", s.pluginName)
 	}
 	s.stats.LastCallAt.Store(time.Now().UnixMilli())
+	return nil
+}
+
+func (s *SandboxedHostAPI) SendPushNotification(ctx context.Context, userIDs []int64, title, body, url string) (int, error) {
+	if err := s.checkPushPermission(); err != nil {
+		return 0, err
+	}
 	return s.inner.SendPushNotification(ctx, userIDs, title, body, url)
 }
 
