@@ -49,6 +49,13 @@ func tryRenderPluginTemplate(c *gin.Context, response map[string]any) bool {
 	if renderer == nil {
 		return false
 	}
+	ts := renderer.TemplateSet()
+	if ts == nil {
+		return false
+	}
+	if _, err := ts.FromFile(tmpl); err != nil {
+		return false
+	}
 	title, _ := response["title"].(string)
 	activePage := "plugin"
 	if ap, ok := response["active_page"].(string); ok {

@@ -52,10 +52,20 @@ func TestTryRenderPluginTemplate(t *testing.T) {
 		})
 	}
 
-	t.Run("missing template falls through", func(t *testing.T) {
+	t.Run("missing template key falls through", func(t *testing.T) {
 		c, _ := newCtx()
 		if tryRenderPluginTemplate(c, map[string]any{"html": "<p>x</p>"}) {
 			t.Fatal("missing template must fall through")
+		}
+	})
+
+	t.Run("nonexistent pages template file falls through without writing 500", func(t *testing.T) {
+		c, w := newCtx()
+		if tryRenderPluginTemplate(c, map[string]any{"template": "pages/does_not_exist/index.pongo2", "html": "<p>fallback</p>"}) {
+			t.Fatal("nonexistent template file must fall through")
+		}
+		if w.Code != http.StatusOK || w.Body.Len() != 0 {
+			t.Fatalf("fall-through must not write error response: code=%d body=%q", w.Code, w.Body.String())
 		}
 	})
 }
