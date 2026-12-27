@@ -3,8 +3,8 @@ images:
     repository: ghcr.io/goatkit/goatflow
     tag: "0.20.0"
   container_utils_image:
-    repository: ixsystems/container-utils
-    tag: 1.0.2
+    repository: ghcr.io/truenas/containers/container-utils
+    tag: 1.1.2
   mariadb_image:
     repository: mariadb
     tag: "11"

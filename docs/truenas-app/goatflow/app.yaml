@@ -16,8 +16,8 @@ keywords:
 - support
 - helpdesk
 - customer-portal
-lib_version: 2.3.11
-lib_version_hash: 874636814efb275e5276ea9d709b7cd665fed42bb1d50328e853d9253a2e1229
+lib_version: 2.3.24
+lib_version_hash: e7d267a3d06a268abd65e89f72f8b1d71bf4e958056a96bf69de145786bbdf06
 maintainers:
 - email: dev@truenas.com
   name: truenas
@@ -53,4 +53,5 @@ sources:
 - https://github.com/orgs/goatkit/packages/container/goatflow
 title: GoatFlow
 train: community
-version: 1.0.0
+version: 1.0.1
+risks: []
