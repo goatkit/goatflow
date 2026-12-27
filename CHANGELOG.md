@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-27
+
 ### Security
 
 - Upgraded `github.com/xuri/excelize/v2` to `v2.11.1` (from pre-release pseudo-version) to resolve CVE-2026-107223 / GHSA-fq3v-74gv-27gm (unbounded `<col max>` OOM/hang).

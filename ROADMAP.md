@@ -4,9 +4,11 @@ Current status, upcoming releases, and future plans for GoatFlow. Full release h
 
 ## 🚀 Current Status
 
-**Version**: 0.20.0 (released 2026-12-26). Previous release: 0.11.2 (2026-12-06).
+**Version**: 0.20.1 (released 2026-12-27). Previous release: 0.20.0 (2026-12-26).
 
 0.20.0 theme: OTRS-compatible core process engine (YAML import/export, agent and customer activity dialogs, conditional transitions, automated actions, multi-stage pipelines replacing `goatkit-workflows`, per-step SLAs, ticket templates), first-party Process Designer WASM plugin (forms + visual drag-and-drop SVG canvas) and Calendar & Appointments WASM plugin, security hardening & performance (general authenticated API rate limiting, OWASP Top 10 fixes, OpenTelemetry tracing, circuit breakers, 1000-VU k6 baseline, Go 1.26.12 & dependency updates), full 163-endpoint OpenAPI 3.0 coverage, and Playwright full-page coverage.
+
+0.20.1 fixes: dependency security updates (`excelize/v2` v2.11.1, `klauspost/compress` v1.20.2, `golang.org/x/image` v0.45.0, `mxschmitt/playwright-go` v0.6201.1 dropping EOL `go-jose/v3`, and `postcss-selector-parser` 6.1.6) plus optional certificate picker and non-root Caddy TLS sidecar for the TrueNAS app.
 
 0.11.0 theme: security basics (signed plugins required, a Landlock sandbox and enforced per-plugin CPU, memory and network limits, an audit log of sign-ins and admin changes, non-root containers and GoatFlow refusing to run as root, signed and attested release artifacts, govulncheck in CI), plus the inbound mail decision filter, agent time zones, plugin app mode and marketplace dependency installs.
 
@@ -418,7 +420,8 @@ Enterprise plugins are paid, reusable horizontal capabilities built on GoatKit c
 |---------|------|--------|-------|
 | 1.0.0 | — | 🔮 Future | Production Release (the 1.0.0-rc, once it has held up) |
 | 1.0.0-rc | — | 🔮 Future | Release candidate: OTRS module check, third-party audit fixes, 85% coverage, chaos tests |
-| 0.20.0 | Dec 2026 | 🚀 Current | Process designer plugin, visual (consolidates 0.12.0–0.20.0 milestones) |
+| 0.20.1 | Dec 2026 | 🚀 Current | Fixes: dependency security updates and TrueNAS Caddy TLS sidecar |
+| 0.20.0 | Dec 2026 | ✅ Released | Process designer plugin, visual (consolidates 0.12.0–0.20.0 milestones) |
 | 0.19.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process designer plugin, basic |
 | 0.18.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process SLAs and templates |
 | 0.17.0 | Dec 2026 | ✅ Shipped in 0.20.0 | Process transitions and actions; goatkit-workflows into core |
