@@ -93,8 +93,13 @@
 {% for store in values.storage.additional_storage %}
   {% do c1.add_storage(store.mount_path, store) %}
 {% endfor %}
-{# app listens on internal_app_port - map host port_number to it #}
-{% do c1.add_port(values.network.web_port, {"container_port": values.consts.internal_app_port}) %}
+{# With a certificate, the Caddy sidecar below terminates TLS and publishes the
+   web port; the backend stays internal-only. Without one, publish directly. #}
+{% set use_tls = values.network.certificate_id %}
+{% set fe_enabled = values.goatflow.enable_customer_fe %}
+{% if not use_tls %}
+  {% do c1.add_port(values.network.web_port, {"container_port": values.consts.internal_app_port}) %}
+{% endif %}
 
 {% set runner = tpl.add_container(values.consts.runner_container_name, "image") %}
 {% do runner.add_network(goatflow_net) %}
@@ -113,7 +118,6 @@
 {% do runner.environment.add_user_envs(values.goatflow.additional_envs) %}
 {% do runner.add_storage("/app/config/plugins", values.storage.plugins) %}
 
-{% set fe_enabled = values.goatflow.enable_customer_fe %}
 {% if fe_enabled %}
   {% set fe = tpl.add_container(values.consts.customer_fe_container_name, "image") %}
   {% do fe.add_network(goatflow_net) %}
@@ -131,8 +135,54 @@
   {% do fe.environment.add_user_envs(values.goatflow.additional_envs) %}
   {% do fe.add_storage("/app/storage", values.storage.data) %}
   {% do fe.add_storage("/app/config/plugins", values.storage.plugins) %}
-  {# customer FE runs the same image on the same internal port #}
-{% do fe.add_port(values.network.customer_fe_port, {"container_port": values.consts.internal_app_port}) %}
+  {# customer FE runs the same image on the same internal port; Caddy publishes it when TLS is enabled #}
+  {% if not use_tls %}
+    {% do fe.add_port(values.network.customer_fe_port, {"container_port": values.consts.internal_app_port}) %}
+  {% endif %}
+{% endif %}
+
+{% if use_tls %}
+  {% set caddy_data = {"type": "temporary", "volume_config": {"volume_name": "caddy-data"}} %}
+  {% set caddy_config = {"type": "temporary", "volume_config": {"volume_name": "caddy-config"}} %}
+  {% do perm_container.add_or_skip_action("caddy_data", caddy_data, perms_config) %}
+  {% do perm_container.add_or_skip_action("caddy_config", caddy_config, perms_config) %}
+  {% set caddyfile -%}
+{
+	auto_https off
+}
+
+:{{ values.consts.internal_https_port }} {
+	tls {{ values.consts.ssl_cert_path }} {{ values.consts.ssl_key_path }}
+	reverse_proxy http://{{ values.consts.goatflow_container_name }}:{{ values.consts.internal_app_port }}
+}
+{% if fe_enabled %}
+
+:{{ values.consts.internal_fe_https_port }} {
+	tls {{ values.consts.ssl_cert_path }} {{ values.consts.ssl_key_path }}
+	reverse_proxy http://{{ values.consts.customer_fe_container_name }}:{{ values.consts.internal_app_port }}
+}
+{% endif %}
+  {%- endset %}
+  {% set caddy = tpl.add_container(values.consts.caddy_container_name, "caddy_image") %}
+  {% do caddy.add_network(goatflow_net) %}
+  {% do caddy.set_user(values.run_as.user, values.run_as.group) %}
+  {% do caddy.depends.add_dependency(values.consts.goatflow_container_name, "service_healthy") %}
+  {% if fe_enabled %}
+    {% do caddy.depends.add_dependency(values.consts.customer_fe_container_name, "service_healthy") %}
+  {% endif %}
+  {% do caddy.healthcheck.set_test("curl", {"port": values.consts.internal_https_port, "path": "/health", "scheme": "https"}) %}
+  {% do caddy.healthcheck.set_start_period(30) %}
+  {% do caddy.healthcheck.set_retries(5) %}
+  {% set cert = values.ix_certificates[values.network.certificate_id] %}
+  {% do caddy.configs.add("private", cert.privatekey, values.consts.ssl_key_path) %}
+  {% do caddy.configs.add("public", cert.certificate, values.consts.ssl_cert_path) %}
+  {% do caddy.configs.add("caddyfile", caddyfile, values.consts.caddyfile_path) %}
+  {% do caddy.add_storage("/data", caddy_data) %}
+  {% do caddy.add_storage("/config", caddy_config) %}
+  {% do caddy.add_port(values.network.web_port, {"container_port": values.consts.internal_https_port}) %}
+  {% if fe_enabled %}
+    {% do caddy.add_port(values.network.customer_fe_port, {"container_port": values.consts.internal_fe_https_port}) %}
+  {% endif %}
 {% endif %}
 
 {% if perm_container.has_actions() %}
@@ -144,13 +194,24 @@
   {% if fe_enabled %}
     {% do fe.depends.add_dependency(values.consts.perms_container_name, "service_completed_successfully") %}
   {% endif %}
+  {% if use_tls %}
+    {% do caddy.depends.add_dependency(values.consts.perms_container_name, "service_completed_successfully") %}
+  {% endif %}
 {% endif %}
 
 {% if values.network.web_port.bind_mode == "published" %}
-  {% do tpl.portals.add(values.network.web_port) %}
+  {% if use_tls %}
+    {% do tpl.portals.add(values.network.web_port, {"scheme": "https"}) %}
+  {% else %}
+    {% do tpl.portals.add(values.network.web_port) %}
+  {% endif %}
 {% endif %}
 {% if fe_enabled and values.network.customer_fe_port.bind_mode == "published" %}
-  {% do tpl.portals.add(values.network.customer_fe_port, {"name": "Customer Portal"}) %}
+  {% if use_tls %}
+    {% do tpl.portals.add(values.network.customer_fe_port, {"name": "Customer Portal", "scheme": "https"}) %}
+  {% else %}
+    {% do tpl.portals.add(values.network.customer_fe_port, {"name": "Customer Portal"}) %}
+  {% endif %}
 {% endif %}
 
 {{ tpl.render() | tojson }}

@@ -30,6 +30,7 @@ network:
     bind_mode: published
     port_number: 30484
     host_ips: []
+  certificate_id: null
   customer_fe_port:
     bind_mode: published
     port_number: 30483

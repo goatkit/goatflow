@@ -225,6 +225,14 @@ questions:
                         required: true
                         $ref:
                           - definitions/node_bind_ip
+        - variable: certificate_id
+          label: Certificate
+          description: Select a certificate to terminate TLS in front of GoatFlow (and the Customer Portal when enabled). Leave empty to serve plain HTTP (for example behind a reverse proxy such as Nginx Proxy Manager).
+          schema:
+            type: int
+            "null": true
+            $ref:
+              - definitions/certificate
         - variable: customer_fe_port
           label: Customer Portal Port
           description: Only used when the Customer Portal is enabled.
@@ -699,6 +707,8 @@ questions:
                         enum:
                           - value: goatflow-backend
                             description: goatflow-backend
+                          - value: goatflow-caddy
+                            description: goatflow-caddy
                           - value: goatflow-runner
                             description: goatflow-runner
                           - value: mariadb

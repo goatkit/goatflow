@@ -11,6 +11,9 @@ images:
   valkey_image:
     repository: valkey/valkey
     tag: 7-alpine
+  caddy_image:
+    repository: caddy
+    tag: "2"
 
 consts:
   goatflow_container_name: goatflow-backend
@@ -19,6 +22,12 @@ consts:
   perms_container_name: permissions
   mariadb_container_name: mariadb
   valkey_container_name: valkey
+  caddy_container_name: goatflow-caddy
   db_user: goatflow
   db_name: goatflow
   internal_app_port: 8080
+  internal_https_port: 8443
+  internal_fe_https_port: 8444
+  ssl_cert_path: /etc/caddy/ssl/fullchain.pem
+  ssl_key_path: /etc/caddy/ssl/key.pem
+  caddyfile_path: /etc/caddy/Caddyfile
