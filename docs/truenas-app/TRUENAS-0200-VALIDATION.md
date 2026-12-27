@@ -32,7 +32,7 @@ porting the app off render lib 2.3.11.
 | Render (`ci.py --render-only=true`) | PASS — `x-portals` Web UI :30484 |
 | Harness install (fresh, 0.20.0) | PASS — backend/runner/mariadb/valkey all `(healthy)`; `/health` `{"status":"healthy","version":"0.20.0"}` |
 | Admin login | PASS — `root@localhost` returns an Admin token |
-| Restart persistence | PASS — backend/runner restart returns to healthy |
+| Restart persistence | PASS — ticket `2026122710000011` ("Persistence probe 2026-12-27") created via `POST /api/v1/tickets` before restart was still returned by `GET /api/v1/tickets/9` and present in the `ticket` table after restarting backend + runner |
 
 The harness rendered the template with `templates/test_values/basic-values.yaml`,
 remapped `/opt/tests/mnt/` host paths to local dirs, and ran the result with
