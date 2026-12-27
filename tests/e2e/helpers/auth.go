@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // AuthHelper provides authentication utilities for tests

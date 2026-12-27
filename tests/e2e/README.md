@@ -1,7 +1,7 @@
 # E2E Testing with Playwright
 
 This directory holds the browser end-to-end tests for GoatFlow. They use
-[playwright-go](https://github.com/playwright-community/playwright-go) and Chromium.
+[playwright-go](https://github.com/mxschmitt/playwright-go) and Chromium.
 Every test file has the `e2e` build tag, so normal `go test ./...` runs skip them.
 
 ## Layout

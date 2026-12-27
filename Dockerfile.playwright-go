@@ -1,6 +1,6 @@
 # Go + Playwright runner for Go e2e tests
 # Multi-arch: supports both amd64 and arm64
-FROM mcr.microsoft.com/playwright:v1.60.0-jammy
+FROM mcr.microsoft.com/playwright:v1.62.1-jammy
 
 # MCR base ships /tmp as 0755 root:root. apt's acquire queue verifies
 # signatures as the unprivileged _apt user, which cannot create its
@@ -37,13 +37,13 @@ RUN go mod download && go mod verify
 # Install playwright-go driver using npmmirror as download mirror (CDN blocked in this environment)
 # Browsers are already bundled in the base mcr.microsoft.com/playwright image
 ENV PLAYWRIGHT_DOWNLOAD_HOST=https://registry.npmmirror.com/-/binary/playwright
-RUN go run github.com/playwright-community/playwright-go/cmd/playwright@v0.6000.0 install \
+RUN go run github.com/mxschmitt/playwright-go/cmd/playwright@v0.6201.1 install \
     && cp -r /root/.cache/ms-playwright-go /opt/playwright-cache/ \
     && chmod -R a+rwX /opt/playwright-cache \
     && ls /opt/playwright-cache/ms-playwright-go/
 
 # Set driver path for playwright-go to find at runtime
-ENV PLAYWRIGHT_DRIVER_PATH=/opt/playwright-cache/ms-playwright-go/1.60.0
+ENV PLAYWRIGHT_DRIVER_PATH=/opt/playwright-cache/ms-playwright-go/1.62.1
 
 # The repository is bind-mounted at /workspace at run time (make test-e2e-go /
 # test-e2e-playwright-go), so the source tree is not copied into the image: a

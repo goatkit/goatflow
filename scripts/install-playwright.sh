@@ -4,7 +4,7 @@
 echo "Installing Playwright driver and browsers..."
 
 # Install the Playwright CLI tool
-go install github.com/playwright-community/playwright-go/cmd/playwright@latest
+go install github.com/mxschmitt/playwright-go/cmd/playwright@v0.6201.1
 
 # Install the browsers (chromium is sufficient for testing)
 echo "Installing Chromium browser..."

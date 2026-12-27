@@ -7,6 +7,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Upgraded `github.com/xuri/excelize/v2` to `v2.11.1` (from pre-release pseudo-version) to resolve CVE-2026-107223 / GHSA-fq3v-74gv-27gm (unbounded `<col max>` OOM/hang).
+- Upgraded `github.com/klauspost/compress` to `v1.20.2` (from `v1.18.7`) to resolve CVE-2026-116591 / GHSA-fpmh-frq8-7rj8 (zstd two-block frame panic).
+- Migrated `tests/e2e` and `Dockerfile.playwright-go` from `github.com/playwright-community/playwright-go` `v0.6000.0` (Playwright `1.60.0`) to `github.com/mxschmitt/playwright-go` `v0.6201.1` (Playwright `1.62.1`), dropping the end-of-life transitive dependency `github.com/go-jose/go-jose/v3` `v3.0.5` and resolving CVE-2026-116585 / GHSA-4w3g-jfj2-cw2q, CVE-2026-116586 / GHSA-vvm8-gf78-28g4, and CVE-2026-116587 / GHSA-mgcc-cww5-fp2q.
+- Removed unused direct dependency `github.com/google/go-github/v53` (and its transitive `ProtonMail/go-crypto`, `cloudflare/circl`, and `go-querystring` entries) during `go mod tidy`.
+- Upgraded `golang.org/x/image` to `v0.45.0` (from `v0.44.0`) to resolve GO-2026-6222 (excessive memory allocation during VP8L decoding).
+- Bumped the `postcss-selector-parser` override in `package.json` / `bun.lock` to `6.1.6` (from `6.1.5`) to resolve GHSA-67xj-gfww-g738 (quadratic complexity in selector parsing).
+
 ## [0.20.0] - 2026-12-26
 
 

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/goatkit/goatflow/tests/e2e/config"
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // BrowserHelper provides browser setup and teardown for tests

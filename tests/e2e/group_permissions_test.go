@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/goatkit/goatflow/tests/e2e/helpers"
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
