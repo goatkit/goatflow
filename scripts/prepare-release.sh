@@ -171,12 +171,25 @@ import json, sys
 version = sys.argv[1]
 p = "docs/testing/coverage-targets.json"
 data = json.load(open(p))
+changed = False
 if data.get("active_release") != version:
     data["active_release"] = version
-    open(p, "w").write(json.dumps(data, indent=2) + "\n")
+    changed = True
     print(f"  active_release -> {version}")
+milestones = data.get("milestones", [])
+if not any(m.get("release") == version for m in milestones):
+    prev = [m for m in milestones if m.get("release") != "1.0.0-rc"]
+    floor = prev[-1]["min_coverage_pct"] if prev else 0.0
+    entry = {"release": version, "min_coverage_pct": floor, "note": f"Release {version}"}
+    rc_idx = next((i for i, m in enumerate(milestones) if m.get("release") == "1.0.0-rc"), len(milestones))
+    milestones.insert(rc_idx, entry)
+    data["milestones"] = milestones
+    changed = True
+    print(f"  added milestone {version} (floor {floor}%)")
+if changed:
+    open(p, "w").write(json.dumps(data, indent=2) + "\n")
 else:
-    print("  active_release already at version")
+    print("  active_release and milestone already at version")
 PY
 
 # ------------------------------------------------------------- roadmap

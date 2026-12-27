@@ -741,6 +741,14 @@ jobs:
         with:
           subject-path: goatflow-airgap-container-bundle-${{ steps.version.outputs.VERSION_NUM }}.tar.gz
 
+      - name: Create latest copy for permalink
+        env:
+          VERSION: ${{ steps.version.outputs.VERSION_NUM }}
+        run: |
+          # Create a copy with stable name for permalink access
+          cp goatflow-airgap-container-bundle-${VERSION}.tar.gz \
+             goatflow-airgap-container-bundle-latest.tar.gz
+
       - name: Upload bundle to release
         uses: softprops/action-gh-release@v2
         with:
