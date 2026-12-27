@@ -54,6 +54,11 @@
       "note": "Process designer plugin, visual (test-coverage sets GOATFLOW_TEST_DB_READY=1 so DB-gated tests run in CI)"
     },
     {
+      "release": "0.20.1",
+      "min_coverage_pct": 75.0,
+      "note": "Patch release: dependency security updates and TrueNAS Caddy TLS sidecar"
+    },
+    {
       "release": "1.0.0-rc",
       "min_coverage_pct": 85.0,
       "note": "Release candidate 85% coverage target (+5.0 pp)"
