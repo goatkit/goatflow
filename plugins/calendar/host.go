@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -143,6 +144,24 @@ func ensureNotifySentColumn() {
 	if notifySentColumnEnsured {
 		return
 	}
+	if _, err := dbExec("ALTER TABLE calendar_appointment ADD COLUMN notify_sent SMALLINT NOT NULL DEFAULT 0"); err != nil && !isDuplicateColumnError(err) {
+		// Transient failure (lock, connection): leave the flag clear so the
+		// next call retries instead of silently skipping the migration
+		// until restart.
+		return
+	}
 	notifySentColumnEnsured = true
-	_, _ = dbExec("ALTER TABLE calendar_appointment ADD COLUMN notify_sent SMALLINT NOT NULL DEFAULT 0")
+}
+
+// isDuplicateColumnError reports whether err is the expected "column
+// already exists" outcome of an idempotent ALTER on MySQL (1060),
+// PostgreSQL (42701), or SQLite.
+func isDuplicateColumnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Duplicate column name") ||
+		strings.Contains(msg, "duplicate column") ||
+		strings.Contains(msg, "42701")
 }
