@@ -125,7 +125,7 @@ jobs:
           fi
 
       - name: Upload performance artifacts
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: perf-regression-artifacts
