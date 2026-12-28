@@ -1,9 +1,0 @@
-# GoatFlow
-
-[GoatFlow](https://github.com/goatkit/goatflow) is an open-source support and ticket management platform: agent UI, customer portal, background task runner, and a WASM plugin system, with MariaDB and Valkey bundled in the app.
-
-**Services:** <b>goatflow-backend</b> (main server: agent UI + customer portal + REST API), <b>goatflow-runner</b> (background task processor: queued outgoing email, webhooks, expired-session cleanup), <b>goatflow-customer-fe</b> (optional standalone customer portal), <b>mariadb</b> and <b>valkey</b> (library-provided), and a <b>permissions</b> one-shot chown sidecar for the storage datasets.
-
-**Upgrade:** bump the app version. The backend applies any pending schema migrations when it starts, so no manual migration step is needed. State (attachments, plugins, database) lives in the ixVolumes and is untouched by image upgrades. <b>Rollback:</b> downgrade the image tag. Down migrations exist but are untested — take a database backup before upgrading. The permissions sidecar re-chowns the plugin dataset after every start, so plugin ownership survives upgrades.
-
-**Notes:** App containers run as UID/GID from the wizard (default 1000, matching the image build args). Ports: backend 30484 (default), optional customer portal 30483. Secrets (<b>JWT_SECRET</b>, <b>GOATFLOW_SECURE_KEY</b>, DB/SMTP passwords) are required and have no safe defaults. The Application Secure Key must be exactly 64 hex characters (<i>openssl rand -hex 32</i>); backend, runner and customer portal share it, and it must never change after install. Set the <b>Public URL</b> (<i>BASE_URL</i>) so password-reset and customer sign-up emails are sent; while it is empty they are not. Backend, runner and customer portal get the same SMTP settings: the runner sends the mail queue, the backend sends some mail (for example two-factor codes) directly.

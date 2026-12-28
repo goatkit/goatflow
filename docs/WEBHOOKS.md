@@ -23,7 +23,7 @@ works, but no ticket or article event is ever sent.
 |---|---|---|
 | `docker-compose.yml` (repo root, development) | Service `runner`, command `./goats -mode runner` | Yes, required `${GOATFLOW_SECURE_KEY:?...}` (shared with the backend) |
 | `deploy/docker-compose.yml` | Service `runner`, image `ghcr.io/goatkit/goatflow-runner`, command `./goats -mode runner` | Yes, required `${GOATFLOW_SECURE_KEY:?...}` (shared with app and customer-fe) |
-| TrueNAS app (`docs/truenas-app/goatflow`) | Container `goatflow-runner`, command `./goats -mode runner` | Yes, from the `secure_key` setting (64 hex characters) |
+| TrueNAS app ([`truenas/apps`](https://github.com/truenas/apps/tree/master/ix-dev/community/goatflow)) | Container `runner`, command `./goats -mode runner` | Yes, from the `secure_key` setting (64 hex characters) |
 | Helm chart (`charts/goatflow`) | Deployment `<fullname>-runner` (`runner.*` values) | Yes, from the `<fullname>-app` Secret (key `secure-key`), shared with the backend |
 
 You may run more than one runner. Each event is queued once and each delivery attempt is claimed by

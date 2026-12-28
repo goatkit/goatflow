@@ -115,56 +115,6 @@ if n == 0: sys.exit(f"no appVersion line in {p}")
 open(p, "w").write(new)
 PY
 
-say "docs/truenas-app/goatflow/app.yaml"
-python3 - "$VERSION" <<'PY'
-import re, sys
-version = sys.argv[1]
-p = "docs/truenas-app/goatflow/app.yaml"
-src = open(p).read()
-new, n = re.subn(r'^app_version:.*$', f'app_version: {version}', src, count=1, flags=re.M)
-if n == 0: sys.exit(f"no app_version line in {p}")
-open(p, "w").write(new)
-PY
-
-say "docs/truenas-app/goatflow/ix_values.yaml (goatflow image tag only)"
-python3 - "$VERSION" <<'PY'
-import sys
-version = sys.argv[1]
-p = "docs/truenas-app/goatflow/ix_values.yaml"
-out, in_gf = [], False
-changed = 0
-for line in open(p):
-    if "ghcr.io/goatkit/goatflow" in line:
-        in_gf = True
-    if in_gf and "tag:" in line and changed == 0:
-        line = line[:line.index("tag:")] + f'tag: "{version}"\n'
-        changed = 1
-    out.append(line)
-if changed == 0: sys.exit(f"no image tag line under ghcr.io/goatkit/goatflow in {p}")
-open(p, "w").write("".join(out))
-PY
-
-say "README.md (TrueNAS pin)"
-python3 - "$VERSION" <<'PY'
-import re, sys
-version = sys.argv[1]
-p = "README.md"
-src = open(p).read()
-if f"ghcr.io/goatkit/goatflow:{version}" in src:
-    print("  already pinned")
-else:
-    # Tag = leading non-whitespace run of alphanumerics/dots (stops at the
-    # closing backtick of `...:0.10.0`).
-    new = re.sub(
-        r"ghcr\.io/goatkit/goatflow:[0-9][0-9a-zA-Z.~_+-]*",
-        f"ghcr.io/goatkit/goatflow:{version}",
-        src, count=1,
-    )
-    if new == src:
-        sys.exit("no ghcr.io/goatkit/goatflow:<tag> pin found in README.md TrueNAS section")
-    open(p, "w").write(new)
-PY
-
 say "docs/testing/coverage-targets.json (active_release)"
 python3 - "$VERSION" <<'PY'
 import json, sys

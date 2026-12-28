@@ -105,8 +105,7 @@ All probes use the public `/health`. None use `/health/detailed`.
 |-------|------|-------|
 | Docker image | `Dockerfile` (`runtime` stage) | `wget --spider http://localhost:8080/health` every 30s, timeout 3s, start period 5s, 3 retries. |
 | Docker Compose (dev) customer-fe | `docker/frontend/healthcheck.sh` | `wget --spider http://localhost:${APP_PORT:-8080}/health` |
-| TrueNAS app, main container | `docs/truenas-app/goatflow/templates/docker-compose.yaml` | `wget` on `/health`, start period 30s, 5 retries. |
-| TrueNAS app, customer FE container | same file | `wget` on `/health`, start period 30s, 5 retries. |
+| TrueNAS app (`goatflow` container) | [`truenas/apps`](https://github.com/truenas/apps/tree/master/ix-dev/community/goatflow) | `curl` on `/health`, start period 15s, 5 retries. |
 | Helm chart backend | `charts/goatflow/values.yaml` (`backend.probes`) | Liveness and readiness both `GET /health` on port `http` (8080). |
 
 Things to know:
@@ -114,7 +113,7 @@ Things to know:
 - The `Dockerfile` check uses port `8080`. If you change `APP_PORT`, override the health check too.
 - Because `/health` pings the database, a backend with a dead database fails both liveness and readiness in the Helm chart. Kubernetes will restart it.
 - The Helm chart's frontend (nginx) pod has its own `/health`. It returns a fixed `healthy` text and does not call the backend.
-- The runner has no HTTP server. The TrueNAS template checks `pidof goats`. The dev `docker-compose.yml` checks that PID 1 is `./goats -mode runner`.
+- The runner has no HTTP server. The TrueNAS template checks `pgrep -f "goats -mode runner"`. The dev `docker-compose.yml` checks that PID 1 is `./goats -mode runner`.
 
 Default Helm probe timings (`charts/goatflow/values.yaml`):
 

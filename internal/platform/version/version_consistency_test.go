@@ -13,19 +13,17 @@ import (
 
 // TestVersionConsistency is the DRY guardrail for release version bumps.
 //
-// A release used to mean editing ~8 files by hand (version.go, Helm chart,
-// TrueNAS app.yaml + ix_values.yaml, changelog, roadmap, README). This test
-// fails the build/CI the moment any committed pin drifts from the version
-// constant, so a partial bump can never ship silently.
+// A release used to mean editing several files by hand (version.go, Helm chart,
+// changelog, roadmap). This test fails the build/CI the moment any committed
+// pin drifts from the version constant, so a partial bump can never ship
+// silently.
 //
 // It enforces:
 //  1. The version constant is a semver (rejects branch names / "dev").
 //  2. charts/goatflow/Chart.yaml appVersion == constant
-//  3. docs/truenas-app/goatflow/app.yaml app_version == constant
-//  4. docs/truenas-app/goatflow/ix_values.yaml goatflow image tag == constant
-//  5. The latest dated CHANGELOG entry == constant, and a [Unreleased]
+//  3. The latest dated CHANGELOG entry == constant, and a [Unreleased]
 //     section still exists above it (fresh releases start there).
-//  6. ROADMAP.md and README.md no longer advertise an older "Current" version.
+//  4. ROADMAP.md no longer advertises an older "Current" version.
 //
 // Run locally:  go test ./internal/platform/version/...
 // It runs in CI as part of the standard unit suite.
@@ -42,36 +40,6 @@ func TestVersionConsistency(t *testing.T) {
 	t.Run("Chart.yaml appVersion", func(t *testing.T) {
 		got := yamlScalar(t, filepath.Join(repoRoot, "charts/goatflow/Chart.yaml"), `^appVersion:\s*"([^"]*)"\s*$`)
 		assertPin(t, "charts/goatflow/Chart.yaml", "appVersion", got, want)
-	})
-
-	t.Run("TrueNAS app.yaml app_version", func(t *testing.T) {
-		got := yamlScalar(t, filepath.Join(repoRoot, "docs/truenas-app/goatflow/app.yaml"), `^app_version:\s*(\S+)`)
-		assertPin(t, "docs/truenas-app/goatflow/app.yaml", "app_version", got, want)
-	})
-
-	t.Run("TrueNAS ix_values.yaml image tag", func(t *testing.T) {
-		// Only the goatflow image pin — the valkey image has its own tag.
-		ix, err := os.ReadFile(filepath.Join(repoRoot, "docs/truenas-app/goatflow/ix_values.yaml"))
-		if err != nil {
-			t.Fatalf("read ix_values.yaml: %v", err)
-		}
-		var got string
-		inGoatflow := false
-		for _, line := range strings.Split(string(ix), "\n") {
-			if strings.Contains(line, "ghcr.io/goatkit/goatflow") {
-				inGoatflow = true
-			}
-			if inGoatflow {
-				if m := ixTagRe.FindStringSubmatch(line); m != nil {
-					got = m[1]
-					break
-				}
-			}
-		}
-		if got == "" {
-			t.Fatalf("ix_values.yaml: could not find image tag under ghcr.io/goatkit/goatflow")
-		}
-		assertPin(t, "docs/truenas-app/goatflow/ix_values.yaml", "image tag", got, want)
 	})
 
 	t.Run("CHANGELOG top dated entry version", func(t *testing.T) {
@@ -146,15 +114,6 @@ func TestVersionConsistency(t *testing.T) {
 		}
 	})
 
-	t.Run("README.md TrueNAS pin", func(t *testing.T) {
-		rm, err := os.ReadFile(filepath.Join(repoRoot, "README.md"))
-		if err != nil {
-			t.Fatalf("read README.md: %v", err)
-		}
-		if !strings.Contains(string(rm), "ghcr.io/goatkit/goatflow:"+want) {
-			t.Errorf("README.md: TrueNAS section should pin ghcr.io/goatkit/goatflow:%s (search for ':0.' and update)", want)
-		}
-	})
 }
 
 func assertPin(t *testing.T, file, field, got, want string) {
@@ -235,7 +194,6 @@ func repoRoot(t *testing.T) string {
 
 var (
 	semverRe         = regexp.MustCompile(`^v?\d+\.\d+\.\d+$`)
-	ixTagRe          = regexp.MustCompile(`tag:\s*"?([0-9][0-9a-zA-Z.~-]*)"?\s*$`)
 	roadmapVersionRe = regexp.MustCompile(`\*\*Version\*\*:\s*(\d+\.\d+\.\d+)`)
 	// Dated release header: '## [0.9.0] - 2026-08-06'
 	clDatedHeader = regexp.MustCompile(`^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}`)

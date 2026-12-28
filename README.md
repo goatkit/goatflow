@@ -50,10 +50,8 @@ GoatFlow is designed for container-first workflows and supports the following ru
 - **Kubernetes**
   - Via Helm chart (`charts/goatflow`), K8s 1.25+; see [Kubernetes Deployment Guide](docs/deployment/kubernetes.md)
 - **TrueNAS SCALE (24.10+)**
-  - Docker Compose-based app catalog; the official app store package is in submission
-    (`docs/truenas-app/`, pins `ghcr.io/goatkit/goatflow:0.20.1`), so TrueNAS support
-    is from GoatFlow 0.10.0 onwards; until it's merged, install via YAML with the
-    standard Compose stack
+  - Available in the official [TrueNAS Apps Community catalog](https://apps.truenas.com/catalog/goatflow_community/)
+    (**Apps → Discover → GoatFlow**; source in [`truenas/apps`](https://github.com/truenas/apps/tree/master/ix-dev/community/goatflow))
 
 All `make` targets (for example, `make up`, `make down`, `make restart`) automatically detect whether Docker or Podman is available and choose the appropriate Compose command.
 
@@ -262,9 +260,9 @@ GoatFlow maintains high code quality and security standards through comprehensiv
 For production deployments, see our comprehensive guides:
 - [Docker Deployment Guide](docs/deployment/docker.md)
 - [Kubernetes Deployment Guide](docs/deployment/kubernetes.md)
-- [TrueNAS SCALE](docs/truenas-app-catalog-requirements.md) — official app catalog
-  submission in progress; in the meantime use Apps → Discover → "Install via YAML"
-  with the standard Compose stack on SCALE 24.10+
+- [TrueNAS SCALE](https://apps.truenas.com/catalog/goatflow_community/) — official
+  TrueNAS Apps Community catalog (**Apps → Discover** on SCALE 24.10+; see
+  [docs/truenas-app/README.md](docs/truenas-app/README.md))
 
 > 💡 **Tip**: Start with Docker deployment for single-server setups, then scale to Kubernetes as your needs grow.
 

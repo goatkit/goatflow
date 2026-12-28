@@ -286,7 +286,7 @@ See [OBSERVABILITY.md](OBSERVABILITY.md).
 ### Deployment Options
 - ✅ Docker / Podman Compose
 - ⚠️ Kubernetes Helm chart (K8s 1.25+; in 0.10.0 some variables must be added with `backend.extraEnv`, see [HIGH_AVAILABILITY.md](HIGH_AVAILABILITY.md))
-- ⏳ TrueNAS SCALE app catalog (package ready in `docs/truenas-app/`, PR in submission)
+- ✅ TrueNAS SCALE official Community app catalog ([apps.truenas.com](https://apps.truenas.com/catalog/goatflow_community/))
 - ✅ Auto-scaling (Helm HPA with CPU/memory targets)
 - ❌ Ansible playbooks
 - ❌ Cloud marketplace (AWS, Azure, GCP)
